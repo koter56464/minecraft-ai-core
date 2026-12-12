@@ -376,9 +376,15 @@ final class NativeBaritoneNavigator {
             lastAdvisoryEvent = null;
 
             Flight.plan("native.start", "purpose", purpose, "follow", follow, "limit", planningLimit);
-            Flight.event("RouteRequested", "native", "leg", legId, "purpose", purpose, "goals", goalCount,
-                    "follow", follow, "limit", planningLimit);
             if (Flight.enabled()) {
+                boolean mining = switch (purpose) {
+                    case "GOAL_APPROACH", "GOAL_ORE_APPROACH", "TREE_APPROACH", "FIXED_TREE_APPROACH" -> true;
+                    default -> false;
+                };
+                boolean reachable = mining && targetPredicate.test(player.blockPos());
+                Flight.event("RouteRequested", "native", "leg", legId, "purpose", purpose, "goals", goalCount,
+                        "follow", follow, "limit", planningLimit, "miningApproach", mining,
+                        "reachableBeforeMove", mining ? reachable : null, "unnecessaryRequests", reachable ? 1 : 0);
                 for (int i = 0; i < Math.min(validPoints.size(), 16); i++)
                     Flight.event("RouteCandidate", "native", "candidate", i, "destination", toBlockPos(validPoints.get(i)));
             }

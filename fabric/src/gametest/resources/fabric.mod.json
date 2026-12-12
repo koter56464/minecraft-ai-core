@@ -6,6 +6,8 @@
   "mixins": ["mcaicore-handoff-test.mixins.json"],
   "entrypoints": {
     "fabric-client-gametest": [
+      "dev.mcaicore.fabric.StationaryMiningGameTest",
+      "dev.mcaicore.fabric.StationaryOakGameTest",
       "dev.mcaicore.fabric.AutonomyCapabilitiesGameTest",
       "dev.mcaicore.fabric.NaturalDiamondPickaxeGameTest",
       "dev.mcaicore.fabric.UniversalGoalRecoveryGameTest",

@@ -126,6 +126,30 @@ class FlightJournalTest {
         assertTrue(text.contains("RecordingClosed"));
     }
 
+    @Test void miningTelemetrySeparatesActionGapsFromActualTargetChangesAndResetsOnLease() throws Exception {
+        var recorder = new BehaviorFlight(temp);
+        var first = new net.minecraft.core.BlockPos(1, 100, 1);
+        var next = first.above();
+        recorder.open(AiCoreConfig.defaults());
+        try {
+            Flight.event("LeaseBound", "GOAL", "task", "first", "token", new CoreEngine.Token(UUID.randomUUID(), 1));
+            Flight.attempt("UniversalGoalExecution.clickBlock", "block", first);
+            Flight.attempt("UniversalGoalExecution.onPlayerDamageBlock", "block", first);
+            Flight.attempt("UniversalGoalExecution.clickBlock", "block", first);
+            Flight.attempt("UniversalGoalExecution.clickBlock", "block", next);
+            Flight.event("LeaseEnded", "engine", "executor", "DONE");
+            Flight.event("LeaseBound", "GOAL", "task", "second", "token", new CoreEngine.Token(UUID.randomUUID(), 2));
+            Flight.attempt("UniversalGoalExecution.clickBlock", "block", first);
+        } finally {
+            recorder.close();
+        }
+        var events = read().lines().map(line -> JsonParser.parseString(line).getAsJsonObject()).toList();
+        assertEquals(2, events.stream().filter(e -> e.get("kind").getAsString().equals("ActionSpan")).count());
+        var switches = events.stream().filter(e -> e.get("kind").getAsString().equals("TargetSwitch")).toList();
+        assertEquals(1, switches.size());
+        assertEquals(1, switches.getFirst().getAsJsonObject("payload").get("count").getAsInt());
+    }
+
     @Test void emergencyAndDispatchUnaffectedByThrowingRecorder() {
         var world = new WorldPort() {
             public Map<String,Integer> inventorySnapshot() {return Map.of();}

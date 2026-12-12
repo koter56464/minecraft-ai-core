@@ -3,6 +3,8 @@ package dev.mcaicore.fabric;
 import dev.mcaicore.Flight;
 
 import baritone.api.IBaritone;
+import baritone.api.utils.RotationUtils;
+import baritone.api.utils.RayTraceUtils;
 import baritone.api.pathing.goals.GoalBlock;
 import baritone.api.utils.input.Input;
 import com.mojang.blaze3d.platform.InputConstants;
@@ -22,6 +24,7 @@ import dev.mcaicore.autonomy.HostileThreatPolicy.Snapshot;
 import dev.mcaicore.autonomy.LocalEscape;
 import net.minecraft.world.level.ClipContext;
 import net.minecraft.world.phys.HitResult;
+import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.Vec3;
 import net.fabricmc.fabric.api.client.keymapping.v1.KeyMappingHelper;
 import net.minecraft.client.KeyMapping;
@@ -1110,6 +1113,53 @@ public final class FabricWorldPort implements GuardPort {
         }
         Flight.event("RouteCancelled", "guard", "reason", Flight.code(reason));
         LOG.info("MCAICORE route_cancelled reason={}", reason);
+    }
+
+    /** Permission is independent of distance. Walking cannot fix a forbidden block. */
+    boolean miningAllowed(BlockPos pos) {
+        if (client.player == null || client.level == null || client.gameMode == null || !isChunkLoaded(pos)
+                || !client.level.getWorldBorder().isWithinBounds(pos)
+                || client.player.blockActionRestricted(client.level, pos, client.gameMode.getPlayerMode())) return false;
+        var state = client.level.getBlockState(pos);
+        return !state.isAir() && state.getDestroySpeed(client.level, pos) >= 0;
+    }
+
+    /** Live eyes only. Hypothetical route endpoints retain their own conservative margin. */
+    BlockHitResult miningHit(BlockPos pos) {
+        if (!miningAllowed(pos)) return null;
+        Vec3 eye = client.player.getEyePosition();
+        double range = client.player.blockInteractionRange();
+        if (range <= 0 || new AABB(pos).distanceToSqr(eye) > range * range) return null;
+        // The first face, including a partially visible edge, can be closer than the centre.
+        var hit = miningRay(pos, eye, Vec3.atCenterOf(pos), range);
+        if (hit != null) return hit;
+        Vec3 nearest = new Vec3(Math.clamp(eye.x, pos.getX() + .001, pos.getX() + .999),
+                Math.clamp(eye.y, pos.getY() + .001, pos.getY() + .999),
+                Math.clamp(eye.z, pos.getZ() + .001, pos.getZ() + .999));
+        hit = miningRay(pos, eye, nearest, range);
+        if (hit != null) return hit;
+        var rotation = RotationUtils.reachable(baritone.getPlayerContext(), pos, range);
+        if (rotation.isPresent()) {
+            var fallback = RayTraceUtils.rayTraceTowards(client.player, rotation.get(), range);
+            if (fallback instanceof BlockHitResult block && block.getType() == HitResult.Type.BLOCK
+                    && block.getBlockPos().equals(pos) && !block.isInside()
+                    && eye.distanceToSqr(block.getLocation()) <= range * range) return block;
+        }
+        // Centre rays may be occluded while a corner remains visible.
+        for (int i = 0; i < 8; i++) {
+            Vec3 corner = new Vec3(pos.getX() + ((i & 1) == 0 ? .02 : .98),
+                    pos.getY() + ((i & 2) == 0 ? .02 : .98), pos.getZ() + ((i & 4) == 0 ? .02 : .98));
+            hit = miningRay(pos, eye, corner, range);
+            if (hit != null) return hit;
+        }
+        return null;
+    }
+
+    private BlockHitResult miningRay(BlockPos pos, Vec3 eye, Vec3 aim, double range) {
+        var hit = client.level.clip(new ClipContext(eye, aim, ClipContext.Block.OUTLINE,
+                ClipContext.Fluid.NONE, client.player));
+        return hit.getType() == HitResult.Type.BLOCK && hit.getBlockPos().equals(pos) && !hit.isInside()
+                && eye.distanceToSqr(hit.getLocation()) <= range * range ? hit : null;
     }
 
     private boolean isChunkLoaded(BlockPos pos) {

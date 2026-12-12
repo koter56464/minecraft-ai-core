@@ -428,7 +428,13 @@ final class C4FabricExecution implements C4OakMission.Game {
                 return phase(Phase.MINING);
             }
         }
-        var hit = hit(attacked, client.player.getEyePosition());
+        // The tree anchor can be outside a protection zone that includes an upper log.
+        if (worldProtection != null && worldProtection.inspectHarvestTargetCached(
+                pos(attacked), configSupplier.get().protectStructures(), tick).protectedCell()) {
+            Flight.event("Rejected", "C4.mine", "block", pos(attacked), "reason", "PROTECTED_CELL");
+            return deferTreeExit(tick, TreeExit.UNREACHABLE);
+        }
+        var hit = world.miningHit(pos(attacked));
         if (hit == null) {
             log.info("MCAICORE C4 fixed_break_reposition anchor={} block={} position={}",
                     fixed.anchor(), attacked, position());
@@ -447,7 +453,10 @@ final class C4FabricExecution implements C4OakMission.Game {
         }
         if (Flight.enabled()) Flight.plan("C4.mine", "hit", true, "breaking", breaking,
                 "stage", breakStage, "sinceProgress", tick-lastBreakProgress, "remaining", remaining.size());
-        if (!selectAxe()) return deferTreeExit(tick, TreeExit.UNREACHABLE);
+        if (taskToken.get() == null || !selectAxe() || !client.player.getMainHandItem().canDestroyBlock(
+                client.level.getBlockState(pos(attacked)), client.level, pos(attacked), client.player)) {
+            return deferTreeExit(tick, TreeExit.UNREACHABLE);
+        }
         // Pickup can finish and the next attack can start within this same client tick.
         IntegratedServerProvenance.arm(taskToken.get(), client.player.getUUID());
         if (!breaking) {
@@ -947,9 +956,8 @@ final class C4FabricExecution implements C4OakMission.Game {
 
     private Point findMineableLog() {
         if (fixed == null || client == null || client.player == null) return null;
-        Vec3 eye = client.player.getEyePosition();
         for (Point p : orderedRemainingLogs()) {
-            if (hit(p, eye) != null) return p;
+            if (world.miningHit(pos(p)) != null) return p;
         }
         return null;
     }
@@ -966,10 +974,6 @@ final class C4FabricExecution implements C4OakMission.Game {
         if (!standable(feet) || failedApproachCells.contains(feet)) return false;
         var eye = new Vec3(feet.x() + .5, feet.y() + client.player.getEyeHeight(), feet.z() + .5);
         return orderedRemainingLogs().stream().anyMatch(p -> hitWithMargin(p, eye, APPROACH_REACH_MARGIN) != null);
-    }
-
-    private BlockHitResult hit(Point p, Vec3 eye) {
-        return hitWithMargin(p, eye, 0.0);
     }
 
     private BlockHitResult hitWithMargin(Point p, Vec3 eye, double reachMargin) {
@@ -1033,7 +1037,7 @@ final class C4FabricExecution implements C4OakMission.Game {
     private void stopBreaking() {
         if (!breaking) return;
         breaking = false;
-        if (client.gameMode != null) {
+        if (client.gameMode != null && client.gameMode.isDestroying()) {
             long call4 = Flight.attempt("C4FabricExecution.resetBlockRemoving");
             baritone.getPlayerContext().playerController().resetBlockRemoving();
             Flight.returned("C4FabricExecution.resetBlockRemoving", call4);
@@ -1324,6 +1328,15 @@ final class C4FabricExecution implements C4OakMission.Game {
         private RouteResult advance(long tick) {
             if (nativeNav == null) return fail("BARITONE_UNAVAILABLE");
             if (!nativeNav.isActive()) {
+                if (("TREE_APPROACH".equals(purpose) || "FIXED_TREE_APPROACH".equals(purpose))
+                        && taskToken.get() != null && client.player.onGround()
+                        && loaded(current()) && isWithinTravelBounds(client.player.blockPosition())
+                        && !isProtectedCell(client.player.blockPosition()) && target.test(current())) {
+                    destination = current();
+                    Flight.event("DecisionTrace", "C4.mine", "action", "STAY", "reachable", true,
+                            "reject", "APPROACH_UNNECESSARY");
+                    return RouteResult.REACHED;
+                }
                 int planningLimit = pickup == null ? C4SegmentedRoute.PLANNING_TIMEOUT : PICKUP_PLAN_TICKS;
                 boolean started = nativeNav.startLeg(purpose, nativeGoals.get(), target, tick, planningLimit);
                 if (!started) {

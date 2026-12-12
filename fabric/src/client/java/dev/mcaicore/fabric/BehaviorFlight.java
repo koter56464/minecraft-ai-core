@@ -21,6 +21,12 @@ final class BehaviorFlight implements Flight.Sink {
     private final Map<Long,Long> attacks = new LinkedHashMap<>();
     private final Map<UUID,Long> drops = new LinkedHashMap<>();
     private long plannedBlock, lastRule;
+    private net.minecraft.world.phys.Vec3 lastPosition;
+    private net.minecraft.core.BlockPos lastMiningTarget;
+    private long lastMiningTick = -1;
+    private int switches;
+    private double distance;
+    private String movementReason;
     private boolean blockAction;
     private long lastFailure, repeats;
     private String previousFailure, leaseSource;
@@ -68,6 +74,8 @@ final class BehaviorFlight implements Flight.Sink {
         attacks.clear();
         drops.clear();
         lastRule = routeStart = goalEnd = 0;
+        lastPosition = null;
+        movementReason = null;
     }
 
     void sample(Minecraft c, long now, boolean changed, boolean newLife, boolean alive,
@@ -97,6 +105,20 @@ final class BehaviorFlight implements Flight.Sink {
             if (missed > 0) {
                 refresh = true;
                 Flight.event("RecordingGap", "capture", "count", missed, "reason", "UNAVAILABLE");
+            }
+            if (task != 0 && c.player != null && !manual && alive) {
+                var here = c.player.position();
+                if (lastPosition != null) {
+                    double step = here.distanceTo(lastPosition);
+                    if (step > 0) {
+                        distance += step;
+                        Flight.event("Movement", "player", "distance", step, "taskDistance", distance,
+                                "reason", movementReason == null ? "NO_ACTIVE_ROUTE" : movementReason);
+                    }
+                }
+                lastPosition = here;
+            } else {
+                lastPosition = null;
             }
             boolean key = refresh || tick % 200 == 0;
             refresh = false;
@@ -140,6 +162,11 @@ final class BehaviorFlight implements Flight.Sink {
                 // Both values arrive together from startExternalTask. Never retain the external string.
                 attacks.clear();
                 drops.clear();
+                lastMiningTarget = null;
+                lastMiningTick = -1;
+                switches = 0;
+                distance = 0;
+                movementReason = null;
                 leaseSource = source;
                 String external = (String)fields[1];
                 bound = (CoreEngine.Token)fields[3];
@@ -158,7 +185,24 @@ final class BehaviorFlight implements Flight.Sink {
                 owner = (String)fields[1];
                 epoch = (long)fields[3];
             }
-            if (kind.equals("RouteRequested")) route = ++nextId;
+            if (kind.equals("RouteRequested")) {
+                route = ++nextId;
+                for (int i = 0; i + 1 < fields.length; i += 2)
+                    if ("purpose".equals(fields[i])) movementReason = Flight.code(String.valueOf(fields[i + 1]));
+            }
+            if (kind.equals("RouteCancelled")) movementReason = null;
+            if (kind.equals("DecisionPlanned") && fields.length >= 2
+                    && fields[1] instanceof net.minecraft.core.BlockPos block
+                    && (source.endsWith(".clickBlock") || source.endsWith(".onPlayerDamageBlock"))) {
+                if (source.endsWith(".clickBlock") && lastMiningTarget != null) {
+                    Flight.event("ActionSpan", "mining", "previousActionTick", lastMiningTick,
+                            "nextActionTick", tick, "gapTicks", tick - lastMiningTick);
+                    if (!lastMiningTarget.equals(block)) Flight.event("TargetSwitch", "mining",
+                            "from", lastMiningTarget, "to", block, "count", ++switches);
+                }
+                lastMiningTick = tick;
+                lastMiningTarget = block.immutable();
+            }
             if (kind.equals("LeaseEnded") && "GOAL".equals(leaseSource)) goalEnd = seq + 1;
             if (kind.equals("MissionEnded") && source.equals("GOAL")) parent = goalEnd;
             if (kind.equals("Receipt") && source.equals("goal.pickup")) {

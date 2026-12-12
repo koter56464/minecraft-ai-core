@@ -37,6 +37,16 @@ final class PickupTerrain {
         return result;
     }
 
+    /** Contact even on entering the goal cell, before reaching its centre. */
+    static boolean touchesThroughoutCell(Minecraft client, Point cell, ItemEntity item) {
+        AABB body = standingBox(client, new BlockPos(cell.x(), cell.y(), cell.z()));
+        if (body == null) return false;
+        var drop = item.getBoundingBox();
+        // Axis-aligned boxes: checking both extremes covers the full X/Z interval.
+        return C4FabricExecution.canTouch(body.move(-.5, 0, -.5), drop)
+                && C4FabricExecution.canTouch(body.move(.5, 0, .5), drop);
+    }
+
     static boolean walkable(Minecraft client, Point cell) {
         return standingBox(client, new BlockPos(cell.x(), cell.y(), cell.z())) != null;
     }
