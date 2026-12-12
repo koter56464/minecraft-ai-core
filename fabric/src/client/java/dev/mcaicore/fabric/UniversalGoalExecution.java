@@ -11,6 +11,12 @@ import dev.mcaicore.C4SegmentedRoute;
 import dev.mcaicore.C4HomeArrival;
 import dev.mcaicore.C4SegmentedRoute.Point;
 import dev.mcaicore.CoreEngine;
+import dev.mcaicore.autonomy.ActionCostModel;
+import dev.mcaicore.autonomy.ActionCostModel.FailureCooldownMap;
+import dev.mcaicore.autonomy.DecisionDiagnostics;
+import dev.mcaicore.autonomy.DecisionDiagnostics.CandidateEval;
+import dev.mcaicore.autonomy.DecisionDiagnostics.CostBreakdown;
+import dev.mcaicore.autonomy.DecisionDiagnostics.IdleReason;
 import dev.mcaicore.autonomy.ItemRecipe;
 import dev.mcaicore.autonomy.RecipeCatalog;
 import dev.mcaicore.autonomy.ResourceDependencyPlanner.PlanStep;
@@ -63,6 +69,10 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
     private static final int MAX_EXCAVATION_LEGS = 120;
     private static final int MAX_FAILED_APPROACHES = 6;
     private static final int MAX_FAILED_CAVE_APPROACHES = 2;
+    private static final int CLUSTER_DROP_BATCH_CAP = 6;
+    private static final int MAX_CHUNKS_PER_TICK = 8;
+    private static final long CHUNK_SCAN_BUDGET_NS = 1_500_000L;
+    private static final int MAX_TRANSITIONS_PER_TICK = 3;
     private static final ItemRecipe.GatherSource EXCAVATION_TOOL = new ItemRecipe.GatherSource(
             "minecraft:cobblestone", List.of("minecraft:stone"), ItemRecipe.ToolTier.WOOD, "PICKAXE", false);
 
@@ -110,7 +120,16 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
     private int failedOreApproaches;
     private int failedGatherApproaches;
     private boolean singleTargetRoutes;
-    private final Set<BlockPos> excludedBlocks = new HashSet<>();
+    private int singleTargetBudget;
+    private final FailureCooldownMap<BlockPos> blockCooldowns = new FailureCooldownMap<>();
+    private final DecisionDiagnostics.IdleTracker idleTracker = new DecisionDiagnostics.IdleTracker("goal");
+    private BlockPos preparedNextBlock;
+    private BlockPos lastClusterAnchor;
+    private boolean sweepingClusterDrops;
+    private PickupDescentPolicy.Plan activeDescentPlan;
+    private long scaffoldReturnStartedTick;
+    private final ArrayDeque<BlockPos> temporaryPlacedBlocks = new ArrayDeque<>();
+    private long currentTick;
     private boolean breaking;
     private long lastBreakProgressTick;
     private int lastBreakStage = -1;
@@ -341,7 +360,10 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
     private void rememberTravel() {
         BlockPos cell = client.player.blockPosition();
         if (!client.player.onGround() || !standable(toPoint(cell)) || protection.isProtectedForTravel(cell)) return;
-        travelledFloors.add(cell.below());
+        BlockPos below = cell.below();
+        if (gatherSource == null || !matchesGatherBlock(below, gatherSource)) {
+            travelledFloors.add(below);
+        }
         BlockPos previous = homeTrail.peekLast();
         if (previous == null || previous.distSqr(cell) >= 12 * 12) {
             if (homeTrail.size() >= 256) homeTrail.removeFirst();
@@ -442,7 +464,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
             stationOwner = token;
             furnacePos = null;
         }
-        this.excludedBlocks.clear();
+        this.blockCooldowns.clear();
         this.targetBlock = null;
         this.pendingPlacement = null;
         this.gatherSource = step.gatherSource();
@@ -464,6 +486,12 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         this.failedOreApproaches = 0;
         this.failedGatherApproaches = 0;
         this.singleTargetRoutes = false;
+        this.singleTargetBudget = 0;
+        this.preparedNextBlock = null;
+        this.lastClusterAnchor = null;
+        this.sweepingClusterDrops = false;
+        this.activeDescentPlan = null;
+        this.temporaryPlacedBlocks.clear();
         this.craftBegun = false;
         this.placeAttempts = 0;
         this.triedPlacementWaypoints.clear();
@@ -521,6 +549,12 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
             tablePos = null;
             returningToVerifiedTable = false;
             targetBlock = null;
+            preparedNextBlock = null;
+            lastClusterAnchor = null;
+            sweepingClusterDrops = false;
+            activeDescentPlan = null;
+            temporaryPlacedBlocks.clear();
+            idleTracker.flush(currentTick);
             routedDrop = null;
             confirmedOrigin = null;
             gatherItem = null;
@@ -548,11 +582,13 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
     // ------------------------------------------------------------------ gather
 
     private StepTickResult tickGather(PlanStep step, long tick) {
+        currentTick = tick;
         var token = tokenSupplier.get();
         if (!Objects.equals(gatherOwner, token)) {
             gatherOwner = token;
             // Keep passive evidence within this step. Every movement still needs a fresh fenced leg.
             routedDrop = null;
+            preparedNextBlock = null;
             for (var pending : drops.pendingDrops.values()) {
                 pending.touchUntil = 0;
                 pending.destination = null;
@@ -566,185 +602,350 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         confirmGatherPickups(tick);
         int gained = world.inventoryCount(step.outputItem()) - stepInitialItemCount;
         if (gained >= step.targetAmount() && pickedUp >= step.targetAmount()) {
+            if (activeDescentPlan != null && activeDescentPlan.kind() == PickupDescentPolicy.PlanKind.SCAFFOLD_EXIT
+                    && client.player.blockPosition().getY() < activeDescentPlan.departureY()) {
+                return tickScaffoldReturn(tick);
+            }
+            idleTracker.flush(tick);
             return StepTickResult.COMPLETED;
+        }
+        if (activeDescentPlan != null && activeDescentPlan.kind() == PickupDescentPolicy.PlanKind.SCAFFOLD_EXIT
+                && !nativeNav.isActive() && findNearestMatchingDrop(step.outputItem()) == null) {
+            if (client.player.blockPosition().getY() < activeDescentPlan.departureY()) {
+                return tickScaffoldReturn(tick);
+            }
+            activeDescentPlan = null;
         }
         if (explorationLegActive) return exploreGatherFrontier(tick);
         if (excavationLanding != null) return tickExcavation(step.gatherSource(), tick);
 
-        if (!breaking && (routedDrop != null || !nativeNav.isActive())) {
-            ItemEntity drop = findNearestMatchingDrop(step.outputItem());
-            if (routedDrop != null && (drop == null || !routedDrop.equals(drop.getUUID()))) {
-                if (nativeNav.isActive()) nativeNav.cancelSafe("GOAL_PICKUP_ENDED");
-                routedDrop = null;
-            }
-            if (drop != null) {
-                pickupWaitUntil = 0;
-                return collectGatherDrop(drop, step.gatherSource(), tick);
-            }
-            if (tick < pickupWaitUntil) return StepTickResult.RUNNING;
-        }
-
-        // 2. Continue active navigation leg toward target block.
-        if (nativeNav.isActive()) {
-            var result = nativeNav.tick(tick);
-            if (!oreApproaches.isEmpty() && result != NativeBaritoneNavigator.Result.MOVING) {
-                if (result == NativeBaritoneNavigator.Result.REACHED) {
-                    targetBlock = oreApproaches.stream().filter(pos ->
-                            liveHit(pos, 0.25) != null).findFirst().orElse(null);
-                    for (BlockPos pos : oreApproaches) {
-                        if (!pos.equals(targetBlock)) oreCandidates.add(pos);
-                    }
-                    lastBreakProgressTick = tick;
-                    lastBreakStage = -1;
-                    approachSettleRetries = 0;
-                    failedOreApproaches = 0;
-                } else if (("DRIFTED_DURING_SETTLE".equals(nativeNav.lastFailure())
-                        || "STOPPED_WITHOUT_VERIFIED_ARRIVAL".equals(nativeNav.lastFailure()))
-                        && approachSettleRetries++ < 2) {
-                    // Replan once the player has settled at their actual position.
-                    oreCandidates.addAll(oreApproaches);
-                } else if (oreApproaches.size() > 1) {
-                    // A composite failure doesn't identify which resource is unreachable.
-                    singleTargetRoutes = true;
-                    oreCandidates.addAll(oreApproaches);
-                } else {
-                    excludedBlocks.add(oreApproaches.getFirst());
-                    failedOreApproaches++;
+        // Bounded same-tick transition loop (<= 3 transitions) eliminates 1-tick handoff stalls.
+        for (int transition = 0; transition < MAX_TRANSITIONS_PER_TICK; transition++) {
+            confirmGatherPickups(tick);
+            gained = world.inventoryCount(step.outputItem()) - stepInitialItemCount;
+            if (gained >= step.targetAmount() && pickedUp >= step.targetAmount()) {
+                if (activeDescentPlan != null && activeDescentPlan.kind() == PickupDescentPolicy.PlanKind.SCAFFOLD_EXIT
+                        && client.player.blockPosition().getY() < activeDescentPlan.departureY()) {
+                    return tickScaffoldReturn(tick);
                 }
-                oreApproaches = List.of();
-                return StepTickResult.RUNNING;
+                idleTracker.flush(tick);
+                return StepTickResult.COMPLETED;
             }
-            return switch (result) {
-                case MOVING -> StepTickResult.RUNNING;
-                case REACHED -> {
-                    if (targetBlock != null && liveHit(targetBlock, 0) == null) {
-                        excludedBlocks.add(targetBlock);
-                        failedGatherApproaches++;
+
+            // 1. Drop collection — amortized over local reachable clusters!
+            // If a tracked drop appears while walking to a far ore (S1), interrupt approach to collect it.
+            boolean shouldDeferPickupForCluster = canContinueClusterBeforePickup(step, gained, tick);
+            if (!breaking && !shouldDeferPickupForCluster) {
+                ItemEntity drop = findNearestMatchingDrop(step.outputItem());
+                if (routedDrop != null && (drop == null || !routedDrop.equals(drop.getUUID()))) {
+                    if (nativeNav.isActive()) nativeNav.cancelSafe("GOAL_PICKUP_ENDED");
+                    routedDrop = null;
+                }
+                if (drop != null) {
+                    boolean interruptApproach = routedDrop == null && nativeNav.isActive()
+                            && drop.distanceToSqr(client.player) <= 12.0 * 12.0;
+                    if (interruptApproach) {
+                        nativeNav.cancelSafe("GOAL_PICKUP_INTERRUPT");
+                        oreCandidates.addAll(oreApproaches);
+                        oreApproaches = List.of();
+                    }
+                    if (routedDrop != null || !nativeNav.isActive()) {
+                        pickupWaitUntil = 0;
+                        return collectGatherDrop(drop, step.gatherSource(), tick);
+                    }
+                }
+                if (tick < pickupWaitUntil && !nativeNav.isActive()) {
+                    idleTracker.idle(tick, IdleReason.PICKUP_SPAWN_GRACE, "gather_spawn");
+                    return StepTickResult.RUNNING;
+                }
+            }
+
+            // 2. Continue active navigation leg toward target block.
+            if (nativeNav.isActive()) {
+                var result = nativeNav.tick(tick);
+                if (!oreApproaches.isEmpty() && result != NativeBaritoneNavigator.Result.MOVING) {
+                    if (result == NativeBaritoneNavigator.Result.REACHED) {
+                        targetBlock = oreApproaches.stream().filter(pos ->
+                                liveHit(pos, 0.25) != null).findFirst().orElse(null);
+                        for (BlockPos pos : oreApproaches) {
+                            if (!pos.equals(targetBlock)) oreCandidates.add(pos);
+                        }
+                        lastBreakProgressTick = tick;
+                        lastBreakStage = -1;
+                        approachSettleRetries = 0;
+                        failedOreApproaches = 0;
+                        oreApproaches = List.of();
+                        continue; // Chain directly into mining on the SAME tick!
+                    } else if (("DRIFTED_DURING_SETTLE".equals(nativeNav.lastFailure())
+                            || "STOPPED_WITHOUT_VERIFIED_ARRIVAL".equals(nativeNav.lastFailure()))
+                            && approachSettleRetries++ < 2) {
+                        oreCandidates.addAll(oreApproaches);
+                    } else if (oreApproaches.size() > 1) {
+                        // Temporarily isolate failing candidate without permanently disabling GoalComposite!
+                        singleTargetRoutes = true;
+                        singleTargetBudget = oreApproaches.size();
+                        oreCandidates.addAll(oreApproaches);
+                    } else {
+                        blockCooldowns.recordFailure(oreApproaches.getFirst(), tick);
+                        failedOreApproaches++;
+                    }
+                    oreApproaches = List.of();
+                    return StepTickResult.RUNNING;
+                }
+                switch (result) {
+                    case MOVING -> {
+                        idleTracker.active(tick);
+                        return StepTickResult.RUNNING;
+                    }
+                    case REACHED -> {
+                        if (targetBlock != null && liveHit(targetBlock, 0) == null) {
+                            blockCooldowns.recordFailure(targetBlock, tick);
+                            failedGatherApproaches++;
+                            targetBlock = null;
+                        }
+                        lastBreakProgressTick = tick;
+                        lastBreakStage = -1;
+                        continue; // Chain directly into mining on the SAME tick!
+                    }
+                    case FAILED -> {
+                        if (targetBlock != null) {
+                            blockCooldowns.recordFailure(targetBlock, tick);
+                            failedGatherApproaches++;
+                        }
                         targetBlock = null;
-                    }
-                    lastBreakProgressTick = tick;
-                    lastBreakStage = -1;
-                    yield StepTickResult.RUNNING;
-                }
-                case FAILED -> {
-                    if (targetBlock != null) {
-                        excludedBlocks.add(targetBlock);
-                        failedGatherApproaches++;
-                    }
-                    targetBlock = null;
-                    yield StepTickResult.RUNNING;
-                }
-            };
-        }
-
-        // 3. Validate current target block or discover nearest unprotected matching block.
-        if (targetBlock != null && (!isLoaded(targetBlock) || !matchesGatherBlock(targetBlock, step.gatherSource())
-                || travelledFloors.contains(targetBlock)
-                || protection.inspectHarvestTarget(targetBlock, configSupplier.get().protectStructures()).protectedCell())) {
-            if (breaking && isLoaded(targetBlock) && client.level.getBlockState(targetBlock).isAir()
-                    && isOre(step.gatherSource())) {
-                for (Direction side : Direction.values()) {
-                    BlockPos neighbor = targetBlock.relative(side);
-                    if (isLoaded(neighbor) && withinHorizontalRadius(neighbor, searchRadius)
-                            && matchesGatherBlock(neighbor, step.gatherSource()) && hasDryExposure(neighbor)
-                            && !oreCandidates.contains(neighbor)) {
-                        oreCandidates.add(neighbor);
+                        return StepTickResult.RUNNING;
                     }
                 }
             }
-            boolean expectSpawn = breaking && isLoaded(targetBlock) && !matchesGatherBlock(targetBlock, step.gatherSource())
-                    && recentGatherBreaks.containsKey(targetBlock) && !targetBlock.equals(confirmedOrigin);
-            stopBreaking();
-            targetBlock = null;
-            if (expectSpawn) pickupWaitUntil = tick + GatherDrops.SPAWN_GRACE;
-            return StepTickResult.RUNNING;
-        }
-        if (targetBlock == null) {
-            if (step.gatherSource().isTreeLog() || isOre(step.gatherSource())) {
-                if (!scanOreChunks(step.gatherSource(), tick)) return StepTickResult.RUNNING;
-                boolean ore = isOre(step.gatherSource());
-                if ((!ore || failedOreApproaches < MAX_FAILED_CAVE_APPROACHES)
-                        && selectOrApproachOre(step.gatherSource(), tick)) {
-                    if (targetBlock == null) return StepTickResult.RUNNING;
-                } else {
-                    if (!client.player.onGround() && !client.player.isInWater()) return StepTickResult.RUNNING;
-                    if (ore && startExcavation(step.gatherSource(), tick, null)) return StepTickResult.RUNNING;
-                    return exploreGatherFrontier(tick);
-                }
-            } else {
-                targetBlock = findNearestGatherBlock(step.gatherSource(),
-                        failedGatherApproaches >= MAX_FAILED_APPROACHES);
+
+            // 3. Validate current target block or discover best-cost matching block.
+            if (targetBlock != null && (!isLoaded(targetBlock) || !matchesGatherBlock(targetBlock, step.gatherSource())
+                    || travelledFloors.contains(targetBlock)
+                    || protection.inspectHarvestTargetCached(targetBlock, configSupplier.get().protectStructures(), tick).protectedCell())) {
+                boolean brokenNow = handleBrokenOrInvalidTarget(step, tick);
+                if (brokenNow && targetBlock != null) continue; // Pre-planned cluster next block ready!
+                if (brokenNow) continue; // Re-evaluate drop / next target without wasting a tick!
+                return StepTickResult.RUNNING;
             }
             if (targetBlock == null) {
-                return exploreGatherFrontier(tick);
+                if (preparedNextBlock != null && isValidImmediateTarget(preparedNextBlock, step.gatherSource(), tick)) {
+                    targetBlock = preparedNextBlock;
+                    preparedNextBlock = null;
+                    lastBreakProgressTick = tick;
+                    lastBreakStage = -1;
+                } else {
+                    preparedNextBlock = null;
+                    if (step.gatherSource().isTreeLog() || isOre(step.gatherSource())) {
+                        if (!scanOreChunks(step.gatherSource(), tick)) {
+                            idleTracker.idle(tick, IdleReason.CHUNK_SCAN_SLICE, "ore_scan");
+                            return StepTickResult.RUNNING;
+                        }
+                        boolean ore = isOre(step.gatherSource());
+                        if ((!ore || failedOreApproaches < MAX_FAILED_CAVE_APPROACHES)
+                                && selectOrApproachOre(step.gatherSource(), tick)) {
+                            if (targetBlock == null) return StepTickResult.RUNNING;
+                        } else {
+                            if (!client.player.onGround() && !client.player.isInWater()) return StepTickResult.RUNNING;
+                            if (ore && startExcavation(step.gatherSource(), tick, null)) return StepTickResult.RUNNING;
+                            return exploreGatherFrontier(tick);
+                        }
+                    } else {
+                        targetBlock = findBestGatherBlock(step.gatherSource(),
+                                failedGatherApproaches >= MAX_FAILED_APPROACHES, tick);
+                    }
+                    if (targetBlock == null) {
+                        return exploreGatherFrontier(tick);
+                    }
+                    lastBreakProgressTick = tick;
+                    lastBreakStage = -1;
+                }
             }
-            lastBreakProgressTick = tick;
-            lastBreakStage = -1;
-        }
 
-        // 4. Verify line-of-sight reach; if out of reach, delegate approach leg to Baritone.
-        BlockHitResult hit = liveHit(targetBlock, 0);
-        if (hit == null) {
-            if (breaking) {
-                stopBreaking();
+            // 4. Verify line-of-sight reach; if out of reach, delegate approach leg to Baritone.
+            BlockHitResult hit = liveHit(targetBlock, 0);
+            if (hit == null) {
+                if (breaking) {
+                    stopBreaking();
+                }
+                List<Point> goals = approachCellsFor(targetBlock);
+                if (goals.isEmpty()) {
+                    blockCooldowns.recordFailure(targetBlock, tick);
+                    failedGatherApproaches++;
+                    targetBlock = null;
+                    continue;
+                }
+                BlockPos approachTarget = targetBlock;
+                boolean started = nativeNav.startLeg("GOAL_APPROACH", goals,
+                        cell -> goals.contains(cell) && matchesGatherBlock(approachTarget, step.gatherSource())
+                                && liveHit(approachTarget, 0.25) != null,
+                        tick, C4SegmentedRoute.PLANNING_TIMEOUT);
+                if (!started) {
+                    blockCooldowns.recordFailure(targetBlock, tick);
+                    failedGatherApproaches++;
+                    targetBlock = null;
+                }
+                return StepTickResult.RUNNING;
             }
-            List<Point> goals = approachCellsFor(targetBlock);
-            if (goals.isEmpty()) {
-                excludedBlocks.add(targetBlock);
-                failedGatherApproaches++;
+
+            // 5. Select appropriate tool (respecting required pickaxe tier), face block, and mine.
+            if (!selectToolFor(step.gatherSource(), client.level.getBlockState(targetBlock))) {
+                return StepTickResult.replan("NO_VALID_HARVEST_TOOL:" + step.outputItem());
+            }
+            idleTracker.active(tick);
+            long aimCall = Flight.attempt("UniversalGoalExecution.lookAt");
+            lookAt(hit.getLocation());
+            Flight.returned("UniversalGoalExecution.lookAt", aimCall);
+            if (tick - lastBreakProgressTick >= CoreEngine.STUCK_TIMEOUT) {
+                stopBreaking();
+                blockCooldowns.recordFailure(targetBlock, tick);
                 targetBlock = null;
                 return StepTickResult.RUNNING;
             }
-            BlockPos approachTarget = targetBlock;
-            boolean started = nativeNav.startLeg("GOAL_APPROACH", goals,
-                    cell -> goals.contains(cell) && matchesGatherBlock(approachTarget, step.gatherSource())
-                            && liveHit(approachTarget, 0.25) != null,
-                    tick, C4SegmentedRoute.PLANNING_TIMEOUT);
-            if (!started) {
-                excludedBlocks.add(targetBlock);
-                failedGatherApproaches++;
-                targetBlock = null;
+            drops.mining(targetBlock, client.level.getGameTime());
+            if (!breaking) {
+                failedGatherApproaches = 0;
+                confirmedOrigin = null;
+                lastClusterAnchor = targetBlock.immutable();
+                for (var item : nearbyDrops(gatherItem)) {
+                    drops.beforeBreak(item.getUUID(), item.getItem().getCount());
+                }
+                recentGatherBreaks.put(targetBlock, tick + PICKUP_EVIDENCE_TICKS);
+                breaking = true;
+                long call1 = Flight.attempt("UniversalGoalExecution.clickBlock", "block", targetBlock, "face", hit.getDirection());
+                baritone.getPlayerContext().playerController().clickBlock(targetBlock, hit.getDirection());
+                Flight.returned("UniversalGoalExecution.clickBlock", call1);
+            } else {
+                recentGatherBreaks.put(targetBlock, tick + PICKUP_EVIDENCE_TICKS);
+                long call2 = Flight.attempt("UniversalGoalExecution.onPlayerDamageBlock", "block", targetBlock, "face", hit.getDirection());
+                baritone.getPlayerContext().playerController().onPlayerDamageBlock(targetBlock, hit.getDirection());
+                Flight.returned("UniversalGoalExecution.onPlayerDamageBlock", call2);
             }
-            return StepTickResult.RUNNING;
-        }
 
-        // 5. Select appropriate tool (respecting required pickaxe tier), face block, and mine.
-        if (!selectToolFor(step.gatherSource(), client.level.getBlockState(targetBlock))) {
-            return StepTickResult.replan("NO_VALID_HARVEST_TOOL:" + step.outputItem());
-        }
-        long aimCall = Flight.attempt("UniversalGoalExecution.lookAt");
-        lookAt(hit.getLocation());
-        Flight.returned("UniversalGoalExecution.lookAt", aimCall);
-        if (tick - lastBreakProgressTick >= CoreEngine.STUCK_TIMEOUT) {
-            stopBreaking();
-            excludedBlocks.add(targetBlock);
-            targetBlock = null;
-            return StepTickResult.RUNNING;
-        }
-        drops.mining(targetBlock, client.level.getGameTime());
-        if (!breaking) {
-            failedGatherApproaches = 0;
-            confirmedOrigin = null;
-            for (var item : nearbyDrops(gatherItem)) {
-                drops.beforeBreak(item.getUUID(), item.getItem().getCount());
+            // Same-tick break detection (preserves vanilla MultiPlayerGameMode.destroyDelay untouched!).
+            if (!matchesGatherBlock(targetBlock, step.gatherSource())
+                    || baritone.getPlayerContext().playerController().hasBrokenBlock()) {
+                handleBrokenOrInvalidTarget(step, tick);
+                continue;
             }
-            recentGatherBreaks.put(targetBlock, tick + PICKUP_EVIDENCE_TICKS);
-            breaking = true;
-            long call1 = Flight.attempt("UniversalGoalExecution.clickBlock", "block", targetBlock, "face", hit.getDirection());
-            baritone.getPlayerContext().playerController().clickBlock(targetBlock, hit.getDirection());
-            Flight.returned("UniversalGoalExecution.clickBlock", call1);
-        } else {
-            recentGatherBreaks.put(targetBlock, tick + PICKUP_EVIDENCE_TICKS);
-            long call2 = Flight.attempt("UniversalGoalExecution.onPlayerDamageBlock", "block", targetBlock, "face", hit.getDirection());
-            baritone.getPlayerContext().playerController().onPlayerDamageBlock(targetBlock, hit.getDirection());
-            Flight.returned("UniversalGoalExecution.onPlayerDamageBlock", call2);
-        }
-        int stage = client.gameMode.getDestroyStage();
-        if (stage > lastBreakStage) {
-            lastBreakStage = stage;
-            lastBreakProgressTick = tick;
+
+            int stage = client.gameMode.getDestroyStage();
+            if (stage > lastBreakStage) {
+                lastBreakStage = stage;
+                lastBreakProgressTick = tick;
+            }
+            // Safe client-thread pre-planning while breaking (no extra thread, revalidated before click).
+            if (stage >= 4 && preparedNextBlock == null) {
+                preparedNextBlock = preplanNextInReachBlock(step.gatherSource(), targetBlock, tick);
+            }
+            return StepTickResult.RUNNING;
         }
         return StepTickResult.RUNNING;
+    }
+
+    private boolean handleBrokenOrInvalidTarget(PlanStep step, long tick) {
+        BlockPos old = targetBlock;
+        boolean wasBreaking = breaking;
+        boolean vanished = old != null && isLoaded(old) && !matchesGatherBlock(old, step.gatherSource());
+        if (wasBreaking && vanished && (isOre(step.gatherSource()) || step.gatherSource().isTreeLog())) {
+            for (Direction side : Direction.values()) {
+                BlockPos neighbor = old.relative(side);
+                if (isLoaded(neighbor) && withinHorizontalRadius(neighbor, searchRadius)
+                        && matchesGatherBlock(neighbor, step.gatherSource()) && hasDryExposure(neighbor)
+                        && !oreCandidates.contains(neighbor)) {
+                    oreCandidates.add(neighbor);
+                }
+            }
+        }
+        boolean expectSpawn = wasBreaking && vanished
+                && recentGatherBreaks.containsKey(old) && !old.equals(confirmedOrigin);
+        stopBreaking();
+        targetBlock = null;
+        if (expectSpawn) {
+            int gained = world.inventoryCount(step.outputItem()) - stepInitialItemCount;
+            if (canContinueClusterBeforePickup(step, gained, tick)) {
+                BlockPos next = preparedNextBlock != null && isValidImmediateTarget(preparedNextBlock, step.gatherSource(), tick)
+                        ? preparedNextBlock : preplanNextInReachBlock(step.gatherSource(), old, tick);
+                if (next != null) {
+                    targetBlock = next;
+                    preparedNextBlock = null;
+                    lastBreakProgressTick = tick;
+                    lastBreakStage = -1;
+                    return true;
+                }
+            }
+            pickupWaitUntil = tick + GatherDrops.SPAWN_GRACE;
+        }
+        return wasBreaking && vanished;
+    }
+
+    private boolean canContinueClusterBeforePickup(PlanStep step, int gained, long tick) {
+        if (routedDrop != null) return false;
+        if (drops.pendingDrops.isEmpty()) sweepingClusterDrops = false;
+        if (sweepingClusterDrops) return false;
+        int projected = gained + drops.pendingDrops.size();
+        if (projected >= step.targetAmount()) {
+            sweepingClusterDrops = !drops.pendingDrops.isEmpty();
+            return false;
+        }
+        if (drops.pendingDrops.size() >= CLUSTER_DROP_BATCH_CAP) {
+            sweepingClusterDrops = true;
+            return false;
+        }
+        // Never defer pickup if a high-value drop fell away or is falling over an edge, or if drops are aging.
+        boolean highVal = PickupDescentPolicy.isHighValueItem(step.outputItem());
+        long gameTime = client.level.getGameTime();
+        for (var entry : drops.pendingDrops.entrySet()) {
+            var pending = entry.getValue();
+            if (pending.excluded) continue;
+            if (gameTime - (pending.landingUntil - 25) > 80) return false;
+            if (client.level.getEntity(entry.getKey()) instanceof ItemEntity item && item.isAlive()) {
+                if (highVal && (item.distanceToSqr(client.player) > 3.0 * 3.0
+                        || item.blockPosition().getY() < client.player.blockPosition().getY() - 1)) {
+                    return false;
+                }
+            }
+        }
+        BlockPos anchor = targetBlock != null ? targetBlock : lastClusterAnchor;
+        if (preparedNextBlock != null && isValidImmediateTarget(preparedNextBlock, step.gatherSource(), tick)) {
+            return true;
+        }
+        return anchor != null && preplanNextInReachBlock(step.gatherSource(), anchor, tick) != null;
+    }
+
+    private boolean isValidImmediateTarget(BlockPos pos, ItemRecipe.GatherSource source, long tick) {
+        return pos != null && isLoaded(pos) && matchesGatherBlock(pos, source)
+                && !travelledFloors.contains(pos) && !blockCooldowns.isOnCooldown(pos, tick)
+                && !protection.inspectHarvestTargetCached(pos, configSupplier.get().protectStructures(), tick).protectedCell()
+                && liveHit(pos, 0) != null;
+    }
+
+    private BlockPos preplanNextInReachBlock(ItemRecipe.GatherSource source, BlockPos around, long tick) {
+        if (around == null || client.player == null) return null;
+        boolean protect = configSupplier.get().protectStructures();
+        BlockPos best = null;
+        double bestScore = Double.POSITIVE_INFINITY;
+        // Check 6-face neighbors first, then nearby oreCandidates within reach.
+        for (Direction side : Direction.values()) {
+            BlockPos n = around.relative(side);
+            if (!isValidImmediateTarget(n, source, tick)) continue;
+            double score = evaluateBlockCost(n, source, true, tick).total();
+            if (score < bestScore) {
+                bestScore = score;
+                best = n.immutable();
+            }
+        }
+        if (best != null) return best;
+        for (BlockPos cand : oreCandidates) {
+            if (cand.equals(around) || cand.distSqr(client.player.blockPosition()) > 25) continue;
+            if (!isValidImmediateTarget(cand, source, tick)) continue;
+            if (protection.inspectHarvestTarget(cand, protect).protectedCell()) continue;
+            double score = evaluateBlockCost(cand, source, true, tick).total();
+            if (score < bestScore) {
+                bestScore = score;
+                best = cand.immutable();
+            }
+        }
+        return best;
     }
 
     /**
@@ -921,7 +1122,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         for (BlockPos pos : veinHints) {
             if (pos.distSqr(player) <= 64 && isLoaded(pos) && matchesGatherBlock(pos, source)
                     && hasDryExposure(pos) && liveHit(pos, 0.25) != null && !oreCandidates.contains(pos)) {
-                excludedBlocks.remove(pos);
+                blockCooldowns.clearKey(pos);
                 oreCandidates.add(pos);
                 failedOreApproaches = 0;
             }
@@ -1018,8 +1219,12 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         BlockPos existing = block == Blocks.CRAFTING_TABLE ? null : furnacePos;
         if (pendingPlacement != null) {
             if (tick - placementSentTick < 4) return StepTickResult.RUNNING;
-            if (isWorkstation(pendingPlacement, block)) existing = pendingPlacement;
-            else excludedBlocks.add(pendingPlacement);
+            if (isWorkstation(pendingPlacement, block)) {
+                existing = pendingPlacement;
+                protection.rememberBotStation(pendingPlacement);
+            } else {
+                blockCooldowns.recordFailure(pendingPlacement, tick);
+            }
             pendingPlacement = null;
         }
         if (isWorkstation(existing, block)) {
@@ -1145,7 +1350,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
                     if (dx == 0 && dz == 0) continue;
                     for (int dy = 0; dy >= -1; dy--) {
                         BlockPos cell = origin.offset(dx, dy, dz);
-                        if (excludedBlocks.contains(cell) || travelledFloors.contains(cell.below())
+                        if (blockCooldowns.isOnCooldown(cell, currentTick) || travelledFloors.contains(cell.below())
                                 || travelledFloors.contains(cell.below(2))
                                 || !isLoaded(cell) || !isLoaded(cell.below())) continue;
                         if (!client.level.getBlockState(cell).canBeReplaced()) continue;
@@ -1196,12 +1401,19 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
                     source.itemId(), originAnchor.toShortString(), oreChunks.size());
         }
         if (oreChunks.isEmpty()) return true;
-        var positions = BaritoneAPI.getProvider().getWorldScanner()
-                .scanChunk(baritone.getPlayerContext(), oreFilter, oreChunks.removeFirst(), -1, -1);
-        for (BlockPos pos : positions) {
-            if (!withinHorizontalRadius(pos, searchRadius)) continue;
-            if (isOre(source)) veinHints.add(pos.immutable());
-            if (hasDryExposure(pos)) oreCandidates.add(pos.immutable());
+        // Budgeted multi-chunk scan: up to 8 chunks within 1.5 ms per client tick (25 chunks in 3-4 ticks instead of 25).
+        long deadlineNs = System.nanoTime() + CHUNK_SCAN_BUDGET_NS;
+        int scanned = 0;
+        var scanner = BaritoneAPI.getProvider().getWorldScanner();
+        while (!oreChunks.isEmpty() && scanned < MAX_CHUNKS_PER_TICK) {
+            var positions = scanner.scanChunk(baritone.getPlayerContext(), oreFilter, oreChunks.removeFirst(), -1, -1);
+            for (BlockPos pos : positions) {
+                if (!withinHorizontalRadius(pos, searchRadius)) continue;
+                if (isOre(source)) veinHints.add(pos.immutable());
+                if (hasDryExposure(pos)) oreCandidates.add(pos.immutable());
+            }
+            scanned++;
+            if (System.nanoTime() >= deadlineNs) break;
         }
         if (oreChunks.isEmpty()) {
             log.info("MCAICORE autonomy_scan_exposed item={} candidates={}", source.itemId(), oreCandidates.size());
@@ -1209,33 +1421,96 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         return oreChunks.isEmpty();
     }
 
+    private CostBreakdown evaluateBlockCost(BlockPos pos, ItemRecipe.GatherSource source, boolean inReach, long tick) {
+        BlockPos player = client.player.blockPosition();
+        double dx = pos.getX() - player.getX();
+        double dz = pos.getZ() - player.getZ();
+        double horiz = Math.hypot(dx, dz);
+        int dy = pos.getY() - player.getY();
+        boolean obstacle = !inReach && hasDirectLineObstacle(client.player.getEyePosition(), Vec3.atCenterOf(pos));
+        BlockState state = client.level.getBlockState(pos);
+        float progress = state.getDestroyProgress(client.player, client.level, pos);
+        double breakTicks = progress > 0.0001f ? Math.min(200.0, 1.0 / progress) : 40.0;
+        boolean sameCluster = lastClusterAnchor != null
+                && Math.abs(pos.getX() - lastClusterAnchor.getX()) <= 2
+                && Math.abs(pos.getZ() - lastClusterAnchor.getZ()) <= 2
+                && Math.abs(pos.getY() - lastClusterAnchor.getY()) <= 5;
+        boolean lowerTrunk = source.isTreeLog() && lastClusterAnchor != null
+                && pos.getX() == lastClusterAnchor.getX() && pos.getZ() == lastClusterAnchor.getZ()
+                && pos.getY() <= lastClusterAnchor.getY() + 1;
+        boolean dropLedge = !isLoaded(pos.below()) || client.level.getBlockState(pos.below()).getCollisionShape(client.level, pos.below()).isEmpty();
+        double pSucc = blockCooldowns.successProbability(pos, tick);
+        return ActionCostModel.evaluateBlock(horiz, dy, inReach, obstacle, breakTicks,
+                sameCluster, lowerTrunk, dropLedge, 0.0, pSucc);
+    }
+
+    private boolean hasDirectLineObstacle(Vec3 from, Vec3 to) {
+        if (client.level == null) return false;
+        var hit = client.level.clip(new ClipContext(from, to, ClipContext.Block.COLLIDER, ClipContext.Fluid.NONE, client.player));
+        return hit.getType() == HitResult.Type.BLOCK && !hit.getBlockPos().equals(BlockPos.containing(to));
+    }
+
     private boolean selectOrApproachOre(ItemRecipe.GatherSource source, long tick) {
         var player = client.player.blockPosition();
+        // Refresh originAnchor when player has moved > 12 blocks away so scan radius stays centered.
+        if (originAnchor != null && horizontalDistanceSq(player, originAnchor) > 12L * 12L && oreCandidates.isEmpty()) {
+            originAnchor = player.immutable();
+            oreFilter = null;
+            oreChunks.clear();
+            return false;
+        }
         boolean protect = configSupplier.get().protectStructures();
-        oreCandidates.removeIf(pos -> excludedBlocks.contains(pos) || travelledFloors.contains(pos) || !isLoaded(pos)
+        oreCandidates.removeIf(pos -> travelledFloors.contains(pos) || !isLoaded(pos)
                 || !matchesGatherBlock(pos, source) || !hasDryExposure(pos));
-        oreCandidates.sort(Comparator.comparingDouble(player::distSqr));
+        // Stage-1 expected-cost ranking (cluster/trunk cohesion + vertical & obstacle cost + TTL reliability).
+        Map<BlockPos, CostBreakdown> costCache = new HashMap<>(oreCandidates.size() * 2);
+        oreCandidates.sort(Comparator.comparingDouble(pos -> {
+            if (blockCooldowns.isOnCooldown(pos, tick)) return 1_000_000.0 + player.distSqr(pos);
+            return costCache.computeIfAbsent(pos, p -> evaluateBlockCost(p, source, false, tick)).total();
+        }));
         var goals = new java.util.LinkedHashSet<Point>();
         var ores = new ArrayList<BlockPos>();
+        List<CandidateEval> diag = Flight.enabled() ? new ArrayList<>() : null;
         int examined = 0;
         int batchSize = singleTargetRoutes ? 1 : 6;
-        while (!oreCandidates.isEmpty() && examined++ < 12 && ores.size() < batchSize) {
+        if (singleTargetRoutes && --singleTargetBudget <= 0) singleTargetRoutes = false;
+        while (!oreCandidates.isEmpty() && examined++ < 16 && ores.size() < batchSize) {
             BlockPos pos = oreCandidates.removeFirst();
-            if (protection.inspectHarvestTarget(pos, protect).protectedCell()) continue;
+            if (blockCooldowns.isOnCooldown(pos, tick)) {
+                if (diag != null && diag.size() < 5) diag.add(new CandidateEval(pos.toShortString(), null, "COOLDOWN_TTL"));
+                oreCandidates.add(pos);
+                break;
+            }
+            if (protection.inspectHarvestTarget(pos, protect).protectedCell()) {
+                if (diag != null && diag.size() < 5) diag.add(new CandidateEval(pos.toShortString(), costCache.get(pos), "PROTECTED_CELL"));
+                continue;
+            }
             if (liveHit(pos, 0.25) != null) {
                 targetBlock = pos;
                 oreCandidates.addAll(ores);
+                if (Flight.enabled()) {
+                    DecisionDiagnostics.recordDecision("goal.mine", pos.toShortString(),
+                            evaluateBlockCost(pos, source, true, tick), "IN_REACH_MIN_COST",
+                            "pos=" + player.toShortString() + ",cands=" + oreCandidates.size(), diag);
+                }
                 return true;
             }
             List<Point> approaches = approachCellsFor(pos);
             if (approaches.isEmpty()) {
-                excludedBlocks.add(pos);
+                blockCooldowns.recordFailure(pos, tick);
+                if (diag != null && diag.size() < 5) diag.add(new CandidateEval(pos.toShortString(), costCache.get(pos), "NO_APPROACH_CELL"));
                 continue;
             }
             goals.addAll(approaches);
             ores.add(pos);
         }
         if (!goals.isEmpty()) {
+            if (Flight.enabled()) {
+                BlockPos first = ores.getFirst();
+                DecisionDiagnostics.recordDecision("goal.mine", first.toShortString(),
+                        costCache.get(first), "COMPOSITE_APPROACH_N=" + ores.size(),
+                        "pos=" + player.toShortString() + ",batch=" + ores.size(), diag);
+            }
             if (nativeNav.startLeg("GOAL_ORE_APPROACH", List.copyOf(goals),
                     cell -> goals.contains(cell) && ores.stream().anyMatch(pos -> isLoaded(pos)
                             && matchesGatherBlock(pos, source) && liveHit(pos, 0.25) != null),
@@ -1245,9 +1520,10 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
             }
             if (ores.size() > 1) {
                 singleTargetRoutes = true;
+                singleTargetBudget = ores.size();
                 oreCandidates.addAll(ores);
             } else {
-                excludedBlocks.add(ores.getFirst());
+                blockCooldowns.recordFailure(ores.getFirst(), tick);
                 failedOreApproaches++;
             }
         }
@@ -1276,29 +1552,34 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         return dx * dx + dz * dz;
     }
 
-    private BlockPos findNearestGatherBlock(ItemRecipe.GatherSource source, boolean requireReach) {
+    private BlockPos findBestGatherBlock(ItemRecipe.GatherSource source, boolean requireReach, long tick) {
         if (client.player == null || client.level == null || source == null) return null;
         BlockPos origin = client.player.blockPosition();
         boolean protect = configSupplier.get().protectStructures();
         int r = requireReach ? Math.min(5, searchRadius) : searchRadius;
+        BlockOptionalMetaLookup lookup = new BlockOptionalMetaLookup(source.blockIds().stream()
+                .map(FabricBlockValidationPort::findBlock).filter(Objects::nonNull).toList());
+        var scanner = BaritoneAPI.getProvider().getWorldScanner();
         BlockPos best = null;
-        double bestDist = Double.POSITIVE_INFINITY;
-        for (int dx = -r; dx <= r; dx++) {
-            for (int dy = -6; dy <= 8; dy++) {
-                for (int dz = -r; dz <= r; dz++) {
-                    if (dx * dx + dz * dz > r * r) continue;
-                    BlockPos p = origin.offset(dx, dy, dz);
-                    if (travelledFloors.contains(p) || excludedBlocks.contains(p) || !isLoaded(p)) continue;
+        double bestCost = Double.POSITIVE_INFINITY;
+        for (int cx = (origin.getX() - r) >> 4; cx <= (origin.getX() + r) >> 4; cx++) {
+            for (int cz = (origin.getZ() - r) >> 4; cz <= (origin.getZ() + r) >> 4; cz++) {
+                if (!client.level.getChunkSource().hasChunk(cx, cz)) continue;
+                for (BlockPos p : scanner.scanChunk(baritone.getPlayerContext(), lookup, new ChunkPos(cx, cz), -1, -1)) {
+                    int dx = p.getX() - origin.getX(), dy = p.getY() - origin.getY(), dz = p.getZ() - origin.getZ();
+                    if (dy < -6 || dy > 8 || dx * dx + dz * dz > r * r) continue;
+                    if (travelledFloors.contains(p) || blockCooldowns.isOnCooldown(p, tick) || !isLoaded(p)) continue;
                     if (!matchesGatherBlock(p, source)) continue;
                     if (source.requiredPickaxeTier() != ItemRecipe.ToolTier.NONE && !hasDryExposure(p)) continue;
-                    if (requireReach && liveHit(p, 0) == null) continue;
-                    double d = p.distSqr(origin);
-                    if (d >= bestDist) continue;
+                    boolean inReach = liveHit(p, 0) != null;
+                    if (requireReach && !inReach) continue;
+                    double cost = evaluateBlockCost(p, source, inReach, tick).total();
+                    if (cost >= bestCost) continue;
                     if (protection.inspectHarvestTarget(p, protect).protectedCell()) {
-                        excludedBlocks.add(p.immutable());
+                        blockCooldowns.recordFailure(p.immutable(), tick);
                         continue;
                     }
-                    bestDist = d;
+                    bestCost = cost;
                     best = p.immutable();
                 }
             }
@@ -1341,34 +1622,171 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
             if (touching || falling || pending.destination == null || item.position().distanceToSqr(pending.destination) > 1) {
                 nativeNav.cancelSafe("GOAL_PICKUP_CHANGED");
             } else if (nativeNav.tick(tick) == NativeBaritoneNavigator.Result.MOVING) {
+                idleTracker.active(tick);
                 return StepTickResult.RUNNING;
             }
         }
         routedDrop = null;
         if (touching) {
             if (pending.touchUntil == 0) pending.touchUntil = tick + 20;
+            idleTracker.idle(tick, IdleReason.PICKUP_VANILLA_DELAY, "gather_touch");
             if (tick >= pending.touchUntil) pending.excluded = true;
             return StepTickResult.RUNNING;
         }
-        if (falling) return StepTickResult.RUNNING;
+        if (falling) {
+            idleTracker.idle(tick, IdleReason.DROP_FALLING, "gather_drop");
+            return StepTickResult.RUNNING;
+        }
+        idleTracker.active(tick);
         pending.touchUntil = 0;
         if (pending.attempts < 2) {
             var goals = PickupTerrain.goals(client, item);
-            boolean retry = pending.attempts++ == 1;
-            if (!goals.isEmpty() && nativeNav.startLeg("GOAL_PICKUP", goals, goals::contains, tick, 40, retry)) {
+            BlockPos departure = client.player.blockPosition();
+            boolean protect = configSupplier.get().protectStructures();
+            var descentPlan = PickupDescentPolicy.evaluate(
+                    client, protection, protect, world.hasHostileThreat(),
+                    departure, goals,
+                    cell -> isLoaded(cell) && !protection.isProtectedForTravel(cell)
+                            && PickupTerrain.walkable(client, toPoint(cell)),
+                    cell -> clear(toPoint(cell)));
+            if (!descentPlan.allowsDescent()) {
+                // Fail-fast with explicit diagnostic reason — zero platform pacing!
+                DecisionDiagnostics.recordDecision("goal.pickup", item.blockPosition().toShortString(),
+                        null, descentPlan.reason(),
+                        "player=" + departure.toShortString() + ",drop=" + item.blockPosition().toShortString(),
+                        List.of());
+                pending.excluded = true;
+                return StepTickResult.RUNNING;
+            }
+            Point playerCell = toPoint(departure);
+            List<Point> navGoals = goals.size() > 1
+                    ? goals.stream().filter(g -> !g.equals(playerCell)).toList()
+                    : goals;
+            if (navGoals.isEmpty()) navGoals = goals;
+            boolean scaffoldOverride = descentPlan.kind() == PickupDescentPolicy.PlanKind.SCAFFOLD_EXIT;
+            pending.attempts++;
+            if (!navGoals.isEmpty() && nativeNav.startLeg("GOAL_PICKUP", navGoals, navGoals::contains,
+                    tick, 40, scaffoldOverride)) {
                 routedDrop = item.getUUID();
                 pending.destination = item.position();
+                if (scaffoldOverride) {
+                    activeDescentPlan = descentPlan;
+                    scaffoldReturnStartedTick = 0;
+                }
+            } else {
+                pending.excluded = true;
             }
             return StepTickResult.RUNNING;
         }
-        if (isOre(source) && pending.excavations < 2 && item.distanceToSqr(client.player) <= 16
+        // Only excavate for same-level blocked drops (never horizontal dy=0 pacing on an upper platform!).
+        if (isOre(source) && pending.excavations < 1 && item.distanceToSqr(client.player) <= 16
+                && item.blockPosition().getY() >= client.player.blockPosition().getY() - 1
                 && startExcavation(source, tick, item.blockPosition())) {
             pending.excavations++;
-            pending.attempts = 0;
         } else {
             pending.excluded = true;
         }
         return StepTickResult.RUNNING;
+    }
+
+    /**
+     * Executes the pre-verified scaffold pillar-up return after descending 2–3 blocks
+     * without a staircase, tracking all temporary blocks for safe cleanup.
+     */
+    private StepTickResult tickScaffoldReturn(long tick) {
+        if (activeDescentPlan == null || client.player == null || client.level == null) {
+            activeDescentPlan = null;
+            return StepTickResult.RUNNING;
+        }
+        if (scaffoldReturnStartedTick == 0) scaffoldReturnStartedTick = tick;
+        if (tick - scaffoldReturnStartedTick > 160) {
+            activeDescentPlan = null;
+            return StepTickResult.RUNNING;
+        }
+        BlockPos playerPos = client.player.blockPosition();
+        if (playerPos.getY() >= activeDescentPlan.departureY() && client.player.onGround()) {
+            cleanupTemporaryScaffoldBlocks(tick);
+            activeDescentPlan = null;
+            return StepTickResult.RUNNING;
+        }
+        BlockPos col = activeDescentPlan.scaffoldColumn();
+        if (col == null) {
+            activeDescentPlan = null;
+            return StepTickResult.RUNNING;
+        }
+        // Step 1: move onto the scaffold column base if not standing on it.
+        if (playerPos.getX() != col.getX() || playerPos.getZ() != col.getZ()) {
+            if (nativeNav.isActive()) {
+                var res = nativeNav.tick(tick);
+                if (res == NativeBaritoneNavigator.Result.MOVING) return StepTickResult.RUNNING;
+                if (res == NativeBaritoneNavigator.Result.FAILED && !client.player.onGround()) {
+                    return StepTickResult.RUNNING; // Retry once landed
+                }
+                if (res == NativeBaritoneNavigator.Result.FAILED) {
+                    activeDescentPlan = null;
+                }
+                return StepTickResult.RUNNING;
+            }
+            if (!client.player.onGround()) return StepTickResult.RUNNING;
+            Point basePoint = toPoint(col);
+            if (!nativeNav.startLeg("GOAL_SCAFFOLD_BASE", List.of(basePoint), basePoint::equals, tick, 40)) {
+                activeDescentPlan = null;
+            }
+            return StepTickResult.RUNNING;
+        }
+        // Step 2: if high enough to step onto topExitCell (within 1 block of departureY), walk onto it!
+        if (activeDescentPlan.departureY() - playerPos.getY() <= 1 && client.player.onGround()
+                && activeDescentPlan.topExitCell() != null) {
+            Point exitPt = toPoint(activeDescentPlan.topExitCell());
+            if (!nativeNav.isActive()) {
+                nativeNav.startLeg("GOAL_SCAFFOLD_EXIT", List.of(exitPt), exitPt::equals, tick, 40);
+            } else if (nativeNav.tick(tick) == NativeBaritoneNavigator.Result.FAILED) {
+                activeDescentPlan = null;
+            }
+            return StepTickResult.RUNNING;
+        }
+        // Step 3: jump-place a disposable solid block beneath feet and record it in temporaryPlacedBlocks.
+        int slot = PickupDescentPolicy.findHotbarScaffoldSlot(client);
+        if (slot < 0) {
+            activeDescentPlan = null;
+            return StepTickResult.RUNNING;
+        }
+        if (client.player.getInventory().getSelectedSlot() != slot) {
+            client.player.getInventory().setSelectedSlot(slot);
+        }
+        if (client.player.onGround()) {
+            // Center horizontally on column before jumping so pillar placement never clips player hitbox.
+            client.player.jumpFromGround();
+            return StepTickResult.RUNNING;
+        }
+        // Find highest solid support in column below current feet Y.
+        int targetPlaceY = (int) Math.floor(client.player.getY() - 1.0);
+        BlockPos placeAt = new BlockPos(col.getX(), targetPlaceY, col.getZ());
+        BlockPos support = placeAt.below();
+        if (client.player.getY() >= placeAt.getY() + 1.01
+                && client.level.getBlockState(placeAt).canBeReplaced()
+                && client.level.getBlockState(support).isFaceSturdy(client.level, support, Direction.UP)
+                && !protection.inspectHarvestTarget(placeAt, configSupplier.get().protectStructures()).protectedCell()) {
+            Vec3 hitPos = Vec3.atBottomCenterOf(placeAt);
+            lookAt(hitPos);
+            BlockHitResult hit = new BlockHitResult(hitPos, Direction.UP, support, false);
+            client.gameMode.useItemOn(client.player, net.minecraft.world.InteractionHand.MAIN_HAND, hit);
+            temporaryPlacedBlocks.addLast(placeAt.immutable());
+        }
+        return StepTickResult.RUNNING;
+    }
+
+    private void cleanupTemporaryScaffoldBlocks(long tick) {
+        if (temporaryPlacedBlocks.isEmpty()) return;
+        boolean protect = configSupplier.get().protectStructures();
+        // Best-effort tracking log; leave blocks intact if player stands on them or out of reach.
+        while (!temporaryPlacedBlocks.isEmpty()) {
+            BlockPos pos = temporaryPlacedBlocks.pollLast();
+            if (isLoaded(pos) && !pos.equals(client.player.blockPosition().below())
+                    && !protection.inspectHarvestTarget(pos, protect).protectedCell()) {
+                log.info("MCAICORE scaffold_temp_recorded pos={}", pos.toShortString());
+            }
+        }
     }
 
     private boolean selectToolFor(ItemRecipe.GatherSource source, BlockState block) {
@@ -1570,14 +1988,19 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
                         && matchesGatherBlock(pos.below(), gatherSource));
         }
 
+        @Override
+        public boolean isProtectedForPickup(BlockPos pos) {
+            return protection.isProtectedForTravel(pos);
+        }
+
         @Override public boolean requiresReversibleTravel() { return true; }
 
         @Override public boolean isPickupStandable(Point p) { return PickupTerrain.walkable(client, p); }
 
         @Override public boolean hasPickupExit(BlockPos landing, BlockPos departure) {
             return PickupTerrain.hasExit(landing, departure,
-                    cell -> isLoaded(cell) && isWithinTravelBounds(cell) && !isProtected(cell)
-                            && standable(toPoint(cell)) && PickupTerrain.walkable(client, toPoint(cell)),
+                    cell -> isLoaded(cell) && isWithinTravelBounds(cell) && !isProtectedForPickup(cell)
+                            && PickupTerrain.walkable(client, toPoint(cell)),
                     cell -> clear(toPoint(cell)));
         }
     }

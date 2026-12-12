@@ -227,7 +227,7 @@ final class BehaviorFlight implements Flight.Sink {
                 case "RouteRequested" -> lastRule == 0 ? observation : lastRule;
                 case "RoutePublished", "RouteCancelled" -> routeStart;
                 case "MissionEnded", "Receipt", "LeaseEnded" -> bind;
-                case "Perceived", "Wait" -> observation;
+                case "Perceived", "Wait", "DecisionTrace", "ActionSpan", "IdleTickSummary", "TargetSwitch" -> observation;
                 default -> 0;
             };
             if (kind.equals("RouteRequested")) routeStart = id;

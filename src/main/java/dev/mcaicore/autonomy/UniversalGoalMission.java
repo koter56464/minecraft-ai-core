@@ -360,59 +360,70 @@ public final class UniversalGoalMission {
                     actuator.stop();
                     steps = plan.steps();
                     phase = steps.isEmpty() ? Phase.RETURNING_HOME : Phase.EXECUTING;
+                    if (phase == Phase.RETURNING_HOME) return;
+                } else {
+                    if (!missingObservedSource(plan)) {
+                        finish(Phase.FAILED, plan.failureReason(), TaskOutcome.PATH_FAILED);
+                        return;
+                    }
+                    planningAfterExploration = true;
+                }
+            }
+            if (phase == Phase.PLANNING) {
+                StepTickResult exploration = actuator.exploreForSources(searchRadius, now);
+                if (exploration.outcome() == StepOutcome.STEP_COMPLETED) planningAfterExploration = false;
+                else if (exploration.outcome() != StepOutcome.RUNNING) {
+                    finish(Phase.FAILED, exploration.detail(), TaskOutcome.PATH_FAILED);
+                }
+                return;
+            }
+        }
+
+        for (int chain = 0; chain < 2; chain++) {
+            if (stepIndex >= steps.size()) {
+                // Re-evaluate remaining deficit cleanly once all steps completed.
+                if (!replan("POST_PLAN_DEFICIT")) {
+                    finish(Phase.FAILED, "GOAL_INCOMPLETE_AFTER_PLAN", TaskOutcome.PATH_FAILED);
+                }
+                return;
+            }
+
+            PlanStep current = steps.get(stepIndex);
+            if (!stepStarted) {
+                actuator.beginStep(current, searchRadius, now);
+                stepStarted = true;
+            }
+
+            StepTickResult res = actuator.tickStep(current, now);
+            switch (res.outcome()) {
+                case RUNNING -> { return; }
+                case STEP_COMPLETED -> {
+                    actuator.stop();
+                    stepIndex++;
+                    stepStarted = false;
+                    int afterHave = actuator.inventorySnapshot().getOrDefault(targetItem, 0);
+                    if (targetItem.equals(current.outputItem()) && afterHave >= targetCount) {
+                        targetAcquisitionConfirmed = true;
+                        phase = Phase.RETURNING_HOME;
+                        reason = "GOAL_ACQUIRED_RETURNING_HOME";
+                        return;
+                    }
+                    // Continue loop to begin next step on the same tick!
+                }
+                case REPLAN_NEEDED -> {
+                    actuator.stop();
+                    if (!replan(res.detail() != null ? res.detail() : "STEP_REPLAN")) {
+                        finish(Phase.FAILED, res.detail() != null ? res.detail() : "REPLAN_EXHAUSTED",
+                                TaskOutcome.PATH_FAILED);
+                    }
                     return;
                 }
-                if (!missingObservedSource(plan)) {
-                    finish(Phase.FAILED, plan.failureReason(), TaskOutcome.PATH_FAILED);
+                case FAILED -> {
+                    finish(Phase.FAILED,
+                            res.detail() != null ? res.detail() : "STEP_FAILED", TaskOutcome.PATH_FAILED);
                     return;
                 }
-                planningAfterExploration = true;
             }
-            StepTickResult exploration = actuator.exploreForSources(searchRadius, now);
-            if (exploration.outcome() == StepOutcome.STEP_COMPLETED) planningAfterExploration = false;
-            else if (exploration.outcome() != StepOutcome.RUNNING) {
-                finish(Phase.FAILED, exploration.detail(), TaskOutcome.PATH_FAILED);
-            }
-            return;
-        }
-
-        if (stepIndex >= steps.size()) {
-            // Re-evaluate remaining deficit cleanly once all steps completed.
-            if (!replan("POST_PLAN_DEFICIT")) {
-                finish(Phase.FAILED, "GOAL_INCOMPLETE_AFTER_PLAN", TaskOutcome.PATH_FAILED);
-            }
-            return;
-        }
-
-        PlanStep current = steps.get(stepIndex);
-        if (!stepStarted) {
-            actuator.beginStep(current, searchRadius, now);
-            stepStarted = true;
-        }
-
-        StepTickResult res = actuator.tickStep(current, now);
-        switch (res.outcome()) {
-            case RUNNING -> { }
-            case STEP_COMPLETED -> {
-                actuator.stop();
-                stepIndex++;
-                stepStarted = false;
-                int afterHave = actuator.inventorySnapshot().getOrDefault(targetItem, 0);
-                if (targetItem.equals(current.outputItem()) && afterHave >= targetCount) {
-                    targetAcquisitionConfirmed = true;
-                    phase = Phase.RETURNING_HOME;
-                    reason = "GOAL_ACQUIRED_RETURNING_HOME";
-                }
-            }
-            case REPLAN_NEEDED -> {
-                actuator.stop();
-                if (!replan(res.detail() != null ? res.detail() : "STEP_REPLAN")) {
-                    finish(Phase.FAILED, res.detail() != null ? res.detail() : "REPLAN_EXHAUSTED",
-                            TaskOutcome.PATH_FAILED);
-                }
-            }
-            case FAILED -> finish(Phase.FAILED,
-                    res.detail() != null ? res.detail() : "STEP_FAILED", TaskOutcome.PATH_FAILED);
         }
     }
 

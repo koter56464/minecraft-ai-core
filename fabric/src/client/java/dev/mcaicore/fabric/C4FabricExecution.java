@@ -627,7 +627,8 @@ final class C4FabricExecution implements C4OakMission.Game {
 
         Step defer(long tick, TreeExit exit) {
             pendingExit = exit;
-            exitAfter = tick + PICKUP_WAIT_TICKS;
+            // Short 4-tick grace instead of 20-tick unconditional freeze after last log pickup is already closed.
+            exitAfter = tick + 4;
             return phase(Phase.MINING);
         }
 

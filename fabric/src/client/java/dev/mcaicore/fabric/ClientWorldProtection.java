@@ -1,12 +1,18 @@
 package dev.mcaicore.fabric;
 
 import dev.mcaicore.autonomy.ProtectionPolicy;
+import java.util.ArrayDeque;
+import java.util.HashSet;
 import java.util.Objects;
+import java.util.Set;
 import net.minecraft.client.Minecraft;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
 import net.minecraft.core.SectionPos;
 import net.minecraft.tags.BlockTags;
 import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.Leashable;
+import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.TamableAnimal;
 import net.minecraft.world.entity.animal.golem.IronGolem;
 import net.minecraft.world.entity.decoration.ArmorStand;
@@ -50,10 +56,132 @@ final class ClientWorldProtection {
 
     private final Minecraft client;
     private final WorldKnowledgeStore knowledge;
+    private final Set<BlockPos> botPlacedStations = new HashSet<>();
+    private BlockPos cachedHarvestPos;
+    private boolean cachedHarvestEnabled;
+    private long cachedHarvestTick = Long.MIN_VALUE;
+    private ProtectionPolicy.Verdict cachedHarvestVerdict = ProtectionPolicy.Verdict.SAFE;
 
     ClientWorldProtection(Minecraft client, WorldKnowledgeStore knowledge) {
         this.client = Objects.requireNonNull(client, "client");
         this.knowledge = knowledge;
+    }
+
+    /** Records a temporary workstation placed by the bot so it does not trigger self-protection. */
+    void rememberBotStation(BlockPos pos) {
+        if (pos != null) botPlacedStations.add(pos.immutable());
+    }
+
+    /** Cached harvest check for active per-tick breaking (re-evaluates every 10 ticks). */
+    ProtectionPolicy.Verdict inspectHarvestTargetCached(BlockPos target, boolean structureProtectionEnabled, long tick) {
+        if (target != null && target.equals(cachedHarvestPos)
+                && cachedHarvestEnabled == structureProtectionEnabled
+                && tick - cachedHarvestTick >= 0 && tick - cachedHarvestTick < 10) {
+            return cachedHarvestVerdict;
+        }
+        ProtectionPolicy.Verdict verdict = inspectHarvestTarget(target, structureProtectionEnabled);
+        cachedHarvestPos = target == null ? null : target.immutable();
+        cachedHarvestEnabled = structureProtectionEnabled;
+        cachedHarvestTick = tick;
+        cachedHarvestVerdict = verdict;
+        return verdict;
+    }
+
+    /**
+     * Dedicated protection verdict for living entity targets (hunting/foraging).
+     *
+     * <p>Protects tamed pets, named/leashed animals, villagers/golems, explicit user zones,
+     * and genuinely enclosed/penned farm animals — without falsely rejecting wild animals
+     * grazing in open terrain near a lone camp furnace, torch, beehive, or wandering trader.
+     */
+    ProtectionPolicy.Verdict inspectEntityTarget(LivingEntity entity, boolean structureProtectionEnabled) {
+        if (client.level == null || entity == null) return ProtectionPolicy.Verdict.SAFE;
+        if (entity instanceof AbstractVillager || entity instanceof IronGolem) {
+            return new ProtectionPolicy.Verdict(true, "VILLAGE_ENTITY", 100.0);
+        }
+        if (entity instanceof TamableAnimal pet && pet.isTame()) {
+            return new ProtectionPolicy.Verdict(true, "TAMED_PET", 100.0);
+        }
+        if (entity.hasCustomName()) {
+            return new ProtectionPolicy.Verdict(true, "NAMED_ENTITY", 100.0);
+        }
+        if (entity instanceof Leashable leashable && leashable.isLeashed()) {
+            return new ProtectionPolicy.Verdict(true, "LEASHED_ENTITY", 100.0);
+        }
+        if (!structureProtectionEnabled) {
+            return ProtectionPolicy.Verdict.SAFE;
+        }
+        BlockPos pos = entity.blockPosition();
+        String dim = client.level.dimension().identifier().toString();
+        if (knowledge != null && knowledge.isInsideProtectedZone(dim, pos)) {
+            return new ProtectionPolicy.Verdict(true, "USER_PROTECTED_ZONE", 100.0);
+        }
+        if (isEnclosedInPen(pos)) {
+            return new ProtectionPolicy.Verdict(true, "PROTECTED_PENNED", 80.0);
+        }
+        return ProtectionPolicy.Verdict.SAFE;
+    }
+
+    /**
+     * Bounded horizontal BFS (radius 6, max 64 cells) to detect whether a passive mob
+     * is enclosed inside a fenced/walled farm pen.
+     */
+    private boolean isEnclosedInPen(BlockPos origin) {
+        if (client.level == null || !isChunkLoaded(origin)) return false;
+        var visited = new HashSet<BlockPos>();
+        var queue = new ArrayDeque<BlockPos>();
+        BlockPos start = origin.immutable();
+        visited.add(start);
+        queue.add(start);
+        int barrierHits = 0;
+        int manMadeBarriers = 0;
+        while (!queue.isEmpty() && visited.size() <= 64) {
+            BlockPos cur = queue.poll();
+            if (Math.abs(cur.getX() - start.getX()) >= 6 || Math.abs(cur.getZ() - start.getZ()) >= 6) {
+                return false; // Escaped to open terrain
+            }
+            for (Direction dir : Direction.Plane.HORIZONTAL) {
+                BlockPos next = cur.relative(dir);
+                if (visited.contains(next) || !isChunkLoaded(next)) continue;
+                BlockState feet = client.level.getBlockState(next);
+                BlockState head = client.level.getBlockState(next.above());
+                if (isPenBarrier(feet) || isPenBarrier(head)) {
+                    barrierHits++;
+                    manMadeBarriers++;
+                    continue;
+                }
+                boolean passable = feet.getCollisionShape(client.level, next).isEmpty()
+                        && head.getCollisionShape(client.level, next.above()).isEmpty();
+                if (!passable) {
+                    // Try 1-block step up (natural slope) if unobstructed
+                    BlockPos up = next.above();
+                    BlockState upFeet = client.level.getBlockState(up);
+                    BlockState upHead = client.level.getBlockState(up.above());
+                    if (isPenBarrier(upFeet) || isPenBarrier(upHead)) {
+                        barrierHits++;
+                        manMadeBarriers++;
+                        continue;
+                    }
+                    if (upFeet.getCollisionShape(client.level, up).isEmpty()
+                            && upHead.getCollisionShape(client.level, up.above()).isEmpty()) {
+                        visited.add(up);
+                        queue.add(up);
+                    } else {
+                        barrierHits++;
+                    }
+                    continue;
+                }
+                visited.add(next);
+                queue.add(next);
+            }
+        }
+        return queue.isEmpty() && manMadeBarriers >= 4;
+    }
+
+    private static boolean isPenBarrier(BlockState state) {
+        return state.is(BlockTags.FENCES) || state.is(BlockTags.FENCE_GATES)
+                || state.is(BlockTags.WALLS) || state.is(BlockTags.DOORS)
+                || state.is(BlockTags.TRAPDOORS);
     }
 
     /** Travel-cell protection (always vetoes portals; never blocks walking through safe open ground). */
@@ -88,6 +216,7 @@ final class ClientWorldProtection {
                 if (chunk == null) continue;
                 for (var entry : chunk.getBlockEntities().entrySet()) {
                     BlockPos bePos = entry.getKey();
+                    if (botPlacedStations.contains(bePos)) continue;
                     double distSq = bePos.distSqr(target);
                     if (distSq > UTILITY_PROTECT_RADIUS_SQ) continue;
                     BlockEntity be = entry.getValue();

@@ -801,13 +801,15 @@ final class NativeBaritoneNavTest {
         var token = new CoreEngine.Token(UUID.randomUUID(), 1);
         var world = new FakeWorldAccess();
         var nav = new NativeBaritoneNavigator(port, world, () -> token, () -> {}, NOPLogger.NOP_LOGGER);
-        for (boolean retry : new boolean[]{false, true}) {
-            for (boolean exit : new boolean[]{false, true}) {
-                world.pickupExit = exit;
-                assertTrue(nav.startLeg("GOAL_PICKUP", List.of(new Point(2, 61, 0)), p -> false, 1, 40, retry));
-                assertEquals(retry && exit ? 3 : 1, settings.maxFallHeightNoWater);
-                nav.cancelHard("TEST");
-                assertEquals(10, settings.maxFallHeightNoWater);
+        for (String purpose : new String[]{"GOAL_PICKUP", "FOOD_PICKUP"}) {
+            for (boolean scaffoldOverride : new boolean[]{false, true}) {
+                for (boolean exit : new boolean[]{false, true}) {
+                    world.pickupExit = exit;
+                    assertTrue(nav.startLeg(purpose, List.of(new Point(2, 61, 0)), p -> false, 1, 40, scaffoldOverride));
+                    assertEquals((exit || scaffoldOverride) ? 3 : 1, settings.maxFallHeightNoWater);
+                    nav.cancelHard("TEST");
+                    assertEquals(10, settings.maxFallHeightNoWater);
+                }
             }
         }
     }

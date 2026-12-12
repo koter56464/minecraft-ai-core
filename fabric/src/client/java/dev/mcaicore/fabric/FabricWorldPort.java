@@ -727,6 +727,10 @@ public final class FabricWorldPort implements GuardPort {
                         && (threats.tick() != client.level.getGameTime() || safeFromThreats(p)));
     }
 
+    boolean hasHostileThreat() {
+        return threats != null && !threats.observations().isEmpty();
+    }
+
     void traceThreat(String event, String detail) {
         diagnosticTrace.guardEvent(threats.tick(), event, detail);
         LOG.info("MCAICORE guard_{} tick={} {}", event, threats.tick(), detail);
@@ -797,10 +801,13 @@ public final class FabricWorldPort implements GuardPort {
             if (escape != null && startHostileRoute(escape, false)) return;
             traceThreat("reject", "no_verified_route");
         }
-        // Only the original single, visible, non-creeper defence is permitted.
-        if (threats.observations().size() != 1 || melee == null) return;
-        var observation = threats.observations().getFirst();
-        if (observation.creeper() || !observation.hasLineOfSight()) return;
+        // Only single visible non-creeper defence is permitted (ignore occluded underground mobs).
+        if (melee == null) return;
+        var visibleNonCreepers = threats.observations().stream()
+                .filter(o -> !o.creeper() && o.hasLineOfSight())
+                .toList();
+        if (visibleNonCreepers.size() != 1) return;
+        var observation = visibleNonCreepers.getFirst();
         if (client.level.getEntity(observation.entityId()) instanceof LivingEntity target) {
             melee.defend(target);
         }

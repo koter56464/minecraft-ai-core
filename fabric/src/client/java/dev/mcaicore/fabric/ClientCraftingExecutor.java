@@ -192,6 +192,26 @@ final class ClientCraftingExecutor {
         int invEnd = activeRecipe.requiresCraftingTable() ? 46 : InventoryMenu.USE_ROW_SLOT_END;
         int resultSlot = 0;
 
+        // Skip zero-click no-op CLEAR_CARRIED / CLEAR_GRID transitions in the same tick.
+        if (phase == CraftPhase.CLEAR_CARRIED && menu.getCarried().isEmpty()) {
+            phase = CraftPhase.CLEAR_GRID;
+            ticksInPhase = 0;
+        }
+        if (phase == CraftPhase.CLEAR_GRID) {
+            boolean gridEmpty = true;
+            for (int i = 0; i < craftCount; i++) {
+                if (!menu.getSlot(craftStart + i).getItem().isEmpty()) {
+                    gridEmpty = false;
+                    break;
+                }
+            }
+            if (gridEmpty) {
+                gridCursor = 0;
+                phase = CraftPhase.PICK_INGREDIENT;
+                ticksInPhase = 0;
+            }
+        }
+
         switch (phase) {
             case CLEAR_CARRIED -> {
                 if (!menu.getCarried().isEmpty()) {

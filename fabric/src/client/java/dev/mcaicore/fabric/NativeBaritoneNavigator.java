@@ -53,6 +53,7 @@ final class NativeBaritoneNavigator {
         default boolean hasPickupExit(BlockPos landing, BlockPos departure) { return false; }
         boolean isWithinTravelBounds(BlockPos pos);
         boolean isProtected(BlockPos pos);
+        default boolean isProtectedForPickup(BlockPos pos) { return isProtected(pos); }
         default boolean requiresReversibleTravel() { return false; }
     }
 
@@ -121,10 +122,13 @@ final class NativeBaritoneNavigator {
     boolean isActive() { return activeLeg != null; }
     InputOwner inputOwner() { return inputOwner; }
     LegIdentity activeLeg() { return activeLeg; }
+    private boolean pendingGoalRefresh;
+
     boolean ownsHunt(long epoch) {
         return continuousFollow && activeLeg != null && activeLeg.controlEpoch() == epoch
                 && "FOOD_HUNT_MOB".equals(activeLeg.purpose()) && isTokenValid(activeLeg)
-                && port.activeGoal() == activeLeg.goal() && port.ownsCustomGoal(activeLeg.goal());
+                && port.ownsCustomGoal(activeLeg.goal())
+                && (port.activeGoal() == activeLeg.goal() || pendingGoalRefresh);
     }
     String lastFailure() { return lastFailure; }
     PathEvent lastAdvisoryEvent() { return lastAdvisoryEvent; }
@@ -155,9 +159,11 @@ final class NativeBaritoneNavigator {
         if (player == null) return List.of();
         BlockPos origin = toBlockPos(player.blockPos());
         List<Point> cells = new ArrayList<>();
-        for (int dx = -3; dx <= 3; dx++) {
-            for (int dy = -2; dy <= 2; dy++) {
-                for (int dz = -3; dz <= 3; dz++) {
+        // Support full survival reach below target (eye=1.62 + reach=4.5 -> up to 5 blocks below target!).
+        for (int dx = -4; dx <= 4; dx++) {
+            for (int dy = -5; dy <= 2; dy++) {
+                for (int dz = -4; dz <= 4; dz++) {
+                    if (dx * dx + dz * dz > 18) continue;
                     Point cell = target.offset(dx, dy, dz);
                     BlockPos pos = toBlockPos(cell);
                     if (world.isChunkLoaded(pos) && world.isWithinTravelBounds(pos) && !world.isProtected(pos)
@@ -165,8 +171,14 @@ final class NativeBaritoneNavigator {
                 }
             }
         }
-        cells.sort(java.util.Comparator.comparingDouble(cell -> origin.distSqr(toBlockPos(cell))));
-        return cells.size() > 16 ? List.copyOf(cells.subList(0, 16)) : cells;
+        // Prefer cells minimizing vertical travel from player + horizontal distance.
+        cells.sort(java.util.Comparator.comparingDouble(cell -> {
+            int dy = Math.abs(cell.y() - origin.getY());
+            double dx = cell.x() - origin.getX();
+            double dz = cell.z() - origin.getZ();
+            return dx * dx + dz * dz + dy * dy * 6.0;
+        }));
+        return cells.size() > 24 ? List.copyOf(cells.subList(0, 24)) : cells;
     }
 
     /**
@@ -180,7 +192,7 @@ final class NativeBaritoneNavigator {
     }
 
     boolean startLeg(String purpose, List<Point> candidateGoals, Predicate<Point> targetPredicate,
-                     long tick, int planningLimitTicks, boolean pickupRetry) {
+                     long tick, int planningLimitTicks, boolean allowDescentOverride) {
         requireClientThread();
         lastFailure = null;
         if (activeLeg != null) {
@@ -209,7 +221,8 @@ final class NativeBaritoneNavigator {
             lastFailure = "PLAYER_OUTSIDE_TRAVEL_BOUNDS";
             return false;
         }
-        if (world.isProtected(playerBlock)) {
+        boolean isPickup = pickupPurpose(purpose);
+        if (isPickup ? world.isProtectedForPickup(playerBlock) : world.isProtected(playerBlock)) {
             lastFailure = "PLAYER_IN_PROTECTED_AREA";
             return false;
         }
@@ -223,8 +236,8 @@ final class NativeBaritoneNavigator {
             BlockPos bp = toBlockPos(p);
             if (!world.isChunkLoaded(bp)) { sawUnloaded = true; continue; }
             if (!world.isWithinTravelBounds(bp)) { sawOutOfBounds = true; continue; }
-            if (world.isProtected(bp)) { sawProtected = true; continue; }
-            if (pickupPurpose(purpose) ? !world.isPickupStandable(p) : !world.isStandable(p)) continue;
+            if (isPickup ? world.isProtectedForPickup(bp) : world.isProtected(bp)) { sawProtected = true; continue; }
+            if (isPickup ? !world.isPickupStandable(p) : !world.isStandable(p)) continue;
             validGoals.add(new GoalBlock(bp));
             validPoints.add(p);
         }
@@ -244,14 +257,34 @@ final class NativeBaritoneNavigator {
                 : new GoalComposite(validGoals.toArray(Goal[]::new));
 
         pickupDeparture = null;
-        boolean allowDescent = pickupRetry && "GOAL_PICKUP".equals(purpose) && player.onGround()
-                && world.hasPickupExit(toBlockPos(validPoints.getFirst()), playerBlock);
+        boolean allowDescent = false;
+        if (isPickup && player.onGround()) {
+            if (allowDescentOverride) {
+                allowDescent = true;
+            } else {
+                for (Point vp : validPoints) {
+                    BlockPos landing = toBlockPos(vp);
+                    if (playerBlock.getY() - landing.getY() >= 2 && world.hasPickupExit(landing, playerBlock)) {
+                        allowDescent = true;
+                        break;
+                    }
+                }
+            }
+        }
         return startValidatedLeg(purpose, goal, validPoints, targetPredicate, false, tick, planningLimitTicks,
-                validGoals.size(), allowDescent);
+                validGoals.size(), allowDescent, allowDescentOverride);
     }
 
     private static boolean pickupPurpose(String purpose) {
         return "GOAL_PICKUP".equals(purpose) || "FOOD_PICKUP".equals(purpose);
+    }
+
+    private static boolean isFlowThroughPurpose(String purpose) {
+        return "GOAL_ORE_APPROACH".equals(purpose) || "GOAL_APPROACH".equals(purpose)
+                || "GOAL_PICKUP".equals(purpose) || "FOOD_PICKUP".equals(purpose)
+                || "GOAL_EXCAVATION_STEP".equals(purpose)
+                || "GOAL_SCAFFOLD_BASE".equals(purpose) || "GOAL_SCAFFOLD_EXIT".equals(purpose)
+                || "FOOD_APPROACH_BLOCK".equals(purpose) || "FOOD_APPROACH_BERRY".equals(purpose);
     }
 
     /**
@@ -266,12 +299,15 @@ final class NativeBaritoneNavigator {
             lastFailure = "NO_CANDIDATE_GOALS";
             return false;
         }
-        return startValidatedLeg(purpose, goal, List.of(), inRangePredicate, true, tick, planningLimitTicks, 1, false);
+        return startValidatedLeg(purpose, goal, List.of(), inRangePredicate, true, tick, planningLimitTicks, 1, false, false);
     }
+
+    private boolean scaffoldDescentOverride;
 
     private boolean startValidatedLeg(String purpose, Goal goal, List<Point> validPoints,
                                       Predicate<Point> targetPredicate, boolean follow,
-                                      long tick, int planningLimitTicks, int goalCount, boolean allowDescent) {
+                                      long tick, int planningLimitTicks, int goalCount,
+                                      boolean allowDescent, boolean scaffoldOverride) {
         if (activeLeg != null) {
             cancelSafe("REPLACED_BY_NEW_LEG");
         }
@@ -294,14 +330,15 @@ final class NativeBaritoneNavigator {
             lastFailure = "PLAYER_OUTSIDE_TRAVEL_BOUNDS";
             return false;
         }
-        if (world.isProtected(playerBlock)) {
+        boolean isPickup = pickupPurpose(purpose);
+        if (isPickup ? world.isProtectedForPickup(playerBlock) : world.isProtected(playerBlock)) {
             lastFailure = "PLAYER_IN_PROTECTED_AREA";
             return false;
         }
 
         // Synchronize entry transition: clear any C4 synthetic inputs/breaking before Baritone takes over.
         beforeBaritoneEntry.run();
-        boolean reversible = pickupPurpose(purpose) ? !allowDescent : world.requiresReversibleTravel();
+        boolean reversible = isPickup ? !allowDescent : world.requiresReversibleTravel();
         if (!port.acquireNativeSettings(reversible)) {
             lastFailure = "SETTINGS_OWNED_BY_GUARD";
             return false;
@@ -315,7 +352,9 @@ final class NativeBaritoneNavigator {
             activeGoalPoints = List.copyOf(validPoints);
             activeTarget = Objects.requireNonNull(targetPredicate, "targetPredicate");
             continuousFollow = follow;
-            pickupDeparture = allowDescent ? playerBlock : null;
+            pickupDeparture = allowDescent && !scaffoldOverride ? playerBlock : null;
+            scaffoldDescentOverride = scaffoldOverride;
+            pendingGoalRefresh = false;
             nextFollowCheck = tick + 10;
             planningStartTick = tick;
             lastProgressTick = tick;
@@ -382,7 +421,7 @@ final class NativeBaritoneNavigator {
         if (!world.isWithinTravelBounds(playerBlock)) {
             return failHard("TRAVEL_BOUND_EXCEEDED");
         }
-        if (world.isProtected(playerBlock)) {
+        if (pickupPurpose(activeLeg.purpose()) ? world.isProtectedForPickup(playerBlock) : world.isProtected(playerBlock)) {
             return failHard("PROTECTED_AREA_VIOLATION");
         }
 
@@ -407,6 +446,14 @@ final class NativeBaritoneNavigator {
                 planningStartTick = tick;
             }
         } else if (targetSatisfied && (settling || player.onGround())) {
+            if (isFlowThroughPurpose(activeLeg.purpose())) {
+                // Flow-through arrival: hand off immediately without 2-tick velocity brake or double cancel.
+                LegIdentity done = activeLeg;
+                clearStateAndCancel(false, "ARRIVED_FLOW");
+                log.info("MCAICORE N2 leg_reached purpose={} legId={} pos={} settledTicks=0",
+                        done.purpose(), done.legId(), player.blockPos());
+                return Result.REACHED;
+            }
             if (!settling) {
                 settling = true;
                 settleStartTick = tick;
@@ -423,7 +470,7 @@ final class NativeBaritoneNavigator {
                 settledTicks++;
                 if (settledTicks >= SETTLE_REQUIRED_TICKS) {
                     LegIdentity done = activeLeg;
-                    clearStateAndCancel(false, "ARRIVED_VERIFIED");
+                    clearStateWithoutRecancel("ARRIVED_VERIFIED");
                     log.info("MCAICORE N2 leg_reached purpose={} legId={} pos={} settledTicks={}",
                             done.purpose(), done.legId(), player.blockPos(), SETTLE_REQUIRED_TICKS);
                     return Result.REACHED;
@@ -442,6 +489,7 @@ final class NativeBaritoneNavigator {
 
         // 5. Verify Baritone is still driving our exact goal.
         Goal activeGoal = port.activeGoal();
+        if (activeGoal == activeLeg.goal()) pendingGoalRefresh = false;
         boolean pathing = port.isPathing();
         boolean calculating = port.isCalcInProgress();
         boolean goalActive = port.isCustomGoalActive();
@@ -487,9 +535,12 @@ final class NativeBaritoneNavigator {
         }
 
         // 6. Planning and progress watchdogs.
+        // Only refresh stale follow path when still > 4.0 blocks away so Baritone never
+        // triggers softCancelIfSafe()/clearAllKeys() right before the strike!
         if (continuousFollow && !targetSatisfied && tick >= nextFollowCheck && current != null
                 && !calculating && next == null && goalActive && port.ownsCustomGoal(activeGoal)
-                && activeGoal instanceof FoodSurvivalExecutor.GoalFollowEntity follow) {
+                && activeGoal instanceof FoodSurvivalExecutor.GoalFollowEntity follow
+                && nearestGoalDistance(player) > 4.0) {
             nextFollowCheck = tick + 10;
             // Baritone compares goal identity when deciding whether to abandon a stale segment.
             // A normal snapshot update needs no new goal or settings acquisition.
@@ -499,6 +550,7 @@ final class NativeBaritoneNavigator {
                 port.refreshNativeGoal(replacement);
                 activeLeg = new LegIdentity(previous.taskId(), previous.controlEpoch(), previous.legId(),
                         replacement, previous.purpose(), previous.startTick());
+                pendingGoalRefresh = true;
                 advisoryCalcFailed = advisoryCanceled = false;
                 planningStartTick = tick;
             }
@@ -554,6 +606,32 @@ final class NativeBaritoneNavigator {
         return Result.FAILED;
     }
 
+    private void clearStateWithoutRecancel(String reason) {
+        boolean hadLeg = activeLeg != null || inputOwner != InputOwner.NONE;
+        activeLeg = null;
+        activeGoalPoints = List.of();
+        activeTarget = null;
+        inputOwner = InputOwner.NONE;
+        settling = false;
+        continuousFollow = false;
+        pickupDeparture = null;
+        scaffoldDescentOverride = false;
+        pendingGoalRefresh = false;
+        settledTicks = 0;
+        checkedCurrent = null;
+        checkedNext = null;
+        advisoryCalcFailed = false;
+        advisoryCanceled = false;
+        lastAdvisoryEvent = null;
+        try {
+            if (hadLeg) {
+                Flight.event("RouteCancelled", "native", "reason", Flight.code(reason), "hard", false);
+            }
+        } finally {
+            port.restoreNativeSettings();
+        }
+    }
+
     private void clearStateAndCancel(boolean hard, String reason) {
         boolean hadLeg = activeLeg != null || inputOwner != InputOwner.NONE;
         activeLeg = null;
@@ -563,6 +641,8 @@ final class NativeBaritoneNavigator {
         settling = false;
         continuousFollow = false;
         pickupDeparture = null;
+        scaffoldDescentOverride = false;
+        pendingGoalRefresh = false;
         settledTicks = 0;
         checkedCurrent = null;
         checkedNext = null;
@@ -600,8 +680,8 @@ final class NativeBaritoneNavigator {
                 log.info("MCAICORE N2 path_outside_travel_bounds purpose={} pos={}", activeLeg.purpose(), pos);
                 return "PATH_OUTSIDE_TRAVEL_BOUNDS";
             }
-            if (world.isProtected(pos)) return "PATH_IN_PROTECTED_AREA";
-            if (pickupDeparture != null && previous != null && previous.getY() - pos.getY() > 1
+            if (pickupPurpose(activeLeg.purpose()) ? world.isProtectedForPickup(pos) : world.isProtected(pos)) return "PATH_IN_PROTECTED_AREA";
+            if (pickupDeparture != null && !scaffoldDescentOverride && previous != null && previous.getY() - pos.getY() > 1
                     && !world.hasPickupExit(pos, pickupDeparture)) return "NO_PICKUP_EXIT";
             previous = pos;
         }

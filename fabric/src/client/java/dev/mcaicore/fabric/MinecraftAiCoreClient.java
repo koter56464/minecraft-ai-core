@@ -227,6 +227,11 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
             }
         });
         LevelRenderEvents.END_MAIN.register(context -> renderTicks++);
+        ClientTickEvents.START_CLIENT_TICK.register(client -> {
+            if (control != null && world != null && world.melee != null && client.player != null && client.level != null) {
+                control.runLocked(() -> world.melee.onStartClientTick());
+            }
+        });
         ClientTickEvents.END_CLIENT_TICK.register(this::onTick);
         commands.register();
         c4Commands.register();

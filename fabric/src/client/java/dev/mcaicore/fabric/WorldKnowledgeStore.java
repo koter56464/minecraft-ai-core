@@ -19,6 +19,8 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
+import java.util.concurrent.atomic.AtomicBoolean;
+import net.minecraft.util.Util;
 import java.util.Properties;
 import java.util.Set;
 import java.util.function.Predicate;
@@ -192,43 +194,80 @@ public final class WorldKnowledgeStore {
         }
     }
 
+    private final Object ioLock = new Object();
+    private final AtomicBoolean saveScheduled = new AtomicBoolean(false);
+    private volatile String pendingPayload;
+
     public void saveIfDirty() {
         if (!dirty || filePath == null) return;
-        save();
+        pendingPayload = serializeSnapshot();
+        dirty = false;
+        if (saveScheduled.compareAndSet(false, true)) {
+            Util.nonCriticalIoPool().execute(this::drainAsyncSave);
+        }
+    }
+
+    private void drainAsyncSave() {
+        try {
+            while (true) {
+                String payload = pendingPayload;
+                pendingPayload = null;
+                if (payload != null) {
+                    writePayload(payload);
+                }
+                saveScheduled.set(false);
+                if (pendingPayload == null || !saveScheduled.compareAndSet(false, true)) {
+                    break;
+                }
+            }
+        } catch (RuntimeException ex) {
+            saveScheduled.set(false);
+            if (log != null) log.warn("MCAICORE async world knowledge save failed", ex);
+        }
     }
 
     public void save() {
         if (filePath == null) return;
-        try {
-            Files.createDirectories(filePath.getParent());
-            Path temp = filePath.resolveSibling(filePath.getFileName() + ".tmp");
-            StringBuilder out = new StringBuilder(512);
-            out.append("# Minecraft AI Core persistent world knowledge\n");
-            out.append("version=1\n");
-            writeDimPositions(out, "table.", craftingTables);
-            writeDimPositions(out, "furnace.", furnaces);
-            writeDimPositions(out, "storage.", storages);
-            int idx = 0;
-            for (ProtectedZone z : protectedZones) {
-                out.append("zone.").append(idx++).append('=')
-                        .append(z.dimension()).append('|')
-                        .append(z.center().getX()).append(',')
-                        .append(z.center().getY()).append(',')
-                        .append(z.center().getZ()).append('|')
-                        .append(z.radius()).append('|')
-                        .append(z.label()).append('\n');
-            }
-            try (Writer writer = Files.newBufferedWriter(temp, StandardCharsets.UTF_8)) {
-                writer.write(out.toString());
-            }
+        writePayload(serializeSnapshot());
+        dirty = false;
+    }
+
+    private String serializeSnapshot() {
+        StringBuilder out = new StringBuilder(512);
+        out.append("# Minecraft AI Core persistent world knowledge\n");
+        out.append("version=1\n");
+        writeDimPositions(out, "table.", craftingTables);
+        writeDimPositions(out, "furnace.", furnaces);
+        writeDimPositions(out, "storage.", storages);
+        int idx = 0;
+        for (ProtectedZone z : protectedZones) {
+            out.append("zone.").append(idx++).append('=')
+                    .append(z.dimension()).append('|')
+                    .append(z.center().getX()).append(',')
+                    .append(z.center().getY()).append(',')
+                    .append(z.center().getZ()).append('|')
+                    .append(z.radius()).append('|')
+                    .append(z.label()).append('\n');
+        }
+        return out.toString();
+    }
+
+    private void writePayload(String payload) {
+        synchronized (ioLock) {
             try {
-                Files.move(temp, filePath, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
-            } catch (AtomicMoveNotSupportedException fallback) {
-                Files.move(temp, filePath, StandardCopyOption.REPLACE_EXISTING);
+                Files.createDirectories(filePath.getParent());
+                Path temp = filePath.resolveSibling(filePath.getFileName() + ".tmp");
+                try (Writer writer = Files.newBufferedWriter(temp, StandardCharsets.UTF_8)) {
+                    writer.write(payload);
+                }
+                try {
+                    Files.move(temp, filePath, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+                } catch (AtomicMoveNotSupportedException fallback) {
+                    Files.move(temp, filePath, StandardCopyOption.REPLACE_EXISTING);
+                }
+            } catch (IOException ex) {
+                if (log != null) log.warn("MCAICORE failed to save world knowledge to {}", filePath, ex);
             }
-            dirty = false;
-        } catch (IOException ex) {
-            if (log != null) log.warn("MCAICORE failed to save world knowledge to {}", filePath, ex);
         }
     }
 

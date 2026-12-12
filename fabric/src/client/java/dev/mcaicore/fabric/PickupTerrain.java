@@ -70,12 +70,12 @@ final class PickupTerrain {
                 || state.is(Blocks.SOUL_CAMPFIRE) || state.is(Blocks.SWEET_BERRY_BUSH) || state.is(Blocks.WITHER_ROSE);
     }
 
-    // Verify a bounded dry staircase back to the actual departure cell, including jump clearance.
+    // Verify a bounded dry staircase back to the departure level (departure cell or nearby upper-platform cell).
     static boolean hasExit(BlockPos landing, BlockPos departure, Predicate<BlockPos> safe,
                            Predicate<BlockPos> clear) {
-        if (landing.getY() >= departure.getY()) return false;
+        if (landing.getY() >= departure.getY()) return true;
         boolean[] found = {false};
-        BlockPos.breadthFirstTraversal(landing, 24, 768, (from, enqueue) -> {
+        BlockPos.breadthFirstTraversal(landing, 36, 1536, (from, enqueue) -> {
             for (var dir : Direction.Plane.HORIZONTAL) {
                 var next = from.relative(dir);
                 enqueue.accept(next);
@@ -84,7 +84,10 @@ final class PickupTerrain {
             }
         }, cell -> {
             if (!safe.test(cell)) return BlockPos.TraversalNodeStatus.SKIP;
-            if (cell.equals(departure)) {
+            if (cell.equals(departure)
+                    || (cell.getY() >= departure.getY()
+                        && Math.abs(cell.getX() - departure.getX()) <= 12
+                        && Math.abs(cell.getZ() - departure.getZ()) <= 12)) {
                 found[0] = true;
                 return BlockPos.TraversalNodeStatus.STOP;
             }
