@@ -56,7 +56,7 @@ import org.slf4j.Logger;
  * and {@link WorldKnowledgeStore} for persistent workstation awareness.
  */
 final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
-    private static final int PICKUP_WAIT_TICKS = 35;
+    private static final int DROP_SPAWN_GRACE_TICKS = 8;
     private static final int PICKUP_EVIDENCE_TICKS = 160;
     private static final int TABLE_SCAN_RADIUS = 16;
     private static final int MAX_EXPLORE_LEGS = 24;
@@ -211,6 +211,12 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
                         "basis", "TAKE_AND_BLOCK_ABSENT", "attribution", "INDETERMINATE");
                 Flight.linked("Reconciled", "goal.pickup", inference, "authorship", "UNKNOWN");
                 pickedUp += pickup.amount();
+                if (pickup.origin().equals(dropOrigin)) {
+                    if (nativeNav.isActive() && "GOAL_PICKUP".equals(nativeNav.activeLeg().purpose())) {
+                        nativeNav.cancelSafe("GOAL_PICKUP_ENDED");
+                    }
+                    dropOrigin = null;
+                }
                 pending.remove();
                 log.info("MCAICORE autonomy_pickup_observed item={} amount={} total={}",
                         gatherItem, pickup.amount(), pickedUp);
@@ -505,6 +511,14 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
             oreCandidates.addAll(oreApproaches);
             oreApproaches = List.of();
             stopBreaking();
+            if (crafting.ownsScreen()) {
+                crafting.stop();
+                craftBegun = false;
+            }
+            if (smelting.ownsScreen()) {
+                smelting.stop();
+                craftBegun = false;
+            }
         }
     }
 
@@ -677,7 +691,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
             }
             stopBreaking();
             targetBlock = null;
-            pickupWaitUntil = tick + PICKUP_WAIT_TICKS;
+            pickupWaitUntil = tick + DROP_SPAWN_GRACE_TICKS;
             pickupRouteAttempts = 0;
             pickupExcavationAttempts = 0;
             return StepTickResult.RUNNING;
@@ -1381,7 +1395,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
             return false;
         } else if ("AXE".equals(kind)) {
             for (int s = 0; s < 9; s++) {
-                if (inv.getItem(s).is(ItemTags.AXES)) {
+                if (inv.getItem(s).is(ItemTags.AXES) && canKeepMining(inv.getItem(s))) {
                     long call6 = Flight.attempt("UniversalGoalExecution.setSelectedSlot", "slot", s);
                     inv.setSelectedSlot(s);
                     Flight.returned("UniversalGoalExecution.setSelectedSlot", call6);
@@ -1390,7 +1404,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
             }
         } else if ("SHOVEL".equals(kind)) {
             for (int s = 0; s < 9; s++) {
-                if (inv.getItem(s).is(ItemTags.SHOVELS)) {
+                if (inv.getItem(s).is(ItemTags.SHOVELS) && canKeepMining(inv.getItem(s))) {
                     long call7 = Flight.attempt("UniversalGoalExecution.setSelectedSlot", "slot", s);
                     inv.setSelectedSlot(s);
                     Flight.returned("UniversalGoalExecution.setSelectedSlot", call7);
@@ -1398,10 +1412,24 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
                 }
             }
         }
-        return true;
+        return selectSafeFallback(client.player);
     }
 
-    private static boolean canKeepMining(ItemStack stack) {
+    static boolean selectSafeFallback(net.minecraft.client.player.LocalPlayer player) {
+        if (canKeepMining(player.getMainHandItem())) return true;
+        var inv = player.getInventory();
+        for (int slot = 0; slot < 9; slot++) {
+            if (!inv.getItem(slot).isDamageableItem()) {
+                long call = Flight.attempt("UniversalGoalExecution.setSelectedSlot", "slot", slot);
+                inv.setSelectedSlot(slot);
+                Flight.returned("UniversalGoalExecution.setSelectedSlot", call);
+                return true;
+            }
+        }
+        return false;
+    }
+
+    static boolean canKeepMining(ItemStack stack) {
         return !stack.isDamageableItem() || stack.getMaxDamage() - stack.getDamageValue() > 2;
     }
 

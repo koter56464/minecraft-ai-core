@@ -3,6 +3,8 @@ package dev.mcaicore.fabric;
 import dev.mcaicore.Flight;
 
 import baritone.api.IBaritone;
+import baritone.api.BaritoneAPI;
+import baritone.api.utils.BlockOptionalMetaLookup;
 import baritone.api.event.events.PathEvent;
 import baritone.api.pathing.goals.Goal;
 import baritone.api.pathing.goals.GoalBlock;
@@ -140,6 +142,8 @@ final class FoodSurvivalExecutor {
     private long cookCooldownUntil;
     private long lastActiveTick = -1000;
     private boolean explorationLegActive;
+    private long nextFoodProbe;
+    private BlockOptionalMetaLookup foodFilter;
     private int explorationAttempts;
     private String hudActivity = "Searching";
     private String hudTarget = "food";
@@ -231,6 +235,14 @@ final class FoodSurvivalExecutor {
             if (nativeNav.isActive()) nativeNav.cancelHard("FOOD_PAUSED");
         } finally {
             stopBreaking();
+            if (crafting.ownsScreen()) {
+                crafting.stop();
+                craftingActive = false;
+            }
+            if (smelting.ownsScreen()) {
+                smelting.stop();
+                smeltingActive = false;
+            }
         }
     }
 
@@ -250,6 +262,7 @@ final class FoodSurvivalExecutor {
             targetBlock = null;
             targetPrey = null;
             explorationLegActive = false;
+            nextFoodProbe = 0;
             dropWaitUntil = 0;
         }
     }
@@ -314,11 +327,16 @@ final class FoodSurvivalExecutor {
             return continueStationAction(tick);
         }
 
+        FoodBlocks blocks = null;
         // 2. Continue active exploration leg unless a nearby food target appeared.
         if (explorationLegActive && nativeNav.isActive()) {
             hudActivity = "Exploring";
             hudTarget = "food";
-            if (hasImmediateFoodSource()) {
+            if (tick >= nextFoodProbe) {
+                nextFoodProbe = tick + 10;
+                blocks = scanFoodBlocks();
+            }
+            if (blocks != null && (blocks.any() || findBestFoodDrop() != null || findBestFoodMob() != null)) {
                 nativeNav.cancelHard("FOOD_SPOTTED");
                 explorationLegActive = false;
             } else {
@@ -381,12 +399,13 @@ final class FoodSurvivalExecutor {
         }
 
         // 5. Step B2: harvest unprotected hay_block.
-        BlockPos hay = findNearestTargetBlock(pos -> client.level.getBlockState(pos).is(Blocks.HAY_BLOCK));
+        if (blocks == null) blocks = scanFoodBlocks();
+        BlockPos hay = blocks.hay();
         Flight.plan("food.hay", "found", hay != null, "potential", potential, "target", targetFoodUnits);
         if (hay != null) return harvest(hay, tick);
 
         // 6. Step B3: harvest unprotected mature crops (wheat, carrots, potatoes, beetroots).
-        BlockPos crop = findNearestTargetBlock(this::isMatureCrop);
+        BlockPos crop = blocks.crop();
         Flight.plan("food.crop", "found", crop != null, "potential", potential, "target", targetFoodUnits);
         if (crop != null) return harvest(crop, tick);
 
@@ -396,7 +415,7 @@ final class FoodSurvivalExecutor {
         if (prey != null) return hunt(prey, tick);
 
         // 8. Step B5: harvest bearing sweet_berry_bush (AGE >= 2).
-        BlockPos berry = findNearestTargetBlock(this::isHarvestableBerryBush);
+        BlockPos berry = blocks.berry();
         Flight.plan("food.berry", "found", berry != null, "potential", potential, "target", targetFoodUnits);
         if (berry != null) return forage(berry, tick);
 
@@ -406,11 +425,8 @@ final class FoodSurvivalExecutor {
         return exploreForFood(tick);
     }
 
-    private boolean hasImmediateFoodSource() {
-        return findBestFoodDrop() != null
-                || findNearestTargetBlock(pos -> client.level.getBlockState(pos).is(Blocks.HAY_BLOCK)) != null
-                || findNearestTargetBlock(this::isMatureCrop) != null
-                || findBestFoodMob() != null;
+    private record FoodBlocks(BlockPos hay, BlockPos crop, BlockPos berry) {
+        boolean any() { return hay != null || crop != null || berry != null; }
     }
 
     // ------------------------------------------------------------------ conversions (hay/wheat/cook)
@@ -649,30 +665,36 @@ final class FoodSurvivalExecutor {
                 && !protection.inspectHarvestTarget(pos, configSupplier.get().protectStructures()).protectedCell();
     }
 
-    private BlockPos findNearestTargetBlock(java.util.function.Predicate<BlockPos> matcher) {
+    private FoodBlocks scanFoodBlocks() {
+        if (foodFilter == null) {
+            foodFilter = new BlockOptionalMetaLookup(BuiltInRegistries.BLOCK.stream()
+                    .filter(b -> b == Blocks.HAY_BLOCK || b instanceof CropBlock || b == Blocks.SWEET_BERRY_BUSH)
+                    .toList());
+        }
         BlockPos origin = client.player.blockPosition();
         boolean protect = configSupplier.get().protectStructures();
-        BlockPos best = null;
-        double bestDist = Double.POSITIVE_INFINITY;
-        for (int dx = -SEARCH_RADIUS; dx <= SEARCH_RADIUS; dx++) {
-            for (int dy = -6; dy <= 6; dy++) {
-                for (int dz = -SEARCH_RADIUS; dz <= SEARCH_RADIUS; dz++) {
-                    if (dx * dx + dz * dz > SEARCH_RADIUS * SEARCH_RADIUS) continue;
-                    BlockPos pos = origin.offset(dx, dy, dz);
-                    if (excludedBlocks.contains(pos) || !isLoaded(pos)) continue;
-                    if (!matcher.test(pos)) continue;
-                    double d = pos.distSqr(origin);
-                    if (d >= bestDist) continue;
+        BlockPos[] best = new BlockPos[3];
+        var scanner = BaritoneAPI.getProvider().getWorldScanner();
+        // scanChunkRadius uses parallelStream in 5bb372ef. Keep live chunk access on the client.
+        for (int x = (origin.getX() - SEARCH_RADIUS) >> 4; x <= (origin.getX() + SEARCH_RADIUS) >> 4; x++) {
+            for (int z = (origin.getZ() - SEARCH_RADIUS) >> 4; z <= (origin.getZ() + SEARCH_RADIUS) >> 4; z++) {
+                if (!client.level.getChunkSource().hasChunk(x, z)) continue;
+                for (BlockPos pos : scanner.scanChunk(baritone.getPlayerContext(), foodFilter, new ChunkPos(x, z), -1, -1)) {
+                    int dx = pos.getX() - origin.getX(), dz = pos.getZ() - origin.getZ();
+                    if (Math.abs(pos.getY() - origin.getY()) > 6 || dx * dx + dz * dz > SEARCH_RADIUS * SEARCH_RADIUS
+                            || excludedBlocks.contains(pos) || !isLoaded(pos)) continue;
+                    int kind = client.level.getBlockState(pos).is(Blocks.HAY_BLOCK) ? 0
+                            : isMatureCrop(pos) ? 1 : isHarvestableBerryBush(pos) ? 2 : -1;
+                    if (kind < 0 || best[kind] != null && pos.distSqr(origin) >= best[kind].distSqr(origin)) continue;
                     if (protection.inspectHarvestTarget(pos, protect).protectedCell()) {
                         excludedBlocks.add(pos.immutable());
                         continue;
                     }
-                    bestDist = d;
-                    best = pos.immutable();
+                    best[kind] = pos.immutable();
                 }
             }
         }
-        return best;
+        return new FoodBlocks(best[0], best[1], best[2]);
     }
 
     private StepTickResult harvest(BlockPos pos, long tick) {

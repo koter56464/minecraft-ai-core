@@ -447,7 +447,7 @@ final class C4FabricExecution implements C4OakMission.Game {
         }
         if (Flight.enabled()) Flight.plan("C4.mine", "hit", true, "breaking", breaking,
                 "stage", breakStage, "sinceProgress", tick-lastBreakProgress, "remaining", remaining.size());
-        selectAxe();
+        if (!selectAxe()) return deferTreeExit(tick, TreeExit.UNREACHABLE);
         // Pickup can finish and the next attack can start within this same client tick.
         IntegratedServerProvenance.arm(taskToken.get(), client.player.getUUID());
         if (!breaking) {
@@ -980,17 +980,20 @@ final class C4FabricExecution implements C4OakMission.Game {
         return hit.getType() == HitResult.Type.BLOCK && hit.getBlockPos().equals(pos(p)) ? hit : null;
     }
 
-    private void selectAxe() {
+    private boolean selectAxe() {
         var inventory = client.player.getInventory();
-        if (client.player.getMainHandItem().is(ItemTags.AXES)) return;
+        if (client.player.getMainHandItem().is(ItemTags.AXES)
+                && UniversalGoalExecution.canKeepMining(client.player.getMainHandItem())) return true;
         for (int slot = 0; slot < 9; slot++) {
-            if (inventory.getItem(slot).is(ItemTags.AXES)) {
+            if (inventory.getItem(slot).is(ItemTags.AXES)
+                    && UniversalGoalExecution.canKeepMining(inventory.getItem(slot))) {
                 long call3 = Flight.attempt("C4FabricExecution.setSelectedSlot", "slot", slot);
                 inventory.setSelectedSlot(slot);
                 Flight.returned("C4FabricExecution.setSelectedSlot", call3);
-                return;
+                return true;
             }
         }
+        return UniversalGoalExecution.selectSafeFallback(client.player);
     }
 
     boolean keepingBreak() { return breaking; }

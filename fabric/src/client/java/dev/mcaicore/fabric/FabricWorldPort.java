@@ -389,8 +389,7 @@ public final class FabricWorldPort implements GuardPort {
         ItemStack tool = player.getMainHandItem();
         boolean mining = baritone.getMineProcess().isActive()
                 || (client.gameMode != null && client.gameMode.isDestroying());
-        boolean criticalTool = mining && tool.isDamageableItem()
-                && tool.getMaxDamage() - tool.getDamageValue() <= 2;
+        boolean criticalTool = mining && !UniversalGoalExecution.canKeepMining(tool);
         threats = observeHostiles(player);
         var verdict = threats.assess(player.getHealth());
         return new SurvivalGuard.Reading(safety, player.isOnFire(),
@@ -1242,19 +1241,6 @@ public final class FabricWorldPort implements GuardPort {
             releaseFoodUseKey();
             return;
         }
-        int chosen = selection.slot();
-        if (!selection.inHotbar()) {
-            // Safely replenish hotbar from main inventory via vanilla SWAP packet (Paper-compatible).
-            if (client.gameMode == null || client.player.containerMenu != client.player.inventoryMenu) {
-                releaseFoodUseKey();
-                return;
-            }
-            int targetHotbar = chooseFoodHotbarSlot(inventory);
-            long call21 = Flight.attempt("FabricWorldPort.handleContainerInput", "slot", selection.slot(), "button", targetHotbar, "operation", ContainerInput.SWAP);
-            client.gameMode.handleContainerInput(InventoryMenu.CONTAINER_ID, selection.slot(), targetHotbar, ContainerInput.SWAP, client.player);
-            Flight.returned("FabricWorldPort.handleContainerInput", call21);
-            chosen = targetHotbar;
-        }
         if (lastFoodDuringEat < 0 || foodLevel > lastFoodDuringEat) {
             lastFoodDuringEat = foodLevel;
             eatTicks = 0;
@@ -1268,20 +1254,35 @@ public final class FabricWorldPort implements GuardPort {
             LOG.warn("MCAICORE eat_timeout ticks={} action=abort_eat", timedOutTicks);
             return;
         }
+        int chosen = selection.slot();
+        if (!selection.inHotbar()) {
+            // A foreign menu prevents a swap, but must not reset the attempt deadline.
+            if (eatTicks == 1 || client.gameMode == null || client.player.containerMenu != client.player.inventoryMenu) {
+                releaseFoodInput();
+                return;
+            }
+            int targetHotbar = chooseFoodHotbarSlot(inventory);
+            long call21 = Flight.attempt("FabricWorldPort.handleContainerInput", "slot", selection.slot(), "button", targetHotbar, "operation", ContainerInput.SWAP);
+            client.gameMode.handleContainerInput(InventoryMenu.CONTAINER_ID, selection.slot(), targetHotbar, ContainerInput.SWAP, client.player);
+            Flight.returned("FabricWorldPort.handleContainerInput", call21);
+            chosen = targetHotbar;
+        }
         long call22 = Flight.attempt("FabricWorldPort.setSelectedSlot", "slot", chosen);
         inventory.setSelectedSlot(chosen);
         Flight.returned("FabricWorldPort.setSelectedSlot", call22);
-        if (isAutonomousScreen()) {
-            // Use the food in hand directly while vanilla's gameplay bindings are gated.
+        boolean facingBlock = client.hitResult != null
+                && client.hitResult.getType() == net.minecraft.world.phys.HitResult.Type.BLOCK;
+        if (isAutonomousScreen() || facingBlock || guiFoodUser == client.player) {
+            // Holding Use over the workstation would immediately reopen it. Start item use directly.
             if (!client.player.isUsingItem() && client.gameMode != null) {
                 long call23 = Flight.attempt("FabricWorldPort.useItem");
                 client.gameMode.useItem(client.player, InteractionHand.MAIN_HAND);
                 Flight.returned("FabricWorldPort.useItem", call23);
                 if (client.player.isUsingItem()) guiFoodUser = client.player;
             }
-            return;
+            if (isAutonomousScreen() || !client.player.isUsingItem()) return;
         }
-        // Work-in-progress: server-side acceptance must be validated in game.
+        // Keep vanilla's binding down only after food use starts over an interactable block.
         long call24 = Flight.attempt("FabricWorldPort.hold");
         foodUse.hold(client.options.keyUse::setDown);
         Flight.returned("FabricWorldPort.hold", call24);
@@ -1290,6 +1291,10 @@ public final class FabricWorldPort implements GuardPort {
     private void releaseFoodUseKey() {
         eatTicks = 0;
         lastFoodDuringEat = -1;
+        releaseFoodInput();
+    }
+
+    private void releaseFoodInput() {
         var use = client.options.keyUse;
         // Remove the Guard's contribution using the current physical binding.
         boolean humanUse = isWindowActive() && !isGuiOpen() && isGameplayKeyDown(use);
