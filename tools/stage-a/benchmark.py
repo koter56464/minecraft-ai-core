@@ -41,9 +41,39 @@ def missions(trace, log):
     return result
 
 
+def integrated(log):
+    """Adapt the audit's offline ledger. Never join external task and engine IDs by name."""
+    text=log.read_text(encoding="utf8")
+    link=re.compile(r'integrated_block_ledger_linked entityId=(\S+) breakId=(\S+) itemId=(\S+) count=(\d+) taskId=(\S+) controlEpoch=(\d+)')
+    take=re.compile(r'integrated_pickup entityIds=\[(.*?)\] taskId=(\S+) controlEpoch=(\d+) itemId=(\S+) count=(\d+) confirmedTargetCount=(\d+) attribution=(\S+)')
+    edges={}
+    for entity,_,item,count,token,epoch in link.findall(text):
+        key=token,epoch,item,entity
+        reader.check(key not in edges,"duplicate entity link")
+        edges[key]=int(count)
+    seen=set()
+    totals=collections.Counter()
+    pickups=take.findall(text)
+    reader.check(len(pickups)==text.count("integrated_pickup ") and
+                 len(edges)==text.count("integrated_block_ledger_linked "),"unparsed ledger line")
+    for entities,token,epoch,item,count,total,outcome in pickups:
+        keys=[(token,epoch,item,entity.strip()) for entity in entities.split(",")]
+        reader.check(item=="minecraft:oak_log" and outcome=="CREDITED","non-oak or uncredited receipt")
+        reader.check(len(keys)==len(set(keys)) and all(k in edges and k not in seen for k in keys),"unmatched receipt")
+        seen.update(keys)
+        reader.check(sum(edges[k] for k in keys)==int(count),"quantity mismatch")
+        totals[token,epoch]+=int(count)
+        reader.check(totals[token,epoch]==int(total),"credit mismatch")
+    terminal=[int(x) for x in re.findall(r'Native HOME mission passed task=\S+ delta=(\d+)',text)]
+    reader.check(sorted(terminal)==sorted(totals.values())==[16,20,20,20],"terminal totals")
+    return dict(links=len(edges),pickups=len(pickups),unused=len(set(edges)-seen),internal=list(totals.values()),
+                external=terminal,units=sum(totals.values()))
+
+
 def oak(path):
     trials=missions(path/"ticks.csv.jsonl",path/"client.log")
-    data=dict(trials=trials, timing=profile(path/"ticks.csv"),
+    reader.check((path/"exit.txt").read_text().strip()=="0","failed client run")
+    data=dict(trials=trials,integrated=integrated(path/"client.log"),timing=profile(path/"ticks.csv"),
               video=(path/"video.txt").read_text().splitlines() if (path/"video.txt").exists() else [])
     if (path/"recordings").exists():
         runs=list((path/"recordings").iterdir())
@@ -71,7 +101,7 @@ def oak(path):
 def paired(values):
     rng=random.Random(1729)
     boot=sorted(statistics.mean(rng.choices(values,k=len(values))) for _ in range(5000))
-    return dict(n=len(values),mean=statistics.mean(values),bootstrap95=[boot[124],boot[4874]])
+    return dict(n=len(values),differences=values,mean=statistics.mean(values),bootstrap95=[boot[124],boot[4874]])
 
 
 def series(root):
@@ -83,6 +113,8 @@ def series(root):
     if pairs:
         for field in ("seconds","meanFps","logsPerMin"):
             comparisons[field]=paired([on[field]-off[field] for a,b in pairs for off,on in zip(a["trials"],b["trials"])])
+            comparisons[field]["afterFirst"]=paired([on[field]-off[field] for a,b in pairs
+                                                       for off,on in zip(a["trials"][1:],b["trials"][1:])])
         for method in ("MinecraftAiCoreClient.connectedTick","Minecraft.runTick"):
             comparisons[method]={q:paired([b["timing"][method][q]-a["timing"][method][q] for a,b in pairs])
                                  for q in ["p50","p95","p99","max"]}
