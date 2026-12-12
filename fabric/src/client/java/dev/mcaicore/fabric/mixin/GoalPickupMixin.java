@@ -10,9 +10,10 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
 @Mixin(ClientPacketListener.class)
 abstract class GoalPickupMixin {
-    @Inject(method = "handleBlockChangedAck(I)V", at = @At("RETURN"))
-    private void mcaicore$ack(int sequence, CallbackInfo callback) {
-        dev.mcaicore.Flight.event("ServerFact", "ack", "protocolSequence", sequence);
+    @Inject(method = "handleBlockChangedAck", at = @At("RETURN"))
+    private void mcaicore$ack(net.minecraft.network.protocol.game.ClientboundBlockChangedAckPacket packet,
+                              CallbackInfo callback) {
+        dev.mcaicore.Flight.event("ServerFact", "ack", "protocolSequence", packet.sequence());
     }
 
     @Inject(method = "handleMovePlayer", at = @At("RETURN"))
