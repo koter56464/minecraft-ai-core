@@ -120,6 +120,10 @@ tasks.named('jar', Jar) {
     from(rootProject.file('../LICENSE')) { into 'META-INF' }
 }
 
+tasks.withType(Jar).matching { it.name in ['jar', 'sourcesJar'] }.configureEach {
+    from(rootProject.file('../licenses/AltoClef-LICENSE.txt')) { into 'META-INF' }
+}
+
 // Standalone probe for the ordinary client GUI. Keep it outside the mod and its publication directory.
 tasks.register('guiCacheProbeJar', Jar) {
     dependsOn tasks.named('gametestClasses')

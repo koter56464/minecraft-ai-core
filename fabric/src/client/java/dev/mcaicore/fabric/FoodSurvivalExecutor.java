@@ -31,7 +31,6 @@ import net.minecraft.core.Direction;
 import net.minecraft.core.SectionPos;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.world.InteractionHand;
-import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.animal.chicken.Chicken;
 import net.minecraft.world.entity.animal.cow.Cow;
@@ -256,6 +255,7 @@ final class FoodSurvivalExecutor {
     }
 
     StepTickResult tick(long tick, int targetFoodUnits) {
+        if (!client.isSameThread()) throw new IllegalStateException("Food acquisition requires the client thread");
         if (client.player == null || client.level == null || client.gameMode == null) {
             return StepTickResult.failed("CLIENT_NOT_READY");
         }
@@ -811,6 +811,10 @@ final class FoodSurvivalExecutor {
         hudActivity = "Hunting";
         hudTarget = BuiltInRegistries.ENTITY_TYPE.getKey(prey.getType()).getPath();
         if (targetPrey == null) targetPrey = new Prey(prey, prey.getUUID());
+        // Only the current, validated prey can update this leg. A cancelled leg keeps its last snapshot.
+        if (nativeNav.isActive() && nativeNav.activeLeg().goal() instanceof GoalFollowEntity follow) {
+            follow.update(snapshot(prey));
+        }
         if (nativeNav.isActive() && nativeNav.tick(tick) == NativeBaritoneNavigator.Result.FAILED) {
             excludedEntities.add(prey.getUUID());
             targetPrey = null;
@@ -830,7 +834,7 @@ final class FoodSurvivalExecutor {
             return StepTickResult.RUNNING;
         }
         if (nativeNav.isActive()) return StepTickResult.RUNNING;
-        Goal followGoal = new GoalFollowEntity(prey, world.melee.followDistance());
+        Goal followGoal = new GoalFollowEntity(snapshot(prey));
         if (!nativeNav.startFollowLeg("FOOD_HUNT_MOB", followGoal,
                 cell -> prey.isAlive() && world.melee.reachable(prey),
                 tick, C4SegmentedRoute.PLANNING_TIMEOUT)) {
@@ -840,30 +844,44 @@ final class FoodSurvivalExecutor {
         return StepTickResult.RUNNING;
     }
 
-    /** AltoClef {@code GoalFollowEntity}: tracks a moving entity for Baritone pathing. */
-    private static final class GoalFollowEntity implements Goal {
-        private final Entity entity;
-        private final double closeEnoughDistance;
+    private FollowTarget snapshot(LivingEntity prey) {
+        BlockPos block = prey.blockPosition();
+        double radius = world.melee.followDistance();
+        return new FollowTarget(prey.getX(), prey.getY(), prey.getZ(),
+                block.getX(), block.getY(), block.getZ(), radius * radius);
+    }
 
-        GoalFollowEntity(Entity entity, double closeEnoughDistance) {
-            this.entity = entity;
-            this.closeEnoughDistance = closeEnoughDistance;
+    record FollowTarget(double x, double y, double z, int blockX, int blockY, int blockZ, double radiusSquared) {}
+
+    /**
+     * Adapted from AltoClef's GoalFollowEntity (MIT, see THIRD_PARTY.md).
+     * Baritone retains this goal for the leg. Each A* callback reads one complete client tick.
+     */
+    static final class GoalFollowEntity implements Goal {
+        private volatile FollowTarget target;
+
+        GoalFollowEntity(FollowTarget initial) {
+            update(initial);
+        }
+
+        void update(FollowTarget current) {
+            target = Objects.requireNonNull(current);
         }
 
         @Override
         public boolean isInGoal(int x, int y, int z) {
-            BlockPos p = new BlockPos(x, y, z);
-            return entity.blockPosition().equals(p)
-                    || p.distToCenterSqr(entity.getX(), entity.getY(), entity.getZ())
-                    <= closeEnoughDistance * closeEnoughDistance;
+            FollowTarget t = target;
+            if (x == t.blockX() && y == t.blockY() && z == t.blockZ()) return true;
+            double dx = x + 0.5 - t.x();
+            double dy = y + 0.5 - t.y();
+            double dz = z + 0.5 - t.z();
+            return dx * dx + dy * dy + dz * dz <= t.radiusSquared();
         }
 
         @Override
         public double heuristic(int x, int y, int z) {
-            double xDiff = x - entity.getX();
-            int yDiff = y - entity.blockPosition().getY();
-            double zDiff = z - entity.getZ();
-            return GoalBlock.calculate(xDiff, yDiff, zDiff);
+            FollowTarget t = target;
+            return GoalBlock.calculate(x - t.x(), y - t.blockY(), z - t.z());
         }
     }
 

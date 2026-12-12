@@ -1,0 +1,64 @@
+package dev.mcaicore.fabric;
+
+import dev.mcaicore.fabric.FoodSurvivalExecutor.FollowTarget;
+import dev.mcaicore.fabric.FoodSurvivalExecutor.GoalFollowEntity;
+import java.lang.reflect.Modifier;
+import java.util.Arrays;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
+import org.junit.jupiter.api.Test;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+final class GoalFollowEntityTest {
+    @Test
+    void baritoneCanOnlyReachOnePublishedRecordOfPrimitives() {
+        var fields = Arrays.stream(GoalFollowEntity.class.getDeclaredFields())
+                .filter(field -> !Modifier.isStatic(field.getModifiers())).toList();
+        assertEquals(1, fields.size());
+        assertEquals(FollowTarget.class, fields.getFirst().getType());
+        assertTrue(Modifier.isVolatile(fields.getFirst().getModifiers()));
+        assertTrue(FollowTarget.class.isRecord());
+        for (var component : FollowTarget.class.getRecordComponents()) {
+            assertTrue(component.getType().isPrimitive(), component.getName());
+        }
+    }
+
+    @Test
+    void preservesContainingBlockAndInclusiveThreeDimensionalCenterDistance() {
+        var goal = new GoalFollowEntity(new FollowTarget(-0.01, -1.99, -3.1, -1, -2, -4, 0.01));
+        assertTrue(goal.isInGoal(-1, -2, -4));
+        assertFalse(goal.isInGoal(0, -2, -4));
+        goal.update(new FollowTarget(3.5, 64.5, 5.5, 3, 64, 5, 4));
+        assertFalse(goal.isInGoal(-1, -2, -4));
+        assertTrue(goal.isInGoal(3, 66, 5));
+        assertFalse(goal.isInGoal(4, 66, 5));
+        goal.update(new FollowTarget(3.5, 64.5, 5.5, 3, 64, 5, 1));
+        assertFalse(goal.isInGoal(3, 66, 5));
+    }
+
+    @Test
+    void backgroundReaderNeverSeesCoordinatesFromDifferentTicks() throws Exception {
+        var east = new FollowTarget(8.5, 64.5, 0.5, 8, 64, 0, 1);
+        var south = new FollowTarget(0.5, 64.5, 8.5, 0, 64, 8, 1);
+        var goal = new GoalFollowEntity(east);
+        var started = new CompletableFuture<Void>();
+        var reader = CompletableFuture.runAsync(() -> {
+            assertTrue(goal.isInGoal(8, 64, 0));
+            started.complete(null);
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(3);
+            boolean sawSouth = false;
+            for (int i = 0; i < 100_000 || !sawSouth; i++) {
+                assertFalse(goal.isInGoal(0, 64, 0));
+                assertFalse(goal.isInGoal(8, 64, 8));
+                sawSouth |= goal.isInGoal(0, 64, 8);
+                if (!sawSouth && System.nanoTime() >= deadline) fail("Worker never saw the updated goal");
+            }
+        });
+        started.get(5, TimeUnit.SECONDS);
+        for (int i = 0; i < 100_000; i++) goal.update((i & 1) == 0 ? east : south);
+        reader.get(5, TimeUnit.SECONDS);
+        assertTrue(goal.isInGoal(0, 64, 8));
+        assertFalse(goal.isInGoal(8, 64, 0));
+    }
+}

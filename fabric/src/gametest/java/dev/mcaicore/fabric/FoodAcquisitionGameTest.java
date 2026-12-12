@@ -1,5 +1,6 @@
 package dev.mcaicore.fabric;
 
+import baritone.api.BaritoneAPI;
 import dev.mcaicore.ControlOwner;
 import dev.mcaicore.autonomy.FoodPolicy;
 import dev.mcaicore.autonomy.UniversalGoalMission;
@@ -46,13 +47,18 @@ public final class FoodAcquisitionGameTest implements FabricClientGameTest {
 
             world.getServer().runCommand("item replace entity @p hotbar.2 with diamond_sword");
             // Part 1: Idle survival starting with zero food and hungry player.
-            spawnPastureAnimals(world, x, y, z);
+            // A single stationary animal makes the initial path and subsequent displacement unambiguous.
+            world.getServer().runCommand("summon minecraft:cow " + (x + 11.5) + " " + y + " " + (z + 0.5)
+                    + " {NoAI:1b,PersistenceRequired:1b,Tags:[\"mcaicore_food_mob\",\"follow_probe\"]}");
             world.getServer().runOnServer(s -> {
                 var p = s.getPlayerList().getPlayers().getFirst();
                 p.getFoodData().setFoodLevel(8);
                 p.getFoodData().setSaturation(0.0f);
             });
             context.waitFor(c -> core.foodSurvival().active(), 100);
+            verifyFollowUpdate(context, world, start);
+            world.getServer().runCommand("data merge entity @e[tag=follow_probe,limit=1] {NoAI:0b}");
+            spawnPastureAnimals(world, x, y, z);
             verifyMovingHunt(context, Items.DIAMOND_SWORD);
             context.waitFor(c -> !core.foodSurvival().isBusy()
                     && c.player.getFoodData().getFoodLevel() > 12
@@ -111,6 +117,24 @@ public final class FoodAcquisitionGameTest implements FabricClientGameTest {
         } finally {
             context.restoreDefaultGameOptions();
         }
+    }
+
+    private static void verifyFollowUpdate(ClientGameTestContext context,
+            net.fabricmc.fabric.api.client.gametest.v1.context.TestSingleplayerContext world, BlockPos start) {
+        var pathing = BaritoneAPI.getProvider().getPrimaryBaritone().getPathingBehavior();
+        BlockPos old = start.offset(11, 0, 0);
+        BlockPos moved = start.offset(0, 0, 11);
+        context.waitFor(c -> pathing.getGoal() instanceof FoodSurvivalExecutor.GoalFollowEntity goal
+                && goal.isInGoal(old) && !goal.isInGoal(moved) && goal.heuristic(old) < goal.heuristic(moved)
+                && pathing.getCurrent() != null && goal.isInGoal(pathing.getCurrent().getPath().getDest()), 120);
+        var goal = context.computeOnClient(c -> pathing.getGoal());
+        world.getServer().runCommand("tp @e[tag=follow_probe] " + (moved.getX() + 0.5) + " "
+                + moved.getY() + " " + (moved.getZ() + 0.5));
+        context.waitFor(c -> pathing.getGoal() == goal && !goal.isInGoal(old) && goal.isInGoal(moved)
+                && goal.heuristic(moved) < goal.heuristic(old), 20);
+        context.waitFor(c -> pathing.getGoal() == goal && pathing.getCurrent() != null
+                && goal.isInGoal(pathing.getCurrent().getPath().getDest()), 120);
+        LoggerFactory.getLogger(FoodAcquisitionGameTest.class).info("FOOD_FOLLOW_UPDATE_PASS old={} moved={}", old, moved);
     }
 
     private static void verifyMovingHunt(ClientGameTestContext context, Item weapon) {
