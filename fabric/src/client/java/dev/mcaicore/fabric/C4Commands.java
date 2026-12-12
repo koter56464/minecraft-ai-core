@@ -328,6 +328,7 @@ final class C4Commands {
     }
 
     void noteStartRejection(String reason) {
+        dev.mcaicore.Flight.event("ActionDenied", "C4.start", "reason", dev.mcaicore.Flight.code(reason));
         lastStartRejection = reason == null || reason.isBlank() ? "NONE" : reason;
     }
 

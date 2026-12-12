@@ -128,6 +128,7 @@ final class NativeBaritoneNavigator {
         if (!isTokenValid(activeLeg)) return;
         Goal currentGoal = port.activeGoal();
         if (currentGoal != activeLeg.goal()) return;
+        Flight.event("RouteState", "advisory", "event", event, "attribution", "INDETERMINATE");
         lastAdvisoryEvent = event;
         if (event == PathEvent.CALC_FAILED || event == PathEvent.NEXT_CALC_FAILED) {
             advisoryCalcFailed = true;
@@ -312,6 +313,10 @@ final class NativeBaritoneNavigator {
             Flight.plan("native.start", "purpose", purpose, "follow", follow, "limit", planningLimit);
             Flight.event("RouteRequested", "native", "leg", legId, "purpose", purpose, "goals", goalCount,
                     "follow", follow, "limit", planningLimit);
+            if (Flight.enabled()) {
+                for (int i = 0; i < Math.min(validPoints.size(), 16); i++)
+                    Flight.event("RouteCandidate", "native", "candidate", i, "destination", toBlockPos(validPoints.get(i)));
+            }
             port.startNativeGoal(goal);
             Flight.event("RoutePublished", "native", "status", "SUBMITTED");
             log.info("MCAICORE N2 leg_started purpose={} legId={} taskId={} epoch={} goals={}",

@@ -37,7 +37,8 @@ public final class Flight {
     public static long attempt(String site, Object... fields) {
         if (!enabled()) return 0;
         long decision = plan(site, fields);
-        return linked("ActionAttempt", site, decision, "authorization", "UNAVAILABLE");
+        return linked("ActionAttempt", site, decision, "authorization",
+                site.equals("MeleeExecutor.attack") ? "VALIDATED" : "UNAVAILABLE");
     }
 
     public static void returned(String site, long attempt) {

@@ -700,7 +700,9 @@ final class FoodSurvivalExecutor {
             }
             return StepTickResult.RUNNING;
         }
+        long aimCall = Flight.attempt("FoodSurvivalExecutor.lookAt");
         lookAt(hit.getLocation());
+        Flight.returned("FoodSurvivalExecutor.lookAt", aimCall);
         if (breaking && tick - breakStartedTick > CoreEngine.STUCK_TIMEOUT) {
             stopBreaking();
             excludedBlocks.add(pos);
@@ -751,7 +753,9 @@ final class FoodSurvivalExecutor {
             }
             return StepTickResult.RUNNING;
         }
+        long aimCall = Flight.attempt("FoodSurvivalExecutor.lookAt");
         lookAt(hit.getLocation());
+        Flight.returned("FoodSurvivalExecutor.lookAt", aimCall);
         long call3 = Flight.attempt("FoodSurvivalExecutor.useItemOn", "block", hit.getBlockPos());
         client.gameMode.useItemOn(client.player, InteractionHand.MAIN_HAND, hit);
         Flight.returned("FoodSurvivalExecutor.useItemOn", call3);

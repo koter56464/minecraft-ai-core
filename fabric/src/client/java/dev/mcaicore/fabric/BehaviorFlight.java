@@ -67,7 +67,7 @@ final class BehaviorFlight implements Flight.Sink {
         view.reset();
         attacks.clear();
         drops.clear();
-        lastRule = routeStart = 0;
+        lastRule = routeStart = goalEnd = 0;
     }
 
     void sample(Minecraft c, long now, boolean changed, boolean newLife, boolean alive,
@@ -78,7 +78,7 @@ final class BehaviorFlight implements Flight.Sink {
             worldTick = status.activeWorldTick();
             lastRule = decision = action = 0;
             if (!connected || changed) {
-                if (!connected) session++;
+                session++;
                 generation++;
                 life++;
                 reset();
@@ -115,6 +115,8 @@ final class BehaviorFlight implements Flight.Sink {
     }
 
     void timing(int fps) {
+        if (observationNs + captureNs >= 2_000_000L)
+            Flight.event("Incident", "capture", "reason", "LONG_CAPTURE");
         Flight.event("CaptureTiming", "client", "snapshotNs", observationNs, "hooksNs", captureNs,
                 "fps", fps, "queueHigh", journal.highEvents);
         observationNs = captureNs = 0;
@@ -131,7 +133,9 @@ final class BehaviorFlight implements Flight.Sink {
         boolean sample = kind.startsWith("World") || kind.equals("Observed") || source.equals("effective")
                 || source.equals("sample");
         try {
-            if (kind.equals("Observed")) lastRule = 0;
+            if (kind.equals("Observed") || kind.equals("LeaseBound") || kind.equals("LeaseEnded")
+                    || source.equals("food.evaluate") || source.equals("goal.step") || source.equals("C4.tick")
+                    || source.equals("goal.execute")) lastRule = 0;
             if (kind.equals("LeaseBound")) {
                 // Both values arrive together from startExternalTask. Never retain the external string.
                 attacks.clear();
@@ -146,7 +150,7 @@ final class BehaviorFlight implements Flight.Sink {
                 fields[1] = task;
                 fields[3] = token;
                 mission = source.equals("GOAL") && goal != 0 ? goal : ++nextId;
-                if (source.equals("GOAL")) goal = mission;
+                if (source.equals("GOAL")) { goal = mission; goalEnd = 0; }
                 if (external == null) throw new IllegalArgumentException();
                 decision = action = 0;
             }
@@ -155,6 +159,12 @@ final class BehaviorFlight implements Flight.Sink {
                 epoch = (long)fields[3];
             }
             if (kind.equals("RouteRequested")) route = ++nextId;
+            if (kind.equals("LeaseEnded") && "GOAL".equals(leaseSource)) goalEnd = seq + 1;
+            if (kind.equals("MissionEnded") && source.equals("GOAL")) parent = goalEnd;
+            if (kind.equals("Receipt") && source.equals("goal.pickup")) {
+                var origin = (net.minecraft.core.BlockPos) fields[5];
+                parent = attacks.getOrDefault(origin.asLong(), bind);
+            }
             if (kind.equals("Receipt") && fields[0].equals("token")) {
                 boolean same = bound != null && bound.equals(fields[1]);
                 fields[1] = same ? token : 0L;
@@ -197,10 +207,15 @@ final class BehaviorFlight implements Flight.Sink {
                 decision = id;
                 if (parent == 0) parent = lastRule == 0 ? observation : lastRule;
                 if (source.equals("C4.tick") || source.equals("guard.evaluate") || source.equals("food.evaluate")
-                        || source.equals("goal.step") || source.equals("C4.mine")) lastRule = id;
+                        || source.equals("goal.step") || source.equals("goal.execute") || source.equals("C4.mine")
+                        || source.equals("melee.attack") || source.equals("native.start")
+                        || source.equals("native.cancel")) lastRule = id;
                 blockAction = source.endsWith(".clickBlock") || source.endsWith(".onPlayerDamageBlock");
             }
-            if (kind.equals("ActionAttempt") || kind.equals("ActionDenied")) action = id;
+            if (kind.equals("ActionAttempt") || kind.equals("ActionDenied")) {
+                action = id;
+                if (parent == 0) decision = 0;
+            }
             boolean effect = kind.equals("ActionAttempt") || kind.equals("ActionDenied") || kind.equals("ActionEnded")
                     || kind.equals("Prediction");
             if (blockAction && kind.equals("ActionAttempt")) {
@@ -209,9 +224,10 @@ final class BehaviorFlight implements Flight.Sink {
             }
             if (parent == 0) parent = switch (kind) {
                 case "Prediction" -> action;
+                case "RouteRequested" -> lastRule == 0 ? observation : lastRule;
                 case "RoutePublished", "RouteCancelled" -> routeStart;
                 case "MissionEnded", "Receipt", "LeaseEnded" -> bind;
-                case "Perceived", "Wait", "RouteRequested" -> observation;
+                case "Perceived", "Wait" -> observation;
                 default -> 0;
             };
             if (kind.equals("RouteRequested")) routeStart = id;
@@ -235,7 +251,7 @@ final class BehaviorFlight implements Flight.Sink {
             }
             if (kind.equals("MissionEnded") && source.equals("GOAL")) goal = mission = 0;
             if (kind.equals("RouteCancelled")) route = routeStart = 0;
-            if (kind.equals("ActionEnded")) action = 0;
+            if (kind.equals("ActionEnded") || kind.equals("ActionDenied")) action = 0;
             if (kind.equals("RouteCancelled") && fields.length >= 2 && fields[1] instanceof String reason
                     && !reason.equals("ARRIVED_VERIFIED")) {
                 repeats = reason.equals(previousFailure) && tick - lastFailure < 200 ? repeats + 1 : 1;
@@ -249,5 +265,5 @@ final class BehaviorFlight implements Flight.Sink {
         }
     }
 
-    private long routeStart;
+    private long routeStart, goalEnd;
 }

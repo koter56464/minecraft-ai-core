@@ -160,7 +160,9 @@ final class ClientCraftingExecutor {
                             || !client.player.containerMenu.getCarried().isEmpty()) {
                         return StepTickResult.failed("CRAFTING_MENU_BUSY");
                     }
+                    long aimCall = Flight.attempt("ClientCraftingExecutor.lookAt");
                     lookAt(tableHit.getLocation());
+                    Flight.returned("ClientCraftingExecutor.lookAt", aimCall);
                     openingTable = true;
                     long call4 = Flight.attempt("ClientCraftingExecutor.useItemOn", "block", tableHit.getBlockPos());
                     client.gameMode.useItemOn(client.player, InteractionHand.MAIN_HAND, tableHit);
@@ -382,7 +384,9 @@ final class ClientCraftingExecutor {
     void placeWorkstation(Block block, BlockHitResult hit) {
         int slot = selectOrSwapToHotbar(BuiltInRegistries.BLOCK.getKey(block).toString(), 7);
         if (slot < 0) return;
+        long aimCall = Flight.attempt("ClientCraftingExecutor.lookAt");
         lookAt(hit.getLocation());
+        Flight.returned("ClientCraftingExecutor.lookAt", aimCall);
         long call8 = Flight.attempt("ClientCraftingExecutor.useItemOn", "block", hit.getBlockPos());
         client.gameMode.useItemOn(client.player, InteractionHand.MAIN_HAND, hit);
         Flight.returned("ClientCraftingExecutor.useItemOn", call8);

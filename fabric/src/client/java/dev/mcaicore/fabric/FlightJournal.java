@@ -7,10 +7,14 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
 import java.security.*;
 import java.util.*;
-import java.util.concurrent.locks.LockSupport;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executor;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import net.minecraft.util.Util;
 import java.util.zip.GZIPOutputStream;
 
-/** Single client producer, single daemon consumer. No writer-owned locks on the producer. */
+/** Single client producer, serialized noncritical I/O pool consumer. No writer-owned locks on the producer. */
 final class FlightJournal {
     record Limits(int events, int bytes, int segmentBytes, int seconds, long quota, int before, int after) {
         static Limits configured() {
@@ -34,7 +38,9 @@ final class FlightJournal {
     final Limits limits;
     final Path root;
     private final Event[] queue;
-    private final Thread worker;
+    private final Executor io;
+    private final AtomicBoolean scheduled = new AtomicBoolean();
+    private final CountDownLatch finished = new CountDownLatch(1);
     private volatile long published, consumed, freed;
     private long offered;
     volatile long highBytes, highEvents, dropped, written, lastSeq;
@@ -44,14 +50,28 @@ final class FlightJournal {
     private final long utc = System.currentTimeMillis();
 
     FlightJournal(Path root, Limits limits) {
+        this(root, limits, Util.nonCriticalIoPool());
+    }
+
+    FlightJournal(Path root, Limits limits, Executor io) {
         this.root = root;
         this.limits = limits;
         queue = new Event[limits.events];
-        worker = new Thread(this::drain, "mcaicore-recorder");
-        worker.setDaemon(true);
+        this.io = io;
     }
 
-    void start() { worker.start(); }
+    void start() { schedule(); }
+
+    private void schedule() {
+        if (finished.getCount() != 0 && scheduled.compareAndSet(false, true)) {
+            try {
+                io.execute(this::drain);
+            } catch (RuntimeException rejected) {
+                failure = "WRITER_UNAVAILABLE";
+                finished.countDown();
+            }
+        }
+    }
     long time() { return System.nanoTime() - origin; }
 
     boolean offer(Event event, boolean priority) {
@@ -69,21 +89,22 @@ final class FlightJournal {
         queue[(int)(published % queue.length)] = event;
         offered += event.weight;
         published++;
+        schedule();
         return true;
     }
 
     void close() {
         closing = true;
-        LockSupport.unpark(worker);
+        schedule();
     }
 
     boolean await(long ms) {
         try {
-            if (worker.isAlive()) worker.join(Math.clamp(ms, 1, 2000));
+            return finished.await(Math.clamp(ms, 1, 2000), TimeUnit.MILLISECONDS);
         } catch (InterruptedException interrupted) {
             Thread.currentThread().interrupt();
         }
-        return !worker.isAlive();
+        return false;
     }
 
     // The following state is owned exclusively by the writer.
@@ -98,16 +119,15 @@ final class FlightJournal {
 
     private void drain() {
         try {
-            gson = new GsonBuilder().serializeNulls().disableHtmlEscaping().create();
-            run = UUID.randomUUID().toString().replace("-", "");
-            dir = Files.createDirectories(root.resolve(run));
-            manifest(false);
-            while (!closing || consumed < published) {
-                if (consumed == published) {
-                    if (out != null && time() - started >= limits.seconds * 1_000_000_000L) seal();
-                    LockSupport.parkNanos(2_000_000);
-                    continue;
-                }
+            if (gson == null) {
+                gson = new GsonBuilder().serializeNulls().disableHtmlEscaping().create();
+                run = UUID.randomUUID().toString().replace("-", "");
+                dir = Files.createDirectories(root.resolve(run));
+                manifest(false);
+            }
+            // Yield to other pool users. The CAS below serializes even concurrent close/offer.
+            int budget = 1024;
+            while (consumed < published && (closing || budget-- > 0)) {
                 int i = (int)(consumed % queue.length);
                 Event e = queue[i];
                 queue[i] = null;
@@ -115,14 +135,22 @@ final class FlightJournal {
                 consumed++;
                 if (e.seq > last + 1) gap(last + 1, e.seq - 1, e.monoNs, e.tick);
                 append(e.seq, e.monoNs, e.tick, encode(e));
+                if (e.kind.equals("MissionEnded") || e.kind.equals("Disconnect") || e.kind.equals("Death")
+                        || e.kind.equals("HumanOverride")) seal();
             }
+            if (!closing || consumed < published) return;
             if (last < lastSeq) gap(last + 1, lastSeq, time(), lastTick);
             seal();
             manifest(true);
+            finished.countDown();
         } catch (Exception problem) {
             failure = problem instanceof Quota ? "QUOTA" : problem.getClass().getSimpleName();
             try { if (out != null) out.close(); } catch (Exception ignored) { }
             try { if (dir != null) manifest(false); } catch (Exception ignored) { }
+            finished.countDown();
+        } finally {
+            scheduled.set(false);
+            if (closing || consumed < published) schedule();
         }
     }
 

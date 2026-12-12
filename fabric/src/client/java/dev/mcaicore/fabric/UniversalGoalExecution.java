@@ -481,6 +481,8 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
 
     @Override
     public StepTickResult tickStep(PlanStep step, long tick) {
+        if (Flight.enabled() && step != null) Flight.plan("goal.execute", "step", step.kind(),
+                "target", step.targetAmount(), "item", step.outputItem(), "pickedUp", pickedUp);
         if (client.player == null || client.level == null || client.gameMode == null) {
             return StepTickResult.failed("CLIENT_NOT_READY");
         }
@@ -734,7 +736,9 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         if (!selectToolFor(step.gatherSource(), client.level.getBlockState(targetBlock))) {
             return StepTickResult.replan("NO_VALID_HARVEST_TOOL:" + step.outputItem());
         }
+        long aimCall = Flight.attempt("UniversalGoalExecution.lookAt");
         lookAt(hit.getLocation());
+        Flight.returned("UniversalGoalExecution.lookAt", aimCall);
         if (tick - lastBreakProgressTick >= CoreEngine.STUCK_TIMEOUT) {
             stopBreaking();
             excludedBlocks.add(targetBlock);
@@ -906,7 +910,9 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
                 finishExcavationLeg(source);
                 return StepTickResult.RUNNING;
             }
+            long aimCall = Flight.attempt("UniversalGoalExecution.lookAt");
             lookAt(hit.getLocation());
+            Flight.returned("UniversalGoalExecution.lookAt", aimCall);
             if (!breaking) {
                 breaking = true;
                 long call3 = Flight.attempt("UniversalGoalExecution.clickBlock", "block", pos, "face", hit.getDirection());

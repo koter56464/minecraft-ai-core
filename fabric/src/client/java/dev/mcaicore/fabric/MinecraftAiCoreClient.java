@@ -1122,6 +1122,8 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
                         p.slotBefore(), p.slotAfter(),
                         p.serverInventoryBefore(), p.serverInventoryAfter(),
                         p.returnItemId(), p.returnDelta());
+                if (flight != null) Flight.event("Reconciled", "consumption", "executor", result,
+                        "item", p.itemId(), "slot", p.slot(), "before", p.slotBefore(), "after", p.slotAfter());
                 LOG.info("MCAICORE integrated_consumption item={} slot={} attribution={}",
                         p.itemId(), p.slot(), result);
             }

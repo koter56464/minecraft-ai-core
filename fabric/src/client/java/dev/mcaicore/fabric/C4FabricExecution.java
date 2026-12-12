@@ -365,7 +365,8 @@ final class C4FabricExecution implements C4OakMission.Game {
                     Supplier<Step> mine, Function<TreeExit, Step> exclude) {
         if (Flight.enabled() && link != null) {
             for (var entity : link.entities())
-                Flight.event("DropLinked", "integrated", "block", link.block(), "drop", entity);
+                Flight.event("DropLinked", "integrated", "block", link.block(), "drop", entity,
+                        "attemptMatch", "POSITION_WITHIN_LEASE");
         }
         return miningOrder.tick(tick, link, committed -> preparePickup(tick, committed),
                 () -> pickup != null && pursuePickup(tick, link, visible), mine, exclude);
