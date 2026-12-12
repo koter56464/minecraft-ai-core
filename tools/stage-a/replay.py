@@ -126,6 +126,58 @@ def confirmed(row):
             and p["attribution"] == "CONFIRMED" and p["executor"] == "CREDITED")
 
 
+class ProofLedger:
+    """Require the same lease, an unbroken proof batch and the applied inventory match.
+    A recorded integrated pickup proves credit, not a particular click's authorship.
+    """
+    def __init__(self):
+        self.reset()
+
+    def reset(self):
+        self.active = None
+        self.proofs = {}
+        self.pending = {}
+
+    @staticmethod
+    def key(row):
+        s = row["scope"]
+        return tuple(s[k] for k in ("sessionRef", "generation", "life", "missionId",
+                                    "taskId", "taskTokenId", "epoch"))
+
+    def feed(self, row):
+        k, p = row["kind"], row["payload"]
+        if k in {"RecordingGap","Disconnect","Death","LeaseEnded","LeaseBound"}:
+            self.reset()
+            if k == "LeaseBound":
+                key = self.key(row)
+                if key[4:6] == (p["task"], p["token"]) and all(key[4:6]):
+                    self.active = key
+            return
+        if k not in {"ProofObserved","Receipt","Reconciled"} or self.active != self.key(row):
+            return
+        if k == "ProofObserved" and row["source"] == "integrated":
+            self.proofs[row["seq"]] = p
+        elif k == "Receipt" and confirmed(row):
+            ref = row["parentSeq"]
+            end = p["before"] + p["count"]
+            if p["count"] <= 0 or not 0 < p["links"] <= len(self.proofs):
+                return
+            for _ in range(p["links"]):
+                proof = self.proofs.pop(ref, None)
+                if (not proof or proof["count"] <= 0 or proof["after"] != end
+                        or end - proof["before"] != proof["count"]):
+                    return
+                end, ref = proof["before"], proof["previous"]
+            if end == p["before"] and not ref:
+                self.pending[row["seq"]] = row
+        elif k == "Reconciled" and row["source"] == "inventory":
+            receipt = self.pending.pop(row["parentSeq"], None)
+            if receipt and p["matches"]:
+                batch = receipt["payload"]
+                if p["observed"] == batch["before"] + batch["count"]:
+                    return receipt
+
+
 def percentiles(values):
     if not values:
         return None
@@ -137,11 +189,13 @@ def percentiles(values):
 def mission():
     return dict(leases=[], terminal=None, inventoryDelta=collections.Counter(),
                 verifiedMining=collections.Counter(), uncertainCredit=collections.Counter(),
-                routeEnds=collections.Counter(), waits=collections.Counter(), actions=0, idle=[])
+                routeEnds=collections.Counter(), waits=collections.Counter(), actions=0, idle=[], phases=[], alternatives=collections.Counter())
 
 
 def summarize(path, manifest, calls=None):
     state = State()
+    ledger = ProofLedger()
+    unresolved = {}
     missions = collections.defaultdict(mission)
     counts, attempts, checks, reasons = [collections.Counter() for _ in range(4)]
     prior, timings, fps, gaps, issues, pending = {}, [], [], [], [], {}
@@ -165,6 +219,11 @@ def summarize(path, manifest, calls=None):
         tick, scope = row["tick"], row.get("scope", {})
         mid, tok = scope.get("missionId"), scope.get("taskTokenId")
         last = k
+        verified = ledger.feed(row)
+        if verified:
+            proof = verified["payload"]
+            missions[mid]["verifiedMining"][proof["item"]] += proof["count"]
+            unresolved.pop(verified["seq"])
         counts[k] += 1
         if k == "RecordingGap":
             gaps.append([seq, p.get("through", seq), p.get("reason")])
@@ -213,10 +272,19 @@ def summarize(path, manifest, calls=None):
                     issues.append([seq, "food branch"])
             if src == "C4.tick":
                 checks["C4"] += 1
+                checks["C4.miningTicks"] += int(p["phase"] == "MINING")
+                if mid:
+                    phases = missions[mid]["phases"]
+                    if not phases or phases[-1][2:] != [p["phase"], p["credit"]]:
+                        phases.append([tick, seq, p["phase"], p["credit"]])
                 if p["credit"] < 0:
                     issues.append([seq, "negative credit"])
+            if mid and src.startswith("food.") and "found" in p:
+                missions[mid]["alternatives"][src + (".found" if p["found"] else ".absent")] += 1
             if src == "ResourceDependencyPlanner" and mid:
                 missions[mid]["target"] = p["target"]
+        elif k == "Rejected" and mid:
+            missions[mid]["alternatives"][src + "." + p["reason"]] += 1
         elif k == "ActionAttempt":
             attempts[src] += 1
             if mid:
@@ -236,8 +304,7 @@ def summarize(path, manifest, calls=None):
             if mid:
                 missions[mid]["routeEnds"][p["reason"]] += 1
         elif k == "Receipt" and mid:
-            ledger = "verifiedMining" if confirmed(row) else "uncertainCredit"
-            missions[mid][ledger][p["item"]] += p["count"]
+            unresolved[seq] = (mid, p, confirmed(row))
         elif k == "MissionEnded" and mid:
             missions[mid]["terminal"] = dict(seq=seq, **p)
         elif k == "CaptureTiming":
@@ -246,6 +313,10 @@ def summarize(path, manifest, calls=None):
             timings.append(samples[-1]+hooks[-1])
             fps.append(p["fps"])
     finish_tick()
+    for seq,(mid,p,claimed) in unresolved.items():
+        missions[mid]["uncertainCredit"][p["item"]] += p["count"]
+        if claimed:
+            issues.append([seq, "integrated receipt without complete proof and inventory chain"])
     for m in missions.values():
         m["inventoryDelta"] = {k:v for k,v in m["inventoryDelta"].items() if v}
         m["rewardV1"] = dict(verifiedMiningUnits=sum(m["verifiedMining"].values()),
@@ -254,7 +325,12 @@ def summarize(path, manifest, calls=None):
     if calls:
         counts_by_site = {k:int(n) for k,n in (line.split() for line in calls.read_text().splitlines())}
         recorded = {k:v for k,v in attempts.items() if k.split(".")[0] in ACTION_CLASSES}
-        independent = dict(invocations=sum(counts_by_site.values()), recorded=sum(recorded.values()),
+        # The audit ASM method-name probe also counts a private C4 phase dispatcher.
+        # Its (JI)Step descriptor returns progress and may only wait. Separate it from
+        # FabricBaritonePort.mine and compare it to the recorded pre-dispatch phase.
+        phase_calls = counts_by_site.pop("C4FabricExecution.mine", 0)
+        independent = dict(phaseCalls=phase_calls, phaseDecisions=checks["C4.miningTicks"],
+                           phaseAgrees=phase_calls == checks["C4.miningTicks"], invocations=sum(counts_by_site.values()), recorded=sum(recorded.values()),
                            differences={k:[counts_by_site.get(k,0),recorded.get(k,0)]
                                         for k in sorted(recorded.keys() | counts_by_site.keys())
                                         if counts_by_site.get(k,0) != recorded.get(k,0)})
@@ -305,7 +381,7 @@ effect dx dy dz block collision top fluid fire support id type drop target face 
 authorization result attribution executor basis origin authorship task token sequence leaseCount radius active alive dead
 previousEpoch stopped from to destination purpose follow limit leg goals unloaded bounds considered valid protected pathing
 calculating sameGoal goalActive targetSatisfied quiet within stable fallback confirmed status matches observed links previous
-protocolSequence position phase credit required remaining sinceProgress hit breaking stage attempt touch candidate logs score
+protocolSequence position phase credit required remaining sinceProgress hit breaking stage attempt touch candidate logs score found
 confirmation sourceCategory connected lava submerged maxAir airLatch anchor hasFood criticalTool blast hostile home atHome
 returnRequested enabled retreat eat lowHealth lowAir lowFood protectTool proactive safeTicks hasClean danger eating
 minReserve targetReserve threshold latched cooldown potential step initial resolved steps paused hold leaseTicks state
@@ -317,7 +393,7 @@ ActionAttempt ActionDenied ActionEnded InputBegin InputDelta InputEnd RouteReque
 OwnershipChanged HumanOverride Prediction ServerFact Correction Receipt Reconciled MissionEnded Death Disconnect
 RecordingClosed RecordingGap Incident Wait CaptureTiming RouteState DropLinked ProofObserved guard player effective
 physical client engine control sample native station position blockUpdate slot menuContent menuClose inventory take ack
-integrated outgoing queue capture C4 GOAL FOOD EXTERNAL melee NavFlightRecorder ResourceDependencyPlanner
+integrated outgoing queue capture C4 GOAL FOOD EXTERNAL EXCLUDED PROTECTED NO_OAK melee NavFlightRecorder ResourceDependencyPlanner
 advisory consumption goal.execute C4.start POSITION_WITHIN_LEASE LONG_CAPTURE guard.evaluate guard.perform guard.hostile goal.pickup goal.step goal.excavation food.evaluate food.acquire food.conversion
 food.hay food.drop food.crop food.prey food.berry C4.tick C4.mine C4.tree C4.pickup C4.home native.start native.settle
 native.cancel native.candidates melee.attack melee.check control.dispatch routeLoop nav.v1 AttackBlockCallback

@@ -78,6 +78,26 @@ class ReplayTests(unittest.TestCase):
         self.assertEqual(row["x"],0)
         self.assertNotEqual(row["taskId"],"private")
 
+    def test_integrated_batch_needs_lease_proofs_and_matching_inventory(self):
+        s=dict(sessionRef=1,generation=1,life=1,missionId=1,taskId=2,taskTokenId=3,epoch=4,owner="AGENT")
+        def row(n, kind, parent=0, src="integrated", **p):
+            return dict(seq=n,source=src,kind=kind,scope=s,parentSeq=parent,payload=p)
+        rows=[row(1,"LeaseBound",task=2,token=3),
+              row(2,"ProofObserved",before=2,after=3,count=1,previous=0),
+              row(3,"ProofObserved",before=3,after=5,count=2,previous=2),
+              row(4,"Receipt",3,attribution="CONFIRMED",executor="CREDITED",before=2,count=3,links=2,token=3),
+              row(5,"Reconciled",4,"inventory",matches=True,observed=5)]
+        def replay(events):
+            ledger=r.ProofLedger()
+            return [hit for e in events if (hit:=ledger.feed(e))]
+        self.assertEqual(replay(rows+rows[3:]),[rows[3]])
+        for i in range(len(rows)):
+            self.assertFalse(replay(rows[:i]+rows[i+1:]))
+        for i in range(1,len(rows)):
+            self.assertFalse(replay(rows[:i]+[row(6,"RecordingGap")]+rows[i:]))
+        self.assertFalse(replay(rows[:-1]+[dict(rows[-1],payload=dict(matches=True,observed=4))]))
+        self.assertFalse(replay(rows[:-1]+[dict(rows[-1],scope=dict(s,epoch=5))]))
+
     def test_executor_verdict_is_not_authorship(self):
         row=dict(scope=dict(owner="AGENT",taskTokenId=7),source="goal.pickup",kind="Receipt",
                  payload=dict(executor="CREDITED",attribution="CONFIRMED",token=7))

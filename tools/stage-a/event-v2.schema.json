@@ -1,0 +1,74 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Minecraft AI Core flight event v2",
+  "type": "object",
+  "required": ["schemaVersion","runId","seq","tick","monoNs","kind","source","payload"],
+  "$defs": {
+    "ref": {"type":["integer","null"],"minimum":1},
+    "local": {"type":"integer","minimum":0},
+    "scope": {
+      "type":"object",
+      "required":["sessionRef","generation","life","missionId","taskId","taskTokenId","epoch","owner","routeLeg"],
+      "properties":{
+        "sessionRef":{"$ref":"#/$defs/local"},
+        "generation":{"$ref":"#/$defs/local"},
+        "life":{"$ref":"#/$defs/local"},
+        "missionId":{"$ref":"#/$defs/local"},
+        "taskId":{"$ref":"#/$defs/local"},
+        "taskTokenId":{"$ref":"#/$defs/local"},
+        "epoch":{"$ref":"#/$defs/local"},
+        "owner":{"enum":["UNKNOWN","NONE","BARITONE","AGENT","GUARD","HUMAN"]},
+        "routeLeg":{"$ref":"#/$defs/local"}
+      }
+    }
+  },
+  "properties":{
+    "schemaVersion":{"const":2},
+    "runId":{"type":"string","pattern":"^[a-f0-9]{32}$"},
+    "seq":{"type":"integer","minimum":1},
+    "tick":{"$ref":"#/$defs/local"},
+    "monoNs":{"$ref":"#/$defs/local"},
+    "worldTick":{"$ref":"#/$defs/local"},
+    "producer":{"const":"client"},
+    "source":{"type":"string","maxLength":128},
+    "scope":{"$ref":"#/$defs/scope"},
+    "observationId":{"$ref":"#/$defs/ref"},
+    "decisionId":{"$ref":"#/$defs/ref"},
+    "actionId":{"$ref":"#/$defs/ref"},
+    "attemptId":{"$ref":"#/$defs/ref"},
+    "parentSeq":{"$ref":"#/$defs/ref"},
+    "revision":{"$ref":"#/$defs/ref"},
+    "kind":{"enum":[
+      "RunStarted","WorldKeyframe","WorldDelta","Observed","Perceived","DecisionPlanned","Rejected",
+      "ActionAttempt","ActionDenied","ActionEnded","InputBegin","InputDelta","InputEnd",
+      "RouteRequested","RoutePublished","RouteCancelled","RouteState","RouteCandidate",
+      "OwnershipChanged","HumanOverride","LeaseBound","LeaseEnded","Prediction","ServerFact",
+      "Correction","Receipt","Reconciled","MissionEnded","Death","Disconnect","RecordingClosed",
+      "RecordingGap","Wait","Incident","CaptureTiming","DropLinked","ProofObserved"
+    ]},
+    "payload":{"type":"object"}
+  },
+  "allOf":[
+    {
+      "if":{"properties":{"kind":{"const":"RecordingGap"}}},
+      "then":{"properties":{"payload":{"required":["reason"]}}},
+      "else":{"required":["scope","producer","worldTick","revision","parentSeq","decisionId","actionId","attemptId","observationId"]}
+    },
+    {
+      "if":{"properties":{"kind":{"enum":["WorldKeyframe","WorldDelta"]}}},
+      "then":{"properties":{"revision":{"type":"integer"},"payload":{"required":["baseRevision"]}}}
+    },
+    {
+      "if":{"properties":{"kind":{"const":"LeaseBound"}}},
+      "then":{"properties":{"payload":{"required":["task","token"]}}}
+    },
+    {
+      "if":{"properties":{"kind":{"const":"ActionAttempt"}}},
+      "then":{"properties":{"decisionId":{"type":"integer"},"actionId":{"type":"integer"},"payload":{"required":["authorization"]}}}
+    },
+    {
+      "if":{"properties":{"kind":{"const":"Receipt"}}},
+      "then":{"properties":{"payload":{"required":["item","count","executor","attribution"]}}}
+    }
+  ]
+}
