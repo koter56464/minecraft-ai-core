@@ -1,0 +1,218 @@
+package dev.mcaicore.fabric;
+
+import dev.mcaicore.*;
+import java.nio.file.Path;
+import java.util.*;
+import java.util.concurrent.atomic.AtomicLong;
+import net.minecraft.client.Minecraft;
+
+/** NavFlightRecorder v2. State here belongs only to diagnostics on the render thread. */
+final class BehaviorFlight implements Flight.Sink {
+    private final Thread producer = Thread.currentThread();
+    private final FlightJournal journal;
+    private final AtomicLong faults = new AtomicLong();
+    private final ObservedWorld view = new ObservedWorld();
+    private long seq, tick, worldTick, revision, observation, generation, life, session;
+    private long mission, task, token, epoch, route, nextId, goal, decision, action, bind;
+    private long captureNs, observationNs;
+    private String owner = "UNKNOWN";
+    private boolean connected, dead, refresh = true;
+    private CoreEngine.Token bound;
+    private long lastFailure, repeats;
+    private String previousFailure, leaseSource;
+
+    BehaviorFlight(Path root) {
+        journal = new FlightJournal(root, FlightJournal.Limits.configured());
+    }
+
+    void open(AiCoreConfig config) {
+        journal.start();
+        Flight.attach(this);
+        Flight.event("RunStarted", "NavFlightRecorder", "baseline", "8a4e891", "minecraft", "26.3",
+                "baritone", "5bb372ef", "policy", 1, "autonomy", config.autonomyEnabled(),
+                "background", config.backgroundAutonomy(), "protection", config.protectStructures(),
+                "autoEat", config.autoEatEnabled());
+    }
+
+    String warning() {
+        if (journal.failure != null) return "Recorder: " + journal.failure;
+        return journal.dropped == 0 ? null : "Recorder: lost " + journal.dropped;
+    }
+
+    void close() {
+        disconnect();
+        Flight.event("RecordingClosed", "client", "dropped", journal.dropped, "faults", faults.get());
+        Flight.attach(null);
+        journal.close();
+        journal.await(1200);
+    }
+
+    void disconnect() {
+        if (connected) {
+            Flight.event("Disconnect", "client", "active", task != 0, "dead", dead);
+            connected = false;
+            reset();
+        }
+    }
+
+    private void reset() {
+        task = token = goal = mission = bind = action = decision = route = observation = revision = 0;
+        bound = null;
+        refresh = true;
+        owner = "UNKNOWN";
+        view.reset();
+    }
+
+    void sample(Minecraft c, long now, boolean changed, boolean newLife, boolean alive,
+                StatusSnapshot status, boolean manual, boolean ready) {
+        long start = System.nanoTime();
+        try {
+            tick = now;
+            worldTick = status.activeWorldTick();
+            decision = action = 0;
+            if (!connected || changed) {
+                if (!connected) session++;
+                generation++;
+                life++;
+                reset();
+                connected = true;
+                dead = false;
+            } else if (alive && (dead || newLife)) {
+                life++;
+                reset();
+            }
+            if (!alive && !dead) Flight.event("Death", "player", "active", task != 0);
+            dead = !alive;
+            if (epoch != status.controlEpoch() || !owner.equals(status.owner().name())) {
+                Flight.event("OwnershipChanged", "sample", "to", status.owner().name(), "epoch", status.controlEpoch());
+            }
+            long missed = faults.getAndSet(0);
+            if (missed > 0) {
+                refresh = true;
+                Flight.event("RecordingGap", "capture", "count", missed, "reason", "UNAVAILABLE");
+            }
+            boolean key = refresh || tick % 200 == 0;
+            refresh = false;
+            revision++;
+            Object[] fields = view.snapshot(c, key, revision, manual, ready);
+            long frame = Flight.event(key ? "WorldKeyframe" : "WorldDelta", "player", fields);
+            observation = Flight.linked("Observed", "client", frame, "ready", ready, "manual", manual,
+                    "alive", alive, "paused", status.paused(), "hold", status.hold(),
+                    "pathing", status.baritone().pathing(), "leaseTicks", status.leaseExpiresInTicks());
+        } catch (RuntimeException ignored) {
+            fault();
+            refresh = true;
+        } finally {
+            observationNs = System.nanoTime() - start;
+        }
+    }
+
+    void timing(int fps) {
+        Flight.event("CaptureTiming", "client", "snapshotNs", observationNs, "hooksNs", captureNs,
+                "fps", fps, "queueHigh", journal.highEvents);
+        observationNs = captureNs = 0;
+    }
+
+    @Override public void fault() { faults.incrementAndGet(); }
+
+    @Override public long record(String kind, String source, long parent, Object[] fields) {
+        if (Thread.currentThread() != producer) {
+            fault();
+            return 0;
+        }
+        long start = System.nanoTime();
+        boolean sample = kind.startsWith("World") || kind.equals("Observed") || source.equals("effective")
+                || source.equals("sample");
+        try {
+            if (kind.equals("LeaseBound")) {
+                // Both values arrive together from startExternalTask. Never retain the external string.
+                leaseSource = source;
+                String external = (String)fields[1];
+                bound = (CoreEngine.Token)fields[3];
+                epoch = bound.controlEpoch();
+                owner = "AGENT";
+                task = ++nextId;
+                token = ++nextId;
+                fields[1] = task;
+                fields[3] = token;
+                mission = source.equals("GOAL") && goal != 0 ? goal : ++nextId;
+                if (source.equals("GOAL")) goal = mission;
+                if (external == null) throw new IllegalArgumentException();
+                decision = action = 0;
+            }
+            if (kind.equals("OwnershipChanged")) {
+                owner = (String)fields[1];
+                epoch = (long)fields[3];
+            }
+            if (kind.equals("RouteRequested")) route = ++nextId;
+            if (kind.equals("Receipt") && fields[0].equals("token")) {
+                boolean same = bound != null && bound.equals(fields[1]);
+                fields[1] = same ? token : 0L;
+                if (!same) fields[3] = "INDETERMINATE";
+            }
+            int weight = 512;
+            for (int i = 1; i < fields.length; i += 2) {
+                Object value = fields[i];
+                if (value instanceof String text) {
+                    if (text.length() > 128) throw new IllegalArgumentException();
+                    weight += text.length() * 2;
+                } else if (value instanceof ObservedWorld.Values v) {
+                    weight += v.weight();
+                } else if (value != null && !(value instanceof Integer || value instanceof Long
+                        || value instanceof Boolean || value instanceof Float || value instanceof Double
+                        || value instanceof Enum<?>)) throw new IllegalArgumentException();
+                weight += 96;
+            }
+            long id = ++seq;
+            if (kind.equals("LeaseBound")) bind = id;
+            if (kind.equals("DecisionPlanned")) {
+                decision = id;
+                if (parent == 0) parent = observation;
+            }
+            if (kind.equals("ActionAttempt") || kind.equals("ActionDenied")) action = id;
+            boolean effect = kind.equals("ActionAttempt") || kind.equals("ActionDenied") || kind.equals("ActionEnded")
+                    || kind.equals("Prediction");
+            if (parent == 0) parent = switch (kind) {
+                case "Prediction" -> action;
+                case "RoutePublished", "RouteCancelled" -> routeStart;
+                case "MissionEnded", "Receipt", "LeaseEnded" -> bind;
+                case "Perceived", "Wait", "RouteRequested" -> observation;
+                default -> 0;
+            };
+            if (kind.equals("RouteRequested")) routeStart = id;
+            boolean priority = switch (kind) {
+                case "LeaseBound", "LeaseEnded", "OwnershipChanged", "HumanOverride", "RecordingGap",
+                        "Incident", "Death", "Disconnect", "RecordingClosed", "MissionEnded", "Receipt" -> true;
+                default -> false;
+            };
+            var scope = new FlightJournal.Scope(session, generation, life, mission, task, token, epoch, owner, route);
+            var e = new FlightJournal.Event(id, journal.time(), tick, worldTick, scope, revision,
+                    kind.equals("Observed") ? id : observation, parent,
+                    effect || kind.equals("DecisionPlanned") ? decision : 0,
+                    effect ? (kind.equals("ActionEnded") ? parent : action) : 0, kind, source, fields, weight);
+            if (!journal.offer(e, priority)) refresh = true;
+            if (kind.equals("LeaseEnded")) {
+                if ("C4".equals(leaseSource) || "EXTERNAL".equals(leaseSource))
+                    Flight.linked("MissionEnded", leaseSource, id, fields);
+                task = token = bind = action = 0;
+                bound = null;
+                mission = goal;
+            }
+            if (kind.equals("MissionEnded") && source.equals("GOAL")) goal = mission = 0;
+            if (kind.equals("RouteCancelled")) route = routeStart = 0;
+            if (kind.equals("ActionEnded")) action = 0;
+            if (kind.equals("RouteCancelled") && fields.length >= 2 && fields[1] instanceof String reason
+                    && !reason.equals("ARRIVED_VERIFIED")) {
+                repeats = reason.equals(previousFailure) && tick - lastFailure < 200 ? repeats + 1 : 1;
+                previousFailure = reason;
+                lastFailure = tick;
+                if (repeats == 3) Flight.linked("Incident", "routeLoop", id, "reason", reason);
+            }
+            return id;
+        } finally {
+            if (!sample) captureNs += System.nanoTime() - start;
+        }
+    }
+
+    private long routeStart;
+}

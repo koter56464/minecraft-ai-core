@@ -104,6 +104,8 @@ final class AiCoreHudOverlay {
 
     static List<HudLine> buildLines(AiCoreConfig config, AiCoreGuiController.LiveSnapshot snap) {
         List<HudLine> lines = new ArrayList<>();
+        String warning = NavFlightRecorder.warning();
+        if (warning != null) lines.add(new HudLine(warning, COLOR_DANGER));
         int headerColor = snap.hold() == ControlManager.HumanHold.EMERGENCY_STOP
                 ? COLOR_DANGER : !config.autonomyEnabled() ? COLOR_WARN : COLOR_TITLE;
         lines.add(new HudLine(HudText.text("header", HudText.toggle(config.autonomyEnabled()),
