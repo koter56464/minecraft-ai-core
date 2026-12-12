@@ -1,5 +1,7 @@
 package dev.mcaicore.fabric;
 
+import dev.mcaicore.Flight;
+
 import java.io.IOException;
 import java.io.Reader;
 import java.io.Writer;
@@ -150,6 +152,8 @@ public final class WorldKnowledgeStore {
             craftingTables.removeAll(stale);
             dirty = true;
         }
+        Flight.event("Perceived", "station", "known", craftingTables.size(), "stale", stale.size(),
+                "revalidated", best);
         return best;
     }
 

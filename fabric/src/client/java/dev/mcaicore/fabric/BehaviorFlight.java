@@ -18,6 +18,10 @@ final class BehaviorFlight implements Flight.Sink {
     private String owner = "UNKNOWN";
     private boolean connected, dead, refresh = true;
     private CoreEngine.Token bound;
+    private final Map<Long,Long> attacks = new LinkedHashMap<>();
+    private final Map<UUID,Long> drops = new LinkedHashMap<>();
+    private long plannedBlock, lastRule;
+    private boolean blockAction;
     private long lastFailure, repeats;
     private String previousFailure, leaseSource;
 
@@ -61,6 +65,9 @@ final class BehaviorFlight implements Flight.Sink {
         refresh = true;
         owner = "UNKNOWN";
         view.reset();
+        attacks.clear();
+        drops.clear();
+        lastRule = routeStart = 0;
     }
 
     void sample(Minecraft c, long now, boolean changed, boolean newLife, boolean alive,
@@ -69,7 +76,7 @@ final class BehaviorFlight implements Flight.Sink {
         try {
             tick = now;
             worldTick = status.activeWorldTick();
-            decision = action = 0;
+            lastRule = decision = action = 0;
             if (!connected || changed) {
                 if (!connected) session++;
                 generation++;
@@ -124,8 +131,11 @@ final class BehaviorFlight implements Flight.Sink {
         boolean sample = kind.startsWith("World") || kind.equals("Observed") || source.equals("effective")
                 || source.equals("sample");
         try {
+            if (kind.equals("Observed")) lastRule = 0;
             if (kind.equals("LeaseBound")) {
                 // Both values arrive together from startExternalTask. Never retain the external string.
+                attacks.clear();
+                drops.clear();
                 leaseSource = source;
                 String external = (String)fields[1];
                 bound = (CoreEngine.Token)fields[3];
@@ -150,10 +160,28 @@ final class BehaviorFlight implements Flight.Sink {
                 fields[1] = same ? token : 0L;
                 if (!same) fields[3] = "INDETERMINATE";
             }
+            if (kind.equals("DropLinked")) {
+                var block = (net.minecraft.core.BlockPos) fields[1];
+                var entity = (UUID) fields[3];
+                if (drops.containsKey(entity)) return drops.get(entity);
+                if (drops.size() >= 256) drops.remove(drops.keySet().iterator().next());
+                drops.put(entity, seq+1);
+                fields[3] = seq+1;
+                parent = attacks.getOrDefault(block.asLong(), bind);
+            }
+            if (kind.equals("ProofObserved")) {
+                long link = drops.getOrDefault((UUID) fields[1], 0L);
+                fields[1] = link;
+                parent = link == 0 ? bind : link;
+            }
             int weight = 512;
             for (int i = 1; i < fields.length; i += 2) {
                 Object value = fields[i];
-                if (value instanceof String text) {
+                if (value instanceof net.minecraft.core.BlockPos pos) {
+                    if (kind.equals("DecisionPlanned")) plannedBlock = pos.asLong();
+                    fields[i] = view.relative(pos);
+                    weight += 2048;
+                } else if (value instanceof String text) {
                     if (text.length() > 128) throw new IllegalArgumentException();
                     weight += text.length() * 2;
                 } else if (value instanceof ObservedWorld.Values v) {
@@ -167,11 +195,18 @@ final class BehaviorFlight implements Flight.Sink {
             if (kind.equals("LeaseBound")) bind = id;
             if (kind.equals("DecisionPlanned")) {
                 decision = id;
-                if (parent == 0) parent = observation;
+                if (parent == 0) parent = lastRule == 0 ? observation : lastRule;
+                if (source.equals("C4.tick") || source.equals("guard.evaluate") || source.equals("food.evaluate")
+                        || source.equals("goal.step") || source.equals("C4.mine")) lastRule = id;
+                blockAction = source.endsWith(".clickBlock") || source.endsWith(".onPlayerDamageBlock");
             }
             if (kind.equals("ActionAttempt") || kind.equals("ActionDenied")) action = id;
             boolean effect = kind.equals("ActionAttempt") || kind.equals("ActionDenied") || kind.equals("ActionEnded")
                     || kind.equals("Prediction");
+            if (blockAction && kind.equals("ActionAttempt")) {
+                if (attacks.size() >= 256) attacks.remove(attacks.keySet().iterator().next());
+                attacks.put(plannedBlock, id);
+            }
             if (parent == 0) parent = switch (kind) {
                 case "Prediction" -> action;
                 case "RoutePublished", "RouteCancelled" -> routeStart;

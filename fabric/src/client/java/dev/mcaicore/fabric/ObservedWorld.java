@@ -27,6 +27,10 @@ final class ObservedWorld {
     private double x, y, z;
     void reset() { last = Map.of(); keys = 0; }
 
+    Values relative(BlockPos pos) {
+        return new Values(List.of(pos.getX()-(int)x, pos.getY()-(int)y, pos.getZ()-(int)z), false);
+    }
+
     private static Stack stack(int slot, ItemStack stack) {
         return new Stack(slot, BuiltInRegistries.ITEM.getKey(stack.getItem()).toString(),
                 stack.getCount(), stack.getDamageValue(), stack.getMaxDamage());

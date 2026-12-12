@@ -78,6 +78,13 @@ public final class ControlManager {
     public record Transition(TransitionKind kind, Authority from, Authority to,
                              long epochBefore, long epochAfter, boolean taskStopped,
                              String reason) {
+        public Transition {
+            if (Flight.enabled() && kind != TransitionKind.NOOP) {
+                Flight.event("OwnershipChanged", "control", "to", to.name(), "epoch", epochAfter,
+                        "from", from, "previousEpoch", epochBefore, "branch", kind, "stopped", taskStopped);
+                if (to == Authority.HUMAN) Flight.event("HumanOverride", "control", "branch", kind);
+            }
+        }
         public boolean epochAdvanced() { return epochAfter > epochBefore; }
     }
 
@@ -147,11 +154,17 @@ public final class ControlManager {
     public <T> Dispatch<T> dispatch(Lease lease, Command<T> command) {
         Objects.requireNonNull(command, "command");
         synchronized (lock) {
+            long planned = Flight.plan("control.dispatch");
             Verdict verdict = validateLocked(lease);
-            if (verdict != Verdict.ACCEPTED) return new Dispatch<>(verdict, null, epochLocked());
+            if (verdict != Verdict.ACCEPTED) {
+                Flight.linked("ActionDenied", "control.dispatch", planned, "authorization", verdict);
+                return new Dispatch<>(verdict, null, epochLocked());
+            }
+            long attempt = Flight.linked("ActionAttempt", "control.dispatch", planned, "authorization", verdict);
             T value;
             try {
                 value = command.execute(lease);
+                Flight.returned("control.dispatch", attempt);
             } finally {
                 reconcileLocked();
             }

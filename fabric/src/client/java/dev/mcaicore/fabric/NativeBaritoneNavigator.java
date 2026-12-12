@@ -1,5 +1,7 @@
 package dev.mcaicore.fabric;
 
+import dev.mcaicore.Flight;
+
 import baritone.api.event.events.PathEvent;
 import baritone.api.pathing.goals.Goal;
 import baritone.api.pathing.goals.GoalBlock;
@@ -209,6 +211,9 @@ final class NativeBaritoneNavigator {
             validGoals.add(new GoalBlock(bp));
             validPoints.add(p);
         }
+        Flight.event("Perceived", "native.candidates", "considered", candidateGoals.size(),
+                "valid", validGoals.size(), "protected", sawProtected, "bounds", sawOutOfBounds,
+                "unloaded", sawUnloaded);
         if (validGoals.isEmpty()) {
             if (sawProtected) lastFailure = "GOAL_IN_PROTECTED_AREA";
             else if (sawOutOfBounds) lastFailure = "GOAL_OUTSIDE_TRAVEL_BOUNDS";
@@ -304,7 +309,11 @@ final class NativeBaritoneNavigator {
             advisoryCanceled = false;
             lastAdvisoryEvent = null;
 
+            Flight.plan("native.start", "purpose", purpose, "follow", follow, "limit", planningLimit);
+            Flight.event("RouteRequested", "native", "leg", legId, "purpose", purpose, "goals", goalCount,
+                    "follow", follow, "limit", planningLimit);
             port.startNativeGoal(goal);
+            Flight.event("RoutePublished", "native", "status", "SUBMITTED");
             log.info("MCAICORE N2 leg_started purpose={} legId={} taskId={} epoch={} goals={}",
                     purpose, legId, identity.taskId(), identity.controlEpoch(), goalCount);
             return true;
@@ -376,6 +385,8 @@ final class NativeBaritoneNavigator {
             boolean quiet = !port.isPathing() && !port.isCalcInProgress() && !port.isCustomGoalActive();
             boolean settledNow = player.onGround() && quiet
                     && player.horizontalSpeed() <= SETTLE_MAX_HORIZONTAL_SPEED;
+            Flight.event("Wait", "native.settle", "reason", "ARRIVAL", "confirmation", true,
+                    "quiet", quiet, "stable", settledNow);
             if (settledNow) {
                 settledTicks++;
                 if (settledTicks >= SETTLE_REQUIRED_TICKS) {
@@ -402,6 +413,9 @@ final class NativeBaritoneNavigator {
         boolean pathing = port.isPathing();
         boolean calculating = port.isCalcInProgress();
         boolean goalActive = port.isCustomGoalActive();
+        if (Flight.enabled()) Flight.event("RouteState", "native", "pathing", pathing,
+                "calculating", calculating, "goalActive", goalActive, "sameGoal", activeGoal == activeLeg.goal(),
+                "targetSatisfied", targetSatisfied);
         if (activeGoal != activeLeg.goal() && (pathing || goalActive)) {
             return failHard("FOREIGN_GOAL_DETECTED");
         }
@@ -508,7 +522,9 @@ final class NativeBaritoneNavigator {
         lastAdvisoryEvent = null;
         try {
             if (hadLeg) {
+                Flight.plan("native.cancel", "reason", Flight.code(reason), "hard", hard);
                 port.cancelNativeGoal(hard, reason);
+                Flight.event("RouteCancelled", "native", "reason", Flight.code(reason), "hard", hard);
             }
         } finally {
             port.restoreNativeSettings();

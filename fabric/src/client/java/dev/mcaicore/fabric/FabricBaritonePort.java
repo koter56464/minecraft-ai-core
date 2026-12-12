@@ -1,5 +1,7 @@
 package dev.mcaicore.fabric;
 
+import dev.mcaicore.Flight;
+
 import baritone.api.BaritoneAPI;
 import baritone.api.IBaritone;
 import baritone.api.event.events.PathEvent;
@@ -144,7 +146,9 @@ final class FabricBaritonePort implements BaritonePort, NativeBaritoneNavigator.
         }
         retiredGoal = null;
         nativeIssued = true;
+        long call1 = Flight.attempt("FabricBaritonePort.setGoalAndPath");
         baritone.getCustomGoalProcess().setGoalAndPath(goal);
+        Flight.returned("FabricBaritonePort.setGoalAndPath", call1);
     }
 
     @Override public void cancelNativeGoal(boolean hard, String reason) {
@@ -155,15 +159,28 @@ final class FabricBaritonePort implements BaritonePort, NativeBaritoneNavigator.
         var ownedGoal = nativeIssued ? pathing.getGoal() : null;
         nativeIssued = false;
         try {
+            long call2 = Flight.attempt("FabricBaritonePort.onLostControl");
             baritone.getCustomGoalProcess().onLostControl();
+            Flight.returned("FabricBaritonePort.onLostControl", call2);
             if (hard) {
-                if (!pathing.cancelEverything()) pathing.forceCancel();
+                long call3 = Flight.attempt("FabricBaritonePort.cancelEverything");
+                boolean cancelled = pathing.cancelEverything();
+                Flight.returned("FabricBaritonePort.cancelEverything", call3);
+                if (!cancelled) {
+                    long call4 = Flight.attempt("FabricBaritonePort.forceCancel");
+                    pathing.forceCancel();
+                    Flight.returned("FabricBaritonePort.forceCancel", call4);
+                }
             } else {
+                long call5 = Flight.attempt("FabricBaritonePort.cancelEverything");
                 pathing.cancelEverything();
+                Flight.returned("FabricBaritonePort.cancelEverything", call5);
             }
             if (ownedGoal != null && ownedGoal == pathing.getGoal()) retiredGoal = ownedGoal;
         } finally {
+            long call6 = Flight.attempt("FabricBaritonePort.clearAllKeys");
             baritone.getInputOverrideHandler().clearAllKeys();
+            Flight.returned("FabricBaritonePort.clearAllKeys", call6);
             if (settingsScope != null) settingsScope.restoreIfOwnedByC4();
         }
         LOG.info("MCAICORE N2 native_route_cancelled hard={} reason={} baritone={}",
@@ -190,7 +207,9 @@ final class FabricBaritonePort implements BaritonePort, NativeBaritoneNavigator.
         issued = true;
         // Baritone's quantity overload counts inventory items, not broken blocks.
         // C3 stops the unbounded quantity run using its block-break observations.
+        long call7 = Flight.attempt("FabricBaritonePort.mine");
         baritone.getMineProcess().mine(0, target);
+        Flight.returned("FabricBaritonePort.mine", call7);
     }
 
     @Override public void cancelBaritoneRoute() {
@@ -200,12 +219,25 @@ final class FabricBaritonePort implements BaritonePort, NativeBaritoneNavigator.
         nativeIssued = false;
         try {
             for (Runnable stop : prototypeStops) stop.run();
+            long call8 = Flight.attempt("FabricBaritonePort.cancel");
             baritone.getMineProcess().cancel();
+            Flight.returned("FabricBaritonePort.cancel", call8);
+            long call9 = Flight.attempt("FabricBaritonePort.onLostControl");
             baritone.getCustomGoalProcess().onLostControl();
-            if (!pathing.cancelEverything()) pathing.forceCancel();
+            Flight.returned("FabricBaritonePort.onLostControl", call9);
+            long call10 = Flight.attempt("FabricBaritonePort.cancelEverything");
+            boolean cancelled = pathing.cancelEverything();
+            Flight.returned("FabricBaritonePort.cancelEverything", call10);
+            if (!cancelled) {
+                long call11 = Flight.attempt("FabricBaritonePort.forceCancel");
+                pathing.forceCancel();
+                Flight.returned("FabricBaritonePort.forceCancel", call11);
+            }
             if (ownedGoal != null && ownedGoal == pathing.getGoal()) retiredGoal = ownedGoal;
         } finally {
+            long call12 = Flight.attempt("FabricBaritonePort.clearAllKeys");
             baritone.getInputOverrideHandler().clearAllKeys();
+            Flight.returned("FabricBaritonePort.clearAllKeys", call12);
             if (settingsScope != null) settingsScope.restoreIfOwnedByC4();
         }
         LOG.info("MCAICORE route_cancelled reason=c3_task_route baritone={} mining={}",

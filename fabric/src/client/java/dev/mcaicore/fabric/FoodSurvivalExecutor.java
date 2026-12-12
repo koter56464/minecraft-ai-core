@@ -1,5 +1,7 @@
 package dev.mcaicore.fabric;
 
+import dev.mcaicore.Flight;
+
 import baritone.api.IBaritone;
 import baritone.api.event.events.PathEvent;
 import baritone.api.pathing.goals.Goal;
@@ -364,11 +366,13 @@ final class FoodSurvivalExecutor {
         if (potential >= targetFoodUnits || inv.getOrDefault("minecraft:hay_block", 0) >= 1
                 || inv.getOrDefault("minecraft:wheat", 0) >= 3) {
             StepTickResult conversion = tryConvertRawFood(inv, tick);
+            Flight.plan("food.conversion", "found", conversion != null, "potential", potential, "target", targetFoodUnits);
             if (conversion != null) return conversion;
         }
 
         // 4. AltoClef CollectFoodTask Step B1: pick up dropped food items on the ground.
         ItemEntity drop = findBestFoodDrop();
+        Flight.plan("food.drop", "found", drop != null, "potential", potential, "target", targetFoodUnits);
         if (drop != null) return collectDrop(drop, tick);
         if (tick < dropWaitUntil) {
             hudActivity = "Looting";
@@ -378,18 +382,22 @@ final class FoodSurvivalExecutor {
 
         // 5. Step B2: harvest unprotected hay_block.
         BlockPos hay = findNearestTargetBlock(pos -> client.level.getBlockState(pos).is(Blocks.HAY_BLOCK));
+        Flight.plan("food.hay", "found", hay != null, "potential", potential, "target", targetFoodUnits);
         if (hay != null) return harvest(hay, tick);
 
         // 6. Step B3: harvest unprotected mature crops (wheat, carrots, potatoes, beetroots).
         BlockPos crop = findNearestTargetBlock(this::isMatureCrop);
+        Flight.plan("food.crop", "found", crop != null, "potential", potential, "target", targetFoodUnits);
         if (crop != null) return harvest(crop, tick);
 
         // 7. Step B4: hunt edible passive mobs (Cow, Pig, Sheep, Chicken, Rabbit).
         LivingEntity prey = findBestFoodMob();
+        Flight.plan("food.prey", "found", prey != null, "potential", potential, "target", targetFoodUnits);
         if (prey != null) return hunt(prey, tick);
 
         // 8. Step B5: harvest bearing sweet_berry_bush (AGE >= 2).
         BlockPos berry = findNearestTargetBlock(this::isHarvestableBerryBush);
+        Flight.plan("food.berry", "found", berry != null, "potential", potential, "target", targetFoodUnits);
         if (berry != null) return forage(berry, tick);
 
         // 9. Step B6: explore nearby loaded chunks for food sources.
@@ -702,9 +710,13 @@ final class FoodSurvivalExecutor {
         if (!breaking) {
             breakStartedTick = tick;
             breaking = true;
+            long call1 = Flight.attempt("FoodSurvivalExecutor.clickBlock", "block", pos, "face", hit.getDirection());
             baritone.getPlayerContext().playerController().clickBlock(pos, hit.getDirection());
+            Flight.returned("FoodSurvivalExecutor.clickBlock", call1);
         } else {
+            long call2 = Flight.attempt("FoodSurvivalExecutor.onPlayerDamageBlock", "block", pos, "face", hit.getDirection());
             baritone.getPlayerContext().playerController().onPlayerDamageBlock(pos, hit.getDirection());
+            Flight.returned("FoodSurvivalExecutor.onPlayerDamageBlock", call2);
         }
         if (client.level.getBlockState(pos).isAir()) {
             stopBreaking();
@@ -740,7 +752,9 @@ final class FoodSurvivalExecutor {
             return StepTickResult.RUNNING;
         }
         lookAt(hit.getLocation());
+        long call3 = Flight.attempt("FoodSurvivalExecutor.useItemOn", "block", hit.getBlockPos());
         client.gameMode.useItemOn(client.player, InteractionHand.MAIN_HAND, hit);
+        Flight.returned("FoodSurvivalExecutor.useItemOn", call3);
         targetBlock = null;
         dropWaitUntil = tick + 12;
         return StepTickResult.RUNNING;
@@ -1016,8 +1030,12 @@ final class FoodSurvivalExecutor {
         double horiz = Math.sqrt(dx * dx + dz * dz);
         float yaw = (float) (Math.toDegrees(Math.atan2(dz, dx)) - 90.0);
         float pitch = (float) (-Math.toDegrees(Math.atan2(dy, horiz)));
+        long call4 = Flight.attempt("FoodSurvivalExecutor.setYRot", "yaw", yaw);
         client.player.setYRot(yaw);
+        Flight.returned("FoodSurvivalExecutor.setYRot", call4);
+        long call5 = Flight.attempt("FoodSurvivalExecutor.setXRot", "pitch", Math.clamp(pitch, -90.0f, 90.0f));
         client.player.setXRot(Math.clamp(pitch, -90.0f, 90.0f));
+        Flight.returned("FoodSurvivalExecutor.setXRot", call5);
     }
 
     private Vec3 eyeAt(Point feet) {
@@ -1028,7 +1046,9 @@ final class FoodSurvivalExecutor {
         if (!breaking) return;
         breaking = false;
         if (client.gameMode != null) {
+            long call6 = Flight.attempt("FoodSurvivalExecutor.resetBlockRemoving");
             baritone.getPlayerContext().playerController().resetBlockRemoving();
+            Flight.returned("FoodSurvivalExecutor.resetBlockRemoving", call6);
         }
     }
 

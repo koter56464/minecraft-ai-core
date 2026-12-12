@@ -191,6 +191,7 @@ public final class C4OakMission {
             return;
         }
         confirmed = engine.report().confirmedTargetCount();
+        if (Flight.enabled()) Flight.plan("C4.tick", "phase", phase, "credit", credit, "required", REQUIRED);
         Step next = game.tick(phase, now, (int) Math.min(Integer.MAX_VALUE, credit));
         switch (next.phase()) {
             case SUCCEEDED -> {

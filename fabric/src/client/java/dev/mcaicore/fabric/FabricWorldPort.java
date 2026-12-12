@@ -1,5 +1,7 @@
 package dev.mcaicore.fabric;
 
+import dev.mcaicore.Flight;
+
 import baritone.api.IBaritone;
 import baritone.api.pathing.goals.GoalBlock;
 import baritone.api.utils.input.Input;
@@ -151,7 +153,9 @@ public final class FabricWorldPort implements GuardPort {
                 releaseSwimUpOverride();
             } finally {
                 releaseFoodUseKey();
+                long call1 = Flight.attempt("FabricWorldPort.setPaused", "paused", false);
                 pause.setPaused(false);
+                Flight.returned("FabricWorldPort.setPaused", call1);
                 resetStoppedMovement();
             }
         }
@@ -415,6 +419,8 @@ public final class FabricWorldPort implements GuardPort {
                     entity.getId(), entity.getX(), entity.getY(), entity.getZ(),
                     creeper != null && creeper.isPowered(), budget));
         }
+        if (Flight.enabled() && observed.stream().anyMatch(m -> !m.hasLineOfSight()))
+            Flight.event("Perceived", "guard.hostile", "sourceCategory", "UNFILTERED_ENTITY_INPUT");
         return new Snapshot(now, observed);
     }
 
@@ -492,14 +498,18 @@ public final class FabricWorldPort implements GuardPort {
             LOG.warn("MCAICORE guard_unresolved reason={}", next.reason());
         }
         if (keepRetreat || keepRescue || next.mode() != GuardMode.SOFT_PAUSE) {
+            long call2 = Flight.attempt("FabricWorldPort.setPaused", "paused", false);
             pause.setPaused(false);
+            Flight.returned("FabricWorldPort.setPaused", call2);
         }
     }
 
     @Override public void stopTaskMovement() {
         onPreemptNativeNav.run();
         releaseSwimUpOverride();
+        long call3 = Flight.attempt("FabricWorldPort.setPaused", "paused", false);
         pause.setPaused(false);
+        Flight.returned("FabricWorldPort.setPaused", call3);
         releaseFoodUseKey();
         // At this call boundary Guard has not started its own route yet.
         // Cancel pending task/other non-Guard Baritone navigation physically.
@@ -509,14 +519,18 @@ public final class FabricWorldPort implements GuardPort {
     }
 
     @Override public void pauseTaskMovement() {
+        long call4 = Flight.attempt("FabricWorldPort.setPaused", "paused", true);
         pause.setPaused(true);
+        Flight.returned("FabricWorldPort.setPaused", call4);
     }
 
     @Override public void resumeOrReplanTaskMovement() {
         onGuardReleased.run();
         releaseSwimUpOverride();
         releaseFoodUseKey();
+        long call5 = Flight.attempt("FabricWorldPort.setPaused", "paused", false);
         pause.setPaused(false);
+        Flight.returned("FabricWorldPort.setPaused", call5);
         if (guardRouteIssued) {
             // Never let a finished rescue goal continue under TASK ownership.
             cancelBaritoneRoute("guard_release_cancel_rescue");
@@ -547,7 +561,9 @@ public final class FabricWorldPort implements GuardPort {
                 }
             } finally {
                 try {
+                    long call6 = Flight.attempt("FabricWorldPort.setPaused", "paused", false);
                     pause.setPaused(false);
+                    Flight.returned("FabricWorldPort.setPaused", call6);
                 } finally {
                     cancelBaritoneRouteImmediately("stop_all_movement");
                 }
@@ -608,12 +624,16 @@ public final class FabricWorldPort implements GuardPort {
                     respondToHostiles();
                 }
                 if (plan.mode() != GuardMode.ACTIVE) {
+                    long call7 = Flight.attempt("FabricWorldPort.clearAllKeys");
                     baritone.getInputOverrideHandler().clearAllKeys();
+                    Flight.returned("FabricWorldPort.clearAllKeys", call7);
                 }
             }
             case PROTECT_TOOL -> {
                 if (client.gameMode != null && client.gameMode.isDestroying()) {
+                    long call8 = Flight.attempt("FabricWorldPort.stopDestroyBlock");
                     client.gameMode.stopDestroyBlock();
+                    Flight.returned("FabricWorldPort.stopDestroyBlock", call8);
                 }
             }
             case EAT_FOOD -> attemptEatFromHotbar();
@@ -716,7 +736,9 @@ public final class FabricWorldPort implements GuardPort {
     private void releaseEmergencyStep() {
         if (emergencyForward) {
             var forward = client.options.keyUp;
+            long call9 = Flight.attempt("FabricWorldPort.setDown");
             forward.setDown(isWindowActive() && !isGuiOpen() && isGameplayKeyDown(forward));
+            Flight.returned("FabricWorldPort.setDown", call9);
             emergencyForward = false;
         }
     }
@@ -888,8 +910,12 @@ public final class FabricWorldPort implements GuardPort {
             return;
         }
         // Guard owns this binding for one tick. Revalidate before renewing, never touch Use.
+        long call10 = Flight.attempt("FabricWorldPort.setYRot");
         p.setYRot((float) Math.toDegrees(Math.atan2(-lane.dx(), lane.dz())));
+        Flight.returned("FabricWorldPort.setYRot", call10);
+        long call11 = Flight.attempt("FabricWorldPort.setDown");
         client.options.keyUp.setDown(true);
+        Flight.returned("FabricWorldPort.setDown", call11);
         emergencyForward = true;
     }
 
@@ -923,8 +949,14 @@ public final class FabricWorldPort implements GuardPort {
         if (destination == null || guardRouteIssued) return;
         // Home/anchor is never assumed safe across dimensions; this skeleton
         // resets and revalidates anchors on world transitions in the entrypoint.
+        long call12 = Flight.attempt("FabricWorldPort.setPaused", "paused", false);
         pause.setPaused(false);
+        Flight.returned("FabricWorldPort.setPaused", call12);
+        Flight.event("RouteRequested", "guard", "destination", destination, "purpose", plan.action());
+        long call13 = Flight.attempt("FabricWorldPort.setGoalAndPath");
         baritone.getCustomGoalProcess().setGoalAndPath(new GoalBlock(destination));
+        Flight.returned("FabricWorldPort.setGoalAndPath", call13);
+        Flight.event("RoutePublished", "guard", "status", "SUBMITTED");
         guardRouteDestination = destination.immutable();
         lastDistanceToTargetSqr = client.player != null
                 ? client.player.blockPosition().distSqr(guardRouteDestination) : Double.MAX_VALUE;
@@ -1026,8 +1058,12 @@ public final class FabricWorldPort implements GuardPort {
             if (survivalGuard) cancelBaritoneRouteImmediately("no_safe_route:" + reason);
             else cancelBaritoneRoute("no_safe_route:" + reason);
         } else if (!survivalGuard) {
+            long call14 = Flight.attempt("FabricWorldPort.cancelEverything");
             baritone.getPathingBehavior().cancelEverything();
+            Flight.returned("FabricWorldPort.cancelEverything", call14);
+            long call15 = Flight.attempt("FabricWorldPort.clearAllKeys");
             baritone.getInputOverrideHandler().clearAllKeys();
+            Flight.returned("FabricWorldPort.clearAllKeys", call15);
         }
         guardRouteIssued = false;
         guardRouteDestination = null;
@@ -1038,20 +1074,35 @@ public final class FabricWorldPort implements GuardPort {
 
     private void cancelBaritoneRoute(String reason) {
         try {
+            long call16 = Flight.attempt("FabricWorldPort.cancelEverything");
             baritone.getPathingBehavior().cancelEverything();
+            Flight.returned("FabricWorldPort.cancelEverything", call16);
         } finally {
+            long call17 = Flight.attempt("FabricWorldPort.clearAllKeys");
             baritone.getInputOverrideHandler().clearAllKeys();
+            Flight.returned("FabricWorldPort.clearAllKeys", call17);
         }
+        Flight.event("RouteCancelled", "guard", "reason", Flight.code(reason));
         LOG.info("MCAICORE route_cancelled reason={}", reason);
     }
 
     private void cancelBaritoneRouteImmediately(String reason) {
         try {
             var pathing = baritone.getPathingBehavior();
-            if (!pathing.cancelEverything()) pathing.forceCancel();
+            long call18 = Flight.attempt("FabricWorldPort.cancelEverything");
+            boolean cancelled = pathing.cancelEverything();
+            Flight.returned("FabricWorldPort.cancelEverything", call18);
+            if (!cancelled) {
+                long call19 = Flight.attempt("FabricWorldPort.forceCancel");
+                pathing.forceCancel();
+                Flight.returned("FabricWorldPort.forceCancel", call19);
+            }
         } finally {
+            long call20 = Flight.attempt("FabricWorldPort.clearAllKeys");
             baritone.getInputOverrideHandler().clearAllKeys();
+            Flight.returned("FabricWorldPort.clearAllKeys", call20);
         }
+        Flight.event("RouteCancelled", "guard", "reason", Flight.code(reason));
         LOG.info("MCAICORE route_cancelled reason={}", reason);
     }
 
@@ -1199,9 +1250,9 @@ public final class FabricWorldPort implements GuardPort {
                 return;
             }
             int targetHotbar = chooseFoodHotbarSlot(inventory);
-            client.gameMode.handleContainerInput(
-                    InventoryMenu.CONTAINER_ID, selection.slot(), targetHotbar,
-                    ContainerInput.SWAP, client.player);
+            long call21 = Flight.attempt("FabricWorldPort.handleContainerInput", "slot", selection.slot(), "button", targetHotbar, "operation", ContainerInput.SWAP);
+            client.gameMode.handleContainerInput(InventoryMenu.CONTAINER_ID, selection.slot(), targetHotbar, ContainerInput.SWAP, client.player);
+            Flight.returned("FabricWorldPort.handleContainerInput", call21);
             chosen = targetHotbar;
         }
         if (lastFoodDuringEat < 0 || foodLevel > lastFoodDuringEat) {
@@ -1217,17 +1268,23 @@ public final class FabricWorldPort implements GuardPort {
             LOG.warn("MCAICORE eat_timeout ticks={} action=abort_eat", timedOutTicks);
             return;
         }
+        long call22 = Flight.attempt("FabricWorldPort.setSelectedSlot", "slot", chosen);
         inventory.setSelectedSlot(chosen);
+        Flight.returned("FabricWorldPort.setSelectedSlot", call22);
         if (isAutonomousScreen()) {
             // Use the food in hand directly while vanilla's gameplay bindings are gated.
             if (!client.player.isUsingItem() && client.gameMode != null) {
+                long call23 = Flight.attempt("FabricWorldPort.useItem");
                 client.gameMode.useItem(client.player, InteractionHand.MAIN_HAND);
+                Flight.returned("FabricWorldPort.useItem", call23);
                 if (client.player.isUsingItem()) guiFoodUser = client.player;
             }
             return;
         }
         // Work-in-progress: server-side acceptance must be validated in game.
+        long call24 = Flight.attempt("FabricWorldPort.hold");
         foodUse.hold(client.options.keyUse::setDown);
+        Flight.returned("FabricWorldPort.hold", call24);
     }
 
     private void releaseFoodUseKey() {
@@ -1236,17 +1293,23 @@ public final class FabricWorldPort implements GuardPort {
         var use = client.options.keyUse;
         // Remove the Guard's contribution using the current physical binding.
         boolean humanUse = isWindowActive() && !isGuiOpen() && isGameplayKeyDown(use);
+        long call25 = Flight.attempt("FabricWorldPort.release");
         foodUse.release(() -> humanUse, use::setDown);
+        Flight.returned("FabricWorldPort.release", call25);
         if (guiFoodUser != null && guiFoodUser == client.player && guiFoodUser.isUsingItem()
                 && !humanUse && client.gameMode != null) {
+            long call26 = Flight.attempt("FabricWorldPort.releaseUsingItem");
             client.gameMode.releaseUsingItem(guiFoodUser);
+            Flight.returned("FabricWorldPort.releaseUsingItem", call26);
         }
         guiFoodUser = null;
     }
 
     private void applySwimUpOverride(boolean active) {
         if (active) {
+            long call27 = Flight.attempt("FabricWorldPort.setInputForceState", "jump", true);
             baritone.getInputOverrideHandler().setInputForceState(Input.JUMP, true);
+            Flight.returned("FabricWorldPort.setInputForceState", call27);
         } else {
             releaseSwimUpOverride();
         }
@@ -1254,7 +1317,9 @@ public final class FabricWorldPort implements GuardPort {
 
     private void releaseSwimUpOverride() {
         if (seekAirEpisode.isSwimUpOverrideActive()) {
+            long call28 = Flight.attempt("FabricWorldPort.setInputForceState", "jump", false);
             baritone.getInputOverrideHandler().setInputForceState(Input.JUMP, false);
+            Flight.returned("FabricWorldPort.setInputForceState", call28);
             seekAirEpisode.clearSwimUpOverride();
         }
     }

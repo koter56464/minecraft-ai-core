@@ -7,6 +7,7 @@ import baritone.api.event.listener.AbstractGameEventListener;
 import dev.mcaicore.ControlManager;
 import dev.mcaicore.C3TaskReceipts;
 import dev.mcaicore.CoreEngine;
+import dev.mcaicore.Flight;
 import dev.mcaicore.SurvivalGuard;
 import dev.mcaicore.StatusSnapshot;
 import dev.mcaicore.TaskOutcome;
@@ -136,6 +137,7 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
     private long lastKeyEventTick = -1;
     private boolean previousInputReady;
     private Path configDir;
+    private BehaviorFlight flight;
     private AiCoreConfig config = AiCoreConfig.defaults();
     private AiCoreConfig.LoadResult configLoadResult;
     private C4InputReadiness lastInputReadiness;
@@ -175,6 +177,9 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
         configDir = FabricLoader.getInstance().getConfigDir();
         configLoadResult = AiCoreConfig.loadAndRecover(configDir, LOG);
         config = configLoadResult.config();
+        flight = NavFlightRecorder.startBehavior(FabricLoader.getInstance().getGameDir(), config);
+        net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientLifecycleEvents.CLIENT_STOPPING
+                .register(client -> NavFlightRecorder.stopAll());
         // Minecraft 26.3 uses SDL3 scancodes. No GLFW or raw keycode polling.
         // Only the physical F8 emergency fallback bypasses normal key mappings
         // so an open inventory/screen cannot prevent a local safety stop.
@@ -233,6 +238,7 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
             if (level == lastLevel && navigation != null && engine != null && player == Minecraft.getInstance().player) {
                 var task = engine.statusSnapshot();
                 if (task.activeTaskId() != null && world.isManualInputDown()) {
+                    Flight.event("ActionDenied", "AttackBlockCallback", "reason", "HUMAN");
                     // A normal player press already revoked the task in its input handler.
                     // If a held key first becomes visible here, discard this in-flight task attack.
                     logTransition(control.onHumanInput(true, world.isBaritoneDriving()));
@@ -308,6 +314,15 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
         if (world.guiPresses.observe(key, action, guiOpen)) return true;
         boolean fallback = key.getType() == InputConstants.Type.KEYBOARD && key.getValue() == InputConstants.KEY_F8;
         if (fallback) fallbackF8Down = action != InputConstants.RELEASE;
+        if (flight != null && !guiOpen && world.matchesManualBinding(mapping -> mapping.matches(key))) {
+            var opt = client.options;
+            String binding = opt.keyAttack.matches(key) ? "ATTACK" : opt.keyUse.matches(key) ? "USE"
+                    : opt.keyUp.matches(key) ? "FORWARD" : opt.keyDown.matches(key) ? "BACK"
+                    : opt.keyLeft.matches(key) ? "LEFT" : opt.keyRight.matches(key) ? "RIGHT"
+                    : opt.keyJump.matches(key) ? "JUMP" : opt.keyShift.matches(key) ? "SNEAK" : "OTHER";
+            Flight.event(action == InputConstants.RELEASE ? "InputEnd" :
+                    action == InputConstants.PRESS ? "InputBegin" : "InputDelta", "physical", "binding", binding);
+        }
         if (action != InputConstants.PRESS) return false;
         boolean gameplay = client.isWindowActive() && !guiOpen;
         if (fallback || (gameplay && emergencyKey.matches(key))) {
@@ -667,6 +682,7 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
             }
             if (guard != null && !worldWasDisconnected) {
                 disconnectTask();
+                if (flight != null) flight.disconnect();
             }
             IntegratedServerProvenance.clearPendingProofsOnDisconnect();
             capability = dev.mcaicore.FabricAdapterPolicy.ConnectionCapability.CLIENT_ONLY;
@@ -689,6 +705,7 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
         // ControlManager monitor, so no command can interleave with a human or
         // Guard transition, and CoreEngine is only mutated under that monitor.
         control.runLocked(() -> connectedTick(client));
+        if (flight != null) flight.timing(client.getFps());
     }
 
     private void connectedTick(Minecraft client) {
@@ -764,6 +781,8 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
                 }
             }
         }
+        if (flight != null) flight.sample(client, clientTicks, dimensionChanged, lifeChanged, alive,
+                engine.statusSnapshot(), manualMovementDown, inputReady);
         world.onConnectedTick();
         SurvivalGuard.TickResult guardResult;
         try {
@@ -1028,6 +1047,20 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
             if (ready.matches()) {
                 var result = attribution.onVerifiedMiningPickup(
                         ready.itemId(), batch.before(), batch.quantity());
+                if (flight != null) {
+                    long proofRef = 0;
+                    for (var proof : proofs) {
+                        proofRef = Flight.event("ProofObserved", "integrated", "drop", proof.entityId(),
+                                "count", proof.quantity(), "before", proof.serverInventoryBefore(),
+                                "after", proof.serverInventoryAfter(), "previous", proofRef);
+                    }
+                    long receipt = Flight.linked("Receipt", "integrated", proofRef, "token", pickupToken, "attribution",
+                            result == InventoryProvenanceGate.Attribution.CREDITED ? "CONFIRMED" : "INDETERMINATE",
+                            "executor", result, "item", ready.itemId(), "count", batch.quantity(),
+                            "before", batch.before(), "links", proofs.size());
+                    Flight.linked("Reconciled", "inventory", receipt, "matches", true,
+                            "observed", observed.get(ready.itemId()));
+                }
                 LOG.info("MCAICORE integrated_pickup entityIds={} taskId={} controlEpoch={} itemId={} count={} confirmedTargetCount={} attribution={}",
                         entityIds, pickupToken.taskId(), pickupToken.controlEpoch(), ready.itemId(),
                         batch.quantity(), engine.report().confirmedTargetCount(), result.name());
@@ -1040,6 +1073,7 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
                     logExcludedProof(pickupToken, batch.indices().size(), result.name());
                 }
             } else {
+                Flight.event("Reconciled", "inventory", "matches", false, "attribution", "INDETERMINATE");
                 attribution.onNonMiningChange(ready.itemId());
                 LOG.warn("MCAICORE proof_quarantined reason=client_inventory_disagrees item={}",
                         ready.itemId());

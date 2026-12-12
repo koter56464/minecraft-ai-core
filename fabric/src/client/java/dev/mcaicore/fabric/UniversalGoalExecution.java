@@ -1,5 +1,7 @@
 package dev.mcaicore.fabric;
 
+import dev.mcaicore.Flight;
+
 import baritone.api.BaritoneAPI;
 import baritone.api.IBaritone;
 import baritone.api.utils.BlockOptionalMetaLookup;
@@ -204,6 +206,10 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
             if (!recentGatherBreaks.containsKey(pickup.origin())) {
                 pending.remove();
             } else if (isLoaded(pickup.origin()) && !matchesGatherBlock(pickup.origin(), gatherSource)) {
+                long inference = Flight.event("Receipt", "goal.pickup", "item", gatherItem,
+                        "count", pickup.amount(), "origin", pickup.origin(), "executor", "CREDITED",
+                        "basis", "TAKE_AND_BLOCK_ABSENT", "attribution", "INDETERMINATE");
+                Flight.linked("Reconciled", "goal.pickup", inference, "authorship", "UNKNOWN");
                 pickedUp += pickup.amount();
                 pending.remove();
                 log.info("MCAICORE autonomy_pickup_observed item={} amount={} total={}",
@@ -467,6 +473,8 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         this.placeAttempts = 0;
         this.triedPlacementWaypoints.clear();
         this.pickupWaitUntil = 0;
+        Flight.plan("goal.step", "step", step.kind(), "item", step.outputItem(), "target", step.targetAmount(),
+                "initial", stepInitialItemCount, "radius", radius);
         log.info("MCAICORE autonomy_step_begin step={} initialCount={} radius={}",
                 step.summary(), stepInitialItemCount, radius);
     }
@@ -738,10 +746,14 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
             dropOrigin = targetBlock;
             recentGatherBreaks.put(targetBlock, tick + PICKUP_EVIDENCE_TICKS);
             breaking = true;
+            long call1 = Flight.attempt("UniversalGoalExecution.clickBlock", "block", targetBlock, "face", hit.getDirection());
             baritone.getPlayerContext().playerController().clickBlock(targetBlock, hit.getDirection());
+            Flight.returned("UniversalGoalExecution.clickBlock", call1);
         } else {
             recentGatherBreaks.put(targetBlock, tick + PICKUP_EVIDENCE_TICKS);
+            long call2 = Flight.attempt("UniversalGoalExecution.onPlayerDamageBlock", "block", targetBlock, "face", hit.getDirection());
             baritone.getPlayerContext().playerController().onPlayerDamageBlock(targetBlock, hit.getDirection());
+            Flight.returned("UniversalGoalExecution.onPlayerDamageBlock", call2);
         }
         int stage = client.gameMode.getDestroyStage();
         if (stage > lastBreakStage) {
@@ -814,6 +826,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
                     source.itemId(), player.toShortString(), veinHints.size());
             return false;
         }
+        Flight.plan("goal.excavation", "sourceCategory", "UNFILTERED_ORE_HINT", "leg", excavationLegs);
         excavationVisited.add(player);
         excavationVisited.add(candidate);
         excavationLanding = candidate;
@@ -896,9 +909,13 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
             lookAt(hit.getLocation());
             if (!breaking) {
                 breaking = true;
+                long call3 = Flight.attempt("UniversalGoalExecution.clickBlock", "block", pos, "face", hit.getDirection());
                 baritone.getPlayerContext().playerController().clickBlock(pos, hit.getDirection());
+                Flight.returned("UniversalGoalExecution.clickBlock", call3);
             } else {
+                long call4 = Flight.attempt("UniversalGoalExecution.onPlayerDamageBlock", "block", pos, "face", hit.getDirection());
                 baritone.getPlayerContext().playerController().onPlayerDamageBlock(pos, hit.getDirection());
+                Flight.returned("UniversalGoalExecution.onPlayerDamageBlock", call4);
             }
             return StepTickResult.RUNNING;
         }
@@ -1338,7 +1355,9 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
                 }
             }
             if (bestHotbar >= 0 && bestRank >= source.requiredPickaxeTier().rank()) {
+                long call5 = Flight.attempt("UniversalGoalExecution.setSelectedSlot", "slot", bestHotbar);
                 inv.setSelectedSlot(bestHotbar);
+                Flight.returned("UniversalGoalExecution.setSelectedSlot", call5);
                 return true;
             }
             // Swap best qualifying pickaxe from main inventory to hotbar.
@@ -1356,11 +1375,21 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
             return false;
         } else if ("AXE".equals(kind)) {
             for (int s = 0; s < 9; s++) {
-                if (inv.getItem(s).is(ItemTags.AXES)) { inv.setSelectedSlot(s); return true; }
+                if (inv.getItem(s).is(ItemTags.AXES)) {
+                    long call6 = Flight.attempt("UniversalGoalExecution.setSelectedSlot", "slot", s);
+                    inv.setSelectedSlot(s);
+                    Flight.returned("UniversalGoalExecution.setSelectedSlot", call6);
+                    return true;
+                }
             }
         } else if ("SHOVEL".equals(kind)) {
             for (int s = 0; s < 9; s++) {
-                if (inv.getItem(s).is(ItemTags.SHOVELS)) { inv.setSelectedSlot(s); return true; }
+                if (inv.getItem(s).is(ItemTags.SHOVELS)) {
+                    long call7 = Flight.attempt("UniversalGoalExecution.setSelectedSlot", "slot", s);
+                    inv.setSelectedSlot(s);
+                    Flight.returned("UniversalGoalExecution.setSelectedSlot", call7);
+                    return true;
+                }
             }
         }
         return true;
@@ -1421,8 +1450,12 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         double horiz = Math.sqrt(dx * dx + dz * dz);
         float yaw = (float) (Math.toDegrees(Math.atan2(dz, dx)) - 90.0);
         float pitch = (float) (-Math.toDegrees(Math.atan2(dy, horiz)));
+        long call8 = Flight.attempt("UniversalGoalExecution.setYRot", "yaw", yaw);
         client.player.setYRot(yaw);
+        Flight.returned("UniversalGoalExecution.setYRot", call8);
+        long call9 = Flight.attempt("UniversalGoalExecution.setXRot", "pitch", Math.clamp(pitch, -90.0f, 90.0f));
         client.player.setXRot(Math.clamp(pitch, -90.0f, 90.0f));
+        Flight.returned("UniversalGoalExecution.setXRot", call9);
     }
 
     private Vec3 eyeAt(Point feet) {
@@ -1432,7 +1465,11 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
     private void stopBreaking() {
         if (!breaking) return;
         breaking = false;
-        if (client.gameMode != null) baritone.getPlayerContext().playerController().resetBlockRemoving();
+        if (client.gameMode != null) {
+            long call10 = Flight.attempt("UniversalGoalExecution.resetBlockRemoving");
+            baritone.getPlayerContext().playerController().resetBlockRemoving();
+            Flight.returned("UniversalGoalExecution.resetBlockRemoving", call10);
+        }
     }
 
     private boolean isLoaded(BlockPos pos) {

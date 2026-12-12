@@ -4,6 +4,7 @@ import dev.mcaicore.C4OakMission;
 import dev.mcaicore.ControlManager.HumanHold;
 import dev.mcaicore.ControlOwner;
 import dev.mcaicore.CoreEngine;
+import dev.mcaicore.Flight;
 import dev.mcaicore.StatusSnapshot;
 import dev.mcaicore.TaskOutcome;
 import dev.mcaicore.autonomy.FoodChainPolicy;
@@ -192,7 +193,7 @@ final class FoodSurvivalCoordinator {
         int targetReserve = targetFoodReserveOverride >= 0 ? targetFoodReserveOverride : targetReserveSupplier.getAsInt();
         this.lastTargetReserve = Math.max(1, targetReserve);
 
-        var decision = policy.evaluate(new FoodChainPolicy.Observation(
+        var reading = new FoodChainPolicy.Observation(
                 snapshot.inWorld(),
                 true,
                 snapshot.threatPresent() && !port.isEatingFood(),
@@ -205,7 +206,14 @@ final class FoodSurvivalCoordinator {
                 port.hasCleanFood(),
                 minReserve,
                 targetReserve,
-                clientTick));
+                clientTick);
+        var decision = policy.evaluate(reading);
+        if (Flight.enabled()) Flight.plan("food.evaluate", "phase", phase, "food", reading.foodLevel(),
+                "health", reading.health(), "score", reading.cleanFoodScore(), "hasClean", reading.hasCleanFood(),
+                "danger", reading.inDanger(), "eating", reading.eatingActive(), "minReserve", minReserve,
+                "targetReserve", targetReserve, "threshold", reading.autoEatFoodThreshold(),
+                "lowHealth", reading.lowHealthThreshold(), "latched", decision.needsFoodLatched(),
+                "cooldown", decision.inCooldown(), "branch", decision.shouldAcquire(), "reason", decision.reason());
 
         if (phase == Phase.SUSPENDED) {
             tickSuspended(snapshot, decision, clientTick, targetReserve);
@@ -313,9 +321,10 @@ final class FoodSurvivalCoordinator {
     }
 
     private void tryStartLease(StatusSnapshot snapshot, long clientTick, String reason) {
+        Flight.plan("food.acquire", "reason", reason);
         String nextTask = "food-" + UUID.randomUUID();
         var result = engine.startPrototypeOakTask(snapshot.sessionId(), snapshot.controlEpoch(),
-                nextTask, 16, 32);
+                nextTask, 16, 32, CoreEngine.DiagnosticSource.FOOD);
         if (!result.accepted()) {
             return;
         }
@@ -343,6 +352,7 @@ final class FoodSurvivalCoordinator {
         try {
             port.stop();
         } finally {
+            Flight.event("MissionEnded", "FOOD", "executor", outcome, "reason", Flight.code(reason));
             engine.finishExternalTask(taskId, epoch, outcome, reason);
             phase = Phase.IDLE;
             taskId = null;

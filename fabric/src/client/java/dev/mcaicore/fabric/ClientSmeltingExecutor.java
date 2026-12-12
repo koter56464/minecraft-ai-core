@@ -1,5 +1,7 @@
 package dev.mcaicore.fabric;
 
+import dev.mcaicore.Flight;
+
 import dev.mcaicore.autonomy.ItemRecipe;
 import dev.mcaicore.autonomy.UniversalGoalMission.StepTickResult;
 import net.minecraft.client.Minecraft;
@@ -54,8 +56,12 @@ final class ClientSmeltingExecutor {
         loaded = taken = 0;
         sourceSlot = -1;
         loadingFuel = false;
+        long call1 = Flight.attempt("ClientSmeltingExecutor.lookAt");
         clicks.lookAt(hit.getLocation());
+        Flight.returned("ClientSmeltingExecutor.lookAt", call1);
+        long call2 = Flight.attempt("ClientSmeltingExecutor.useItemOn", "block", hit.getBlockPos());
         client.gameMode.useItemOn(client.player, InteractionHand.MAIN_HAND, hit);
+        Flight.returned("ClientSmeltingExecutor.useItemOn", call2);
         return true;
     }
 
@@ -120,7 +126,11 @@ final class ClientSmeltingExecutor {
     }
 
     void stop() {
-        if (ownsScreen()) client.player.closeContainer();
+        if (ownsScreen()) {
+            long call3 = Flight.attempt("ClientSmeltingExecutor.closeContainer");
+            client.player.closeContainer();
+            Flight.returned("ClientSmeltingExecutor.closeContainer", call3);
+        }
         releaseMenuToPlayer();
     }
 

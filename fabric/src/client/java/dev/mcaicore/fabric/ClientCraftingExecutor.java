@@ -1,5 +1,7 @@
 package dev.mcaicore.fabric;
 
+import dev.mcaicore.Flight;
+
 import dev.mcaicore.autonomy.ItemRecipe;
 import dev.mcaicore.autonomy.UniversalGoalMission.StepTickResult;
 import java.util.Objects;
@@ -103,17 +105,23 @@ final class ClientCraftingExecutor {
             try {
                 AbstractContainerMenu menu = client.player.containerMenu;
                 if (ownsScreen()) {
+                    long call1 = Flight.attempt("ClientCraftingExecutor.closeContainer");
                     client.player.closeContainer();
+                    Flight.returned("ClientCraftingExecutor.closeContainer", call1);
                 } else if (!activeRecipe.requiresCraftingTable() && menu instanceof InventoryMenu invMenu) {
                     if (!invMenu.getCarried().isEmpty()) {
                         int free = findFreeStorageSlot(invMenu, InventoryMenu.INV_SLOT_START, InventoryMenu.USE_ROW_SLOT_END);
                         if (free >= 0) {
+                            long call2 = Flight.attempt("ClientCraftingExecutor.handleContainerInput", "slot", free, "button", 0, "operation", ContainerInput.PICKUP);
                             client.gameMode.handleContainerInput(invMenu.containerId, free, 0, ContainerInput.PICKUP, client.player);
+                            Flight.returned("ClientCraftingExecutor.handleContainerInput", call2);
                         }
                     }
                     for (int s = InventoryMenu.CRAFT_SLOT_START; s < InventoryMenu.CRAFT_SLOT_END; s++) {
                         if (!invMenu.getSlot(s).getItem().isEmpty()) {
+                            long call3 = Flight.attempt("ClientCraftingExecutor.handleContainerInput", "slot", s, "button", 0, "operation", ContainerInput.QUICK_MOVE);
                             client.gameMode.handleContainerInput(invMenu.containerId, s, 0, ContainerInput.QUICK_MOVE, client.player);
+                            Flight.returned("ClientCraftingExecutor.handleContainerInput", call3);
                         }
                     }
                 }
@@ -154,7 +162,9 @@ final class ClientCraftingExecutor {
                     }
                     lookAt(tableHit.getLocation());
                     openingTable = true;
+                    long call4 = Flight.attempt("ClientCraftingExecutor.useItemOn", "block", tableHit.getBlockPos());
                     client.gameMode.useItemOn(client.player, InteractionHand.MAIN_HAND, tableHit);
+                    Flight.returned("ClientCraftingExecutor.useItemOn", call4);
                 }
                 if (ticksInPhase > 30) {
                     stop();
@@ -348,7 +358,9 @@ final class ClientCraftingExecutor {
         var inv = client.player.getInventory();
         for (int s = 0; s < 9; s++) {
             if (matches.test(inv.getItem(s))) {
+                long call5 = Flight.attempt("ClientCraftingExecutor.setSelectedSlot", "slot", s);
                 inv.setSelectedSlot(s);
+                Flight.returned("ClientCraftingExecutor.setSelectedSlot", call5);
                 return s;
             }
         }
@@ -356,10 +368,12 @@ final class ClientCraftingExecutor {
         for (int slot = InventoryMenu.INV_SLOT_START; slot < InventoryMenu.INV_SLOT_END; slot++) {
             if (!matches.test(client.player.inventoryMenu.getSlot(slot).getItem())) continue;
             int targetHotbar = chooseNonEssentialHotbarSlot(preferredHotbarSlot);
-            client.gameMode.handleContainerInput(
-                    client.player.inventoryMenu.containerId, slot, targetHotbar,
-                    ContainerInput.SWAP, client.player);
+            long call6 = Flight.attempt("ClientCraftingExecutor.handleContainerInput", "slot", slot, "button", targetHotbar, "operation", ContainerInput.SWAP);
+            client.gameMode.handleContainerInput(client.player.inventoryMenu.containerId, slot, targetHotbar, ContainerInput.SWAP, client.player);
+            Flight.returned("ClientCraftingExecutor.handleContainerInput", call6);
+            long call7 = Flight.attempt("ClientCraftingExecutor.setSelectedSlot", "slot", targetHotbar);
             inv.setSelectedSlot(targetHotbar);
+            Flight.returned("ClientCraftingExecutor.setSelectedSlot", call7);
             return targetHotbar;
         }
         return -1;
@@ -369,7 +383,9 @@ final class ClientCraftingExecutor {
         int slot = selectOrSwapToHotbar(BuiltInRegistries.BLOCK.getKey(block).toString(), 7);
         if (slot < 0) return;
         lookAt(hit.getLocation());
+        long call8 = Flight.attempt("ClientCraftingExecutor.useItemOn", "block", hit.getBlockPos());
         client.gameMode.useItemOn(client.player, InteractionHand.MAIN_HAND, hit);
+        Flight.returned("ClientCraftingExecutor.useItemOn", call8);
     }
 
     void lookAt(Vec3 target) {
@@ -381,8 +397,12 @@ final class ClientCraftingExecutor {
         double horiz = Math.sqrt(dx * dx + dz * dz);
         float yaw = (float) (Math.toDegrees(Math.atan2(dz, dx)) - 90.0);
         float pitch = (float) (-Math.toDegrees(Math.atan2(dy, horiz)));
+        long call9 = Flight.attempt("ClientCraftingExecutor.setYRot", "yaw", yaw);
         client.player.setYRot(yaw);
+        Flight.returned("ClientCraftingExecutor.setYRot", call9);
+        long call10 = Flight.attempt("ClientCraftingExecutor.setXRot", "pitch", Math.clamp(pitch, -90.0f, 90.0f));
         client.player.setXRot(Math.clamp(pitch, -90.0f, 90.0f));
+        Flight.returned("ClientCraftingExecutor.setXRot", call10);
     }
 
     private int chooseNonEssentialHotbarSlot(int preferred) {
@@ -400,7 +420,9 @@ final class ClientCraftingExecutor {
 
     void click(AbstractContainerMenu menu, int slot, int button, ContainerInput input, long tick) {
         lastClickTick = tick;
+        long call11 = Flight.attempt("ClientCraftingExecutor.handleContainerInput", "slot", slot, "button", button, "operation", input);
         client.gameMode.handleContainerInput(menu.containerId, slot, button, input, client.player);
+        Flight.returned("ClientCraftingExecutor.handleContainerInput", call11);
     }
 
     int findItemSlot(AbstractContainerMenu menu, int startInclusive, int endExclusive, String itemId) {

@@ -81,6 +81,21 @@ public final class SurvivalGuard {
         if (policy == null) policy = Policy.DEFAULT;
         updateAirLatch(reading, policy);
         GuardPlan plan = evaluate(reading, policy);
+        if (Flight.enabled()) {
+            var s = reading.safety();
+            long sensed = Flight.event("Perceived", "guard", "lava", s.inLava(), "fire", reading.burning(),
+                    "submerged", reading.submerged(), "air", s.air(), "maxAir", s.maximumAir(),
+                    "airLatch", seekAirLatch, "anchor", s.safeAnchorKnown(), "health", reading.health(),
+                    "food", s.food(), "hasFood", s.hasFood(), "criticalTool", reading.criticalMiningTool(),
+                    "blast", reading.imminentBlast(), "hostile", reading.imminentHostileThreat(),
+                    "home", s.homeKnown(), "atHome", s.atHome(), "returnRequested", s.returnHomeRequested());
+            Flight.linked("DecisionPlanned", "guard.evaluate", sensed, "enabled", policy.enabled(),
+                    "retreat", policy.hostileThreatRetreat(), "eat", policy.autoEatEnabled(),
+                    "lowHealth", policy.lowHealthRetreatThreshold(), "lowAir", policy.lowAirThreshold(),
+                    "lowFood", policy.autoEatFoodThreshold(), "protectTool", policy.protectCriticalTool(),
+                    "proactive", policy.allowProactiveFoodAcquisition(), "manual", humanMovement,
+                    "branch", plan.action(), "reason", plan.reason(), "safeTicks", safeTicks);
+        }
         boolean threatPresent = plan.action() != GuardPlan.Action.NONE;
         var owner = control.owner();
         if (owner == ControlManager.Authority.HUMAN) {
@@ -128,7 +143,11 @@ public final class SurvivalGuard {
             appliedPlan = plan;
         }
         // On recovery, the existing action is left in a safe adapter state.
-        if (threatPresent) world.performGuardStep();
+        if (threatPresent) {
+            long effect = Flight.attempt("guard.perform", "branch", plan.action(), "reason", plan.reason());
+            world.performGuardStep();
+            Flight.returned("guard.perform", effect);
+        }
         return new TickResult(plan, threatPresent, transition);
     }
 

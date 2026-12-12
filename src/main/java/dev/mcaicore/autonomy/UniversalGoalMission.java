@@ -4,6 +4,7 @@ import dev.mcaicore.C4OakMission;
 import dev.mcaicore.ControlManager.HumanHold;
 import dev.mcaicore.ControlOwner;
 import dev.mcaicore.CoreEngine;
+import dev.mcaicore.Flight;
 import dev.mcaicore.StatusSnapshot;
 import dev.mcaicore.TaskOutcome;
 import dev.mcaicore.autonomy.ResourceDependencyPlanner.PlanResult;
@@ -184,6 +185,8 @@ public final class UniversalGoalMission {
         targetCount = plan.targetCount();
         searchRadius = clampedRadius;
         if (!acquireLease(snapshot)) return false;
+        Flight.plan("ResourceDependencyPlanner", "target", normalized, "count", targetCount,
+                "steps", plan.steps().size(), "resolved", plan.ok());
         actuator.beginMission();
         steps = plan.steps();
         stepIndex = 0;
@@ -200,7 +203,7 @@ public final class UniversalGoalMission {
     private boolean acquireLease(StatusSnapshot snapshot) {
         String nextTask = "goal-" + UUID.randomUUID();
         var result = engine.startPrototypeOakTask(session, snapshot.controlEpoch(), nextTask,
-                Math.clamp(targetCount, 1, 64), searchRadius);
+                Math.clamp(targetCount, 1, 64), searchRadius, CoreEngine.DiagnosticSource.GOAL);
         if (!result.accepted()) {
             feedback.accept("ENGINE_" + result.rejection());
             return false;
@@ -246,6 +249,7 @@ public final class UniversalGoalMission {
             return;
         }
         if (survivalBusy.getAsBoolean()) {
+            Flight.event("Wait", "goal", "reason", "SURVIVAL_BUSY", "confirmation", false);
             safetyClearSince = -1;
             suspendedAt = snapshot.activeWorldTick();
             return;
@@ -279,6 +283,7 @@ public final class UniversalGoalMission {
         try {
             actuator.stop();
         } finally {
+            Flight.event("MissionEnded", "GOAL", "executor", "CANCELLED");
             phase = Phase.CANCELLED;
             reason = why;
             stepStarted = false;
@@ -433,6 +438,7 @@ public final class UniversalGoalMission {
             actuator.stop();
         } finally {
             engine.finishExternalTask(taskId, epoch, outcome, why);
+            Flight.event("MissionEnded", "GOAL", "executor", terminal, "reason", Flight.code(why));
             phase = terminal;
             reason = why;
             stepStarted = false;

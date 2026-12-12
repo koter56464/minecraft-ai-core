@@ -1,5 +1,7 @@
 package dev.mcaicore.fabric;
 
+import dev.mcaicore.Flight;
+
 import dev.mcaicore.ControlManager;
 import dev.mcaicore.ControlManager.Authority;
 import java.util.UUID;
@@ -89,12 +91,18 @@ final class MeleeExecutor {
     }
 
     private void attackLocked(LivingEntity target, UUID id, Authority owner, long epoch) {
-        if (!valid(target, id, owner, epoch) || !reachable(target)) return;
+        long intent = Flight.plan("melee.check", "owner", owner, "epoch", epoch);
+        if (!valid(target, id, owner, epoch) || !reachable(target)) {
+            Flight.linked("ActionDenied", "melee.check", intent, "reason", "INVALID_OR_UNREACHABLE");
+            return;
+        }
         var p = client.player;
         int now = p.tickCount;
         int slot = weaponSlot();
         if (p.getInventory().getSelectedSlot() != slot) {
+            long call1 = Flight.attempt("MeleeExecutor.setSelectedSlot", "slot", slot);
             p.getInventory().setSelectedSlot(slot);
+            Flight.returned("MeleeExecutor.setSelectedSlot", call1);
             switchedAt = now;
             aimed = null;
             trace("selected", target);
@@ -110,7 +118,9 @@ final class MeleeExecutor {
         aimed = target;
         aimEpoch = epoch;
         aimTick = now;
+        long call2 = Flight.attempt("MeleeExecutor.lookAt");
         p.lookAt(Anchor.EYES, target.getBoundingBox().getCenter());
+        Flight.returned("MeleeExecutor.lookAt", call2);
         if (!prepared || !(client.hitResult instanceof EntityHitResult hit) || hit.getEntity() != target
                 || !p.getAttackRangeWith(held).isInRange(p, hit.getLocation())
                 || !valid(target, id, owner, epoch) || !reachable(target)) return;
@@ -122,8 +132,14 @@ final class MeleeExecutor {
         attemptedAt = now;
         aimed = null;
         var animation = held.getAttackAnimation();
+        Flight.plan("melee.attack", "prepared", prepared, "slot", slot, "health", health,
+                "target", target.getId(), "authorization", "VALIDATED");
+        lastAttack = Flight.attempt("MeleeExecutor.attack", "authorization", "VALIDATED", "target", target.getId());
         client.gameMode.attack(p, target);
+        Flight.returned("MeleeExecutor.attack", lastAttack);
+        long call4 = Flight.attempt("MeleeExecutor.swing");
         p.swing(InteractionHand.MAIN_HAND, animation, false);
+        Flight.returned("MeleeExecutor.swing", call4);
         trace("attempt", target);
     }
 
@@ -152,7 +168,11 @@ final class MeleeExecutor {
         switchedAt = -100;
     }
 
+    private long lastAttack;
     private void trace(String event, LivingEntity target) {
+        if (!event.equals("selected") && !event.equals("attempt") && Flight.enabled())
+            Flight.linked("Reconciled", "melee", lastAttack, "result", event,
+                    "health", target.getHealth(), "authorship", "UNKNOWN");
         var item = event.equals("selected") ? client.player.getMainHandItem().getItem().toString() : attemptedItem;
         world.traceThreat("melee", event + " entity=" + target.getId() + " hp=" + target.getHealth()
                 + " item=" + item + " playerTick=" + client.player.tickCount);

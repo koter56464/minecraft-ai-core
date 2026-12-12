@@ -158,13 +158,21 @@ public final class CoreEngine {
     /** When shared with ControlManager, invoke the C3 entry points under its existing lock. */
     public CommandResult startExternalTask(String sessionId, long controlEpoch, String commandId,
                                            String taskId, String targetBlockId, int targetCount, int maxRadius) {
-        return startExternalTask(sessionId, controlEpoch, commandId, taskId, targetBlockId, targetCount, maxRadius, false, false);
+        return startExternalTask(sessionId, controlEpoch, commandId, taskId, targetBlockId, targetCount, maxRadius, false, false, DiagnosticSource.EXTERNAL);
     }
+
+    public enum DiagnosticSource { EXTERNAL, C4, GOAL, FOOD }
 
     /** C4 drives selection, routing and fixed-block mining under the ordinary external lease. */
     public CommandResult startPrototypeOakTask(String sessionId, long controlEpoch, String taskId,
                                                int targetCount, int searchRadius) {
-        return startExternalTask(sessionId, controlEpoch, taskId, taskId, C4OakMission.OAK, targetCount, searchRadius, true, false);
+        return startPrototypeOakTask(sessionId, controlEpoch, taskId, targetCount, searchRadius, DiagnosticSource.C4);
+    }
+
+    public CommandResult startPrototypeOakTask(String sessionId, long controlEpoch, String taskId,
+                                               int targetCount, int searchRadius, DiagnosticSource source) {
+        return startExternalTask(sessionId, controlEpoch, taskId, taskId, C4OakMission.OAK, targetCount, searchRadius,
+                true, false, source);
     }
 
     void sequenceBreakSensor(BooleanSupplier sensor) {
@@ -216,13 +224,13 @@ public final class CoreEngine {
     CommandResult startSequencedOakTask(String session, long expectedEpoch, String command, String task, int radius,
                                        BooleanSupplier quota) {
         var result = startExternalTask(session, expectedEpoch, command, task, C4OakMission.OAK, C4OakMission.REQUIRED,
-                radius, true, true);
+                radius, true, true, DiagnosticSource.C4);
         if (result.accepted()) sequenceQuota = quota;
         return result;
     }
 
     private CommandResult startExternalTask(String sessionId, long controlEpoch, String commandId, String taskId,
-                                            String targetBlockId, int targetCount, int maxRadius, boolean prototype, boolean sequenced) {
+                                            String targetBlockId, int targetCount, int maxRadius, boolean prototype, boolean sequenced, DiagnosticSource source) {
         ExternalTaskState state = externalState();
         CommandResult error = validateExternal(Command.START, sessionId, controlEpoch, commandId, sequenced);
         if (error != null) return error;
@@ -253,6 +261,9 @@ public final class CoreEngine {
         state.rememberTaskId(taskId);
         state.active = new ExternalTaskState.Task(taskId, targetBlockId, targetCount, maxRadius,
                 state.activeWorldTick, initial.getOrDefault(targetItemId, 0), report().confirmedTargetCount());
+        if (Flight.enabled()) Flight.event("LeaseBound", source.name(), "task", taskId,
+                "token", new Token(this.taskId, epoch), "leaseCount", targetCount, "radius", maxRadius,
+                "sequence", sequenced);
         try {
             if (!prototype) state.baritone.startMine(targetBlockId, maxRadius);
         } catch (RuntimeException failure) {
@@ -611,6 +622,8 @@ public final class CoreEngine {
                     }
                     external.last = new ExternalTaskState.Finished(task.id, terminal,
                             blank(terminalReason) ? terminal.name() : terminalReason, task.mined, delta);
+                    if (Flight.enabled()) Flight.event("LeaseEnded", "engine", "executor", terminal,
+                            "reason", Flight.code(terminalReason), "credited", delta);
                     external.active = null;
                     if (sequenced) strictSettle = true;
                     if (sequenced || switch (terminal) {

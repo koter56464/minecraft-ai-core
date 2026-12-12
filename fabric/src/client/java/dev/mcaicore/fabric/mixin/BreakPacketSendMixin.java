@@ -16,6 +16,8 @@ abstract class BreakPacketSendMixin {
     private void mcaicore$capture(Packet<?> packet, CallbackInfo ci) {
         if (packet instanceof ServerboundPlayerActionPacket action) {
             var client = net.minecraft.client.Minecraft.getInstance();
+            if (client.isSameThread()) dev.mcaicore.Flight.event("Prediction", "outgoing",
+                    "packet", action.getAction(), "protocolSequence", action.getSequence());
             if (client.player == null || client.getSingleplayerServer() == null || client.getConnection() != (Object)this) return;
             switch (action.getAction()) {
                 case START_DESTROY_BLOCK, STOP_DESTROY_BLOCK ->
