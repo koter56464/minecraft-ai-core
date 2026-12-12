@@ -1,0 +1,132 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'none'">
+<title>AI Core · Incident replay</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f1f3f5;color:#182a36;font:15px/1.5 system-ui,sans-serif}
+main{max-width:1200px;margin:auto;padding:28px 24px}header,.bar{display:flex;gap:12px;align-items:center;flex-wrap:wrap}
+h1{font-size:24px;letter-spacing:-.7px;margin:0 auto 0 0}h2{font-size:18px;margin:0 0 8px}
+small,.small{font-size:13px;color:#516675}button,select,input{font:inherit;color:inherit}
+button,select,.upload{background:white;border:1px solid #c7d2d7;border-radius:6px;padding:7px 12px;cursor:pointer}
+button:hover,.upload:hover{border-color:#008775}button:disabled{opacity:.55;cursor:default}
+.primary{color:white;background:#12675d;border-color:#12675d}input[type=range]{accent-color:#008775;flex:1;min-width:120px}
+section{padding:18px;background:white;border-radius:10px;border:1px solid #d6dfe2;min-width:0}
+#status{margin:10px 0 18px;font-size:14px;color:#435f6e}#status.warn{color:#934216}
+.grid{display:grid;grid-template-columns:1.04fr 1fr;gap:14px;margin-top:14px}
+#events{height:490px;overflow:auto;margin-top:10px}#events button{display:grid;grid-template-columns:70px 1fr;text-align:left;width:100%;border:0;border-bottom:1px solid #e6eaef;border-radius:0;padding:7px 6px}
+#events button:hover{background:#edf5f5}#events .active{box-shadow:inset 4px 0 #097167;background:#d7f0eb}
+#events code{color:#586874}#events small{grid-column:2;overflow-wrap:anywhere}
+#facts{display:grid;grid-template-columns:repeat(3,1fr);margin:14px 0;gap:10px}
+#facts div{background:#f1f4f6;padding:8px 10px;border-radius:6px;overflow-wrap:anywhere}#facts b{display:block;font-size:14px}
+pre{font:13px/1.55 ui-monospace,Consolas,monospace;white-space:pre-wrap;overflow-wrap:anywhere;max-height:300px;overflow:auto;background:#132c36;color:#d9f5ee;padding:14px;border-radius:7px}
+summary{cursor:pointer;font-weight:600}#number{font-variant-numeric:tabular-nums}#detail{overflow-wrap:anywhere}
+@media(max-width:750px){main{padding:14px}.grid{grid-template-columns:1fr}#events{height:240px}section{padding:12px}}
+</style>
+<main>
+<header><h1>AI Core · Incident replay</h1><select aria-label="Example incident" id="cases"></select>
+<button id="open">Open export</button><input id="upload" hidden type="file" accept=".jsonl"></header>
+<p id="status">Open a redacted v2 incident export to begin.</p>
+<div id="player" hidden>
+<section class="bar"><button id="prev" aria-label="Previous event">←</button><button id="next" aria-label="Next event">→</button>
+<input id="time" type="range" min="0" step="1" aria-label="Event index"><span id="number"></span>
+<button id="center" class="primary">Incident</button></section>
+<div class="grid">
+<section><div class="bar"><select aria-label="Filter" id="filter"><option>All events</option><option>Decisions</option><option>Actions</option><option>Consequences</option><option>Control</option><option>Causal chain</option></select><small id="count"></small></div>
+<div id="events"></div></section>
+<section id="detail"><div class="small" id="clock"></div><h2 id="title"></h2>
+<div class="bar"><button id="parent">Parent</button><button id="obs">Observation</button><button id="chain">Trace cause</button></div>
+<div id="facts"></div><b>Event evidence</b><pre id="payload"></pre>
+<details><summary>Last observed state</summary><pre id="world"></pre></details>
+</section>
+</div>
+<p class="small">Only observations in this window are available. An ordinary return does not prove a server effect. An absent parent may be outside the window. Inventory and executor credit are distinct from verified mining.</p>
+</div>
+</main>
+<script>
+"use strict";
+const samples=/*EXAMPLES*/{};
+const $=id=>document.getElementById(id);
+let rows=[],header,byId,visible=[],position=0,chain=new Set(),states=[];
+const labels=["All events","Decisions","Actions","Consequences","Control","Causal chain"];
+const patterns=[/.*/,/DecisionPlanned|Rejected|Wait|Perceived/,/Action|Input|Route|Prediction/,/ServerFact|Proof|DropLinked|Receipt|Reconciled|Correction|MissionEnded/,/Override|Ownership|Lease|Death|Disconnect|Gap/];
+function report(text,warn=false){$("status").textContent=text;$("status").className=warn?"warn":""}
+function load(text){
+  try{
+    const list=text.trim().split(/\r?\n/).map(x=>JSON.parse(x));
+    const meta=list.shift();
+    if(meta.exportVersion!==1||!list.length||!list.every(r=>Number.isInteger(r.seq)&&typeof r.kind==="string"&&r.payload))throw Error("Expected an incident created with replay.py --export.");
+    header=meta;rows=list;byId=new Map(rows.map((r,i)=>[r.seq,i]));
+    let world=header.baseState,rev=header.baseRevision;
+    states=rows.map((r,i)=>{
+      if(r.kind==="RecordingGap"||r.kind==="Disconnect")world="UNKNOWN";
+      if(i>0&&r.kind==="WorldKeyframe")world=r.payload;
+      if(i>0&&r.kind==="WorldDelta")world=world==="UNKNOWN"||rev!==r.payload.baseRevision?"UNKNOWN":{...world,...r.payload};
+      if(r.kind==="WorldDelta"||r.kind==="WorldKeyframe")rev=r.revision;
+      return world;
+    });
+    report(rows.length+" events · "+((rows.at(-1).monoNs-rows[0].monoNs)/1e9).toFixed(2)+" seconds · "+(header.sourceClosed?"Source closed":"Incomplete source · tail unknown"),!header.sourceClosed);
+    $("player").hidden=false;goCenter();
+  }catch(e){report(String(e),true)}
+}
+function choose(mode,index){
+  if(mode===5){
+    chain.clear();let id=rows[index].seq;
+    while(byId.has(id)&&!chain.has(id)){chain.add(id);id=rows[byId.get(id)].parentSeq}
+  }
+  $("filter").selectedIndex=mode;
+  visible=rows.map((r,i)=>i).filter(i=>mode===5?chain.has(rows[i].seq):patterns[mode].test(rows[i].kind));
+  if(!visible.length){choose(0,index);return}
+  let idx=visible.findIndex(i=>i>=index);
+  $("time").max=visible.length-1;
+  $("count").textContent=visible.length+" shown";
+  render(idx<0?visible.length-1:idx);
+}
+function fact(key,value){
+  let box=document.createElement("div"),title=document.createElement("small"),data=document.createElement("b");
+  title.textContent=key;data.textContent=value??"Unknown";box.append(title,data);$("facts").append(box)
+}
+function jump(button,id,label){
+  const el=$(button);el.disabled=!byId.has(id)||id===rows[visible[position]].seq;
+  el.textContent=label+(id?" #"+id:"");el.onclick=()=>choose(0,byId.get(id));
+}
+function render(pos){
+  position=Math.min(visible.length-1,Math.max(0,pos));
+  const index=visible[position],r=rows[index],s=r.scope||{},state=states[index],v=state==="UNKNOWN"?{}:state;
+  $("time").value=position;$("prev").disabled=!position;$("next").disabled=position===visible.length-1;
+  $("number").textContent=(position+1)+" / "+visible.length;
+  $("clock").textContent="#"+r.seq+" · tick "+r.tick+" · "+((r.monoNs-rows[0].monoNs)/1e9).toFixed(3)+" s from start";
+  $("title").textContent=r.kind+" · "+r.source;
+  jump("parent",r.parentSeq,"Parent");jump("obs",r.observationId,"Observation");
+  $("facts").replaceChildren();
+  fact("Owner",s.owner);fact("Epoch",s.epoch);fact("Mission",s.missionId||"—");
+  fact("Health",v.health);fact("Hunger",v.food);fact("Air",v.air);
+  $("payload").textContent=JSON.stringify(r.payload,null,2);$("world").textContent=JSON.stringify(state,null,2);
+  const el=$("events");el.replaceChildren();let active;
+  for(let n=Math.max(0,position-75);n<=Math.min(visible.length-1,position+75);n++){
+    const row=rows[visible[n]],button=document.createElement("button"),seq=document.createElement("code"),kind=document.createElement("b"),src=document.createElement("small");
+    seq.textContent="#"+row.seq;kind.textContent=row.kind;src.textContent=row.source+" · tick "+row.tick;
+    button.append(seq,kind,src);button.onclick=()=>render(n);
+    if(n===position){button.className="active";active=button;button.setAttribute("aria-current","true")}
+    el.append(button);
+  }
+  el.scrollTop=active.offsetTop-el.firstChild.offsetTop-(el.clientHeight-active.clientHeight)/2;
+}
+function goCenter(){choose(0,byId.get(header.center)??0)}
+$("time").oninput=e=>render(Number(e.target.value));
+$("prev").onclick=()=>render(position-1);$("next").onclick=()=>render(position+1);
+$("filter").onchange=e=>choose(e.target.selectedIndex,visible[position]);
+$("chain").onclick=()=>choose(5,visible[position]);$("center").onclick=goCenter;
+$("open").onclick=()=>$("upload").click();
+$("upload").onchange=async e=>{if(e.target.files.length)load(await e.target.files[0].text())};
+async function example(){
+  try{
+    const bin=Uint8Array.from(atob(samples[$("cases").value]),c=>c.charCodeAt(0));
+    load(await new Response(new Blob([bin]).stream().pipeThrough(new DecompressionStream("gzip"))).text());
+  }catch(e){report("Open a JSONL export directly. "+String(e),true)}
+}
+for(const name of Object.keys(samples))$("cases").add(new Option(name,name));
+$("cases").hidden=!$("cases").length;$("cases").onchange=example;if($("cases").length)example();
+</script>
+</html>
