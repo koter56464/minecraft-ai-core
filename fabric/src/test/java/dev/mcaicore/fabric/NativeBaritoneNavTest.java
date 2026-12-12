@@ -238,6 +238,8 @@ final class NativeBaritoneNavTest {
     }
 
     private static final class FakeWorldAccess implements NativeBaritoneNavigator.WorldAccess {
+        boolean pickupExit;
+        @Override public boolean hasPickupExit(BlockPos landing, BlockPos departure) { return pickupExit; }
         NativeBaritoneNavigator.PlayerState player = new NativeBaritoneNavigator.PlayerState(
                 new Point(0, 64, 0), 0.5, 64.0, 0.5, 0.0, 0.0, 0.0, true);
         int travelRadius = 20;
@@ -789,6 +791,25 @@ final class NativeBaritoneNavTest {
         assertFalse(failingScope.acquireForC4Native(), "Scope must fail closed when required settings do not apply");
         assertFalse(failingScope.isScoped());
         assertEquals(BaritoneSettingsScope.Owner.NONE, failingScope.owner());
+    }
+
+    @Test
+    void onlySecondPickupWithExitRelaxesTheFallLimitAndRestoresIt() {
+        var env = new FakeBaritoneEnv();
+        var settings = new FakeSettings();
+        var port = new FabricBaritonePort(null, env.baritone, new BaritoneSettingsScope(settings), () -> true);
+        var token = new CoreEngine.Token(UUID.randomUUID(), 1);
+        var world = new FakeWorldAccess();
+        var nav = new NativeBaritoneNavigator(port, world, () -> token, () -> {}, NOPLogger.NOP_LOGGER);
+        for (boolean retry : new boolean[]{false, true}) {
+            for (boolean exit : new boolean[]{false, true}) {
+                world.pickupExit = exit;
+                assertTrue(nav.startLeg("GOAL_PICKUP", List.of(new Point(2, 61, 0)), p -> false, 1, 40, retry));
+                assertEquals(retry && exit ? 3 : 1, settings.maxFallHeightNoWater);
+                nav.cancelHard("TEST");
+                assertEquals(10, settings.maxFallHeightNoWater);
+            }
+        }
     }
 
     @Test

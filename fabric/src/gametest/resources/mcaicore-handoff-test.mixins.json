@@ -1,1 +1,1 @@
-{"required":true,"package":"dev.mcaicore.fabric.testmixin","compatibilityLevel":"JAVA_25","client":["DelayedBreakTestMixin","DestroyTargetAccessor"],"injectors":{"defaultRequire":1}}
+{"required":true,"package":"dev.mcaicore.fabric.testmixin","compatibilityLevel":"JAVA_25","client":["DelayedBreakTestMixin","DestroyTargetAccessor","TerraceDropTestMixin"],"injectors":{"defaultRequire":1}}

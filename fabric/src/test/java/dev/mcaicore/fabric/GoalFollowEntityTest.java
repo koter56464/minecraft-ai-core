@@ -4,7 +4,8 @@ import dev.mcaicore.fabric.FoodSurvivalExecutor.FollowTarget;
 import dev.mcaicore.fabric.FoodSurvivalExecutor.GoalFollowEntity;
 import java.lang.reflect.Modifier;
 import java.util.Arrays;
-import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.Test;
 
@@ -56,10 +57,10 @@ final class GoalFollowEntityTest {
         var east = new FollowTarget(8.5, 64.5, 0.5, 8, 64, 0, 1);
         var south = new FollowTarget(0.5, 64.5, 8.5, 0, 64, 8, 1);
         var goal = new GoalFollowEntity(east);
-        var started = new CompletableFuture<Void>();
-        var reader = CompletableFuture.runAsync(() -> {
+        var started = new CountDownLatch(1);
+        var reader = new FutureTask<Void>(() -> {
             assertTrue(goal.isInGoal(8, 64, 0));
-            started.complete(null);
+            started.countDown();
             long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(3);
             boolean sawSouth = false;
             for (int i = 0; i < 100_000 || !sawSouth; i++) {
@@ -68,8 +69,9 @@ final class GoalFollowEntityTest {
                 sawSouth |= goal.isInGoal(0, 64, 8);
                 if (!sawSouth && System.nanoTime() >= deadline) fail("Worker never saw the updated goal");
             }
-        });
-        started.get(5, TimeUnit.SECONDS);
+        }, null);
+        net.minecraft.util.Util.backgroundExecutor().execute(reader);
+        assertTrue(started.await(5, TimeUnit.SECONDS));
         for (int i = 0; i < 100_000; i++) goal.update((i & 1) == 0 ? east : south);
         reader.get(5, TimeUnit.SECONDS);
         assertTrue(goal.isInGoal(0, 64, 8));

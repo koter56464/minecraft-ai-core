@@ -56,7 +56,6 @@ import org.slf4j.Logger;
  * and {@link WorldKnowledgeStore} for persistent workstation awareness.
  */
 final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
-    private static final int DROP_SPAWN_GRACE_TICKS = 8;
     private static final int PICKUP_EVIDENCE_TICKS = 160;
     private static final int TABLE_SCAN_RADIUS = 16;
     private static final int MAX_EXPLORE_LEGS = 24;
@@ -84,14 +83,13 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
     private BlockPos originAnchor;
     private int stepInitialItemCount;
     private BlockPos targetBlock;
-    private BlockPos dropOrigin;
+    private final GatherDrops drops = new GatherDrops();
+    private UUID routedDrop;
     private String gatherItem;
     private ItemRecipe.GatherSource gatherSource;
     private CoreEngine.Token gatherOwner;
-    private record GatherPickup(BlockPos origin, int amount) { }
     private final Map<BlockPos, Long> recentGatherBreaks = new HashMap<>();
-    private final Map<UUID, BlockPos> observedGatherDrops = new HashMap<>();
-    private final List<GatherPickup> pendingGatherPickups = new ArrayList<>();
+    private final List<GatherDrops.Receipt> pendingGatherPickups = new ArrayList<>();
     private int pickedUp;
     private BlockPos tablePos;
     private BlockPos verifiedTable;
@@ -117,8 +115,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
     private long lastBreakProgressTick;
     private int lastBreakStage = -1;
     private long pickupWaitUntil;
-    private int pickupRouteAttempts;
-    private int pickupExcavationAttempts;
+    private BlockPos confirmedOrigin;
     private boolean craftBegun;
     private int placeAttempts;
     private final Set<ChunkPos> exploredChunks = new HashSet<>();
@@ -179,30 +176,26 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
     }
 
     void observeGatherDrop(ItemEntity entity) {
-        BlockPos origin = entity.blockPosition();
-        if (recentGatherBreaks.containsKey(origin)) {
-            observedGatherDrops.putIfAbsent(entity.getUUID(), origin);
-        }
+        if (gatherItem == null || !isLoaded(entity.blockPosition())) return;
+        // ENTITY_LOAD can precede synchronized stack metadata. Validate the item again on lookup and take.
+        drops.observe(entity.getUUID(), entity.position(), entity.getItem().getCount(), client.level.getGameTime(), true);
     }
 
     void observeGatherPickup(ItemEntity entity, int amount) {
         if (amount <= 0 || !Objects.equals(gatherItem, ClientCraftingExecutor.itemIdOf(entity.getItem()))) return;
-        BlockPos origin = observedGatherDrops.remove(entity.getUUID());
-        if (origin != null) {
-            pendingGatherPickups.add(new GatherPickup(origin, Math.min(amount, entity.getItem().getCount())));
-        } else {
-            log.debug("MCAICORE autonomy_pickup_unlinked item={} entity={} pos={}",
-                    gatherItem, entity.getUUID(), entity.blockPosition().toShortString());
-        }
+        var id = entity.getUUID();
+        int count = entity.getItem().getCount();
+        drops.observe(id, entity.position(), count, client.level.getGameTime(), false);
+        var receipt = drops.take(id, count, amount);
+        if (receipt != null) pendingGatherPickups.add(receipt);
     }
 
     private void confirmGatherPickups(long tick) {
         recentGatherBreaks.values().removeIf(until -> tick > until);
-        observedGatherDrops.values().removeIf(origin -> !recentGatherBreaks.containsKey(origin));
         // The entity-taken packet and block update may be delivered in either order.
         // A pickup remains provisional until the exact previously targeted block is gone.
         for (var pending = pendingGatherPickups.iterator(); pending.hasNext();) {
-            GatherPickup pickup = pending.next();
+            var pickup = pending.next();
             if (!recentGatherBreaks.containsKey(pickup.origin())) {
                 pending.remove();
             } else if (isLoaded(pickup.origin()) && !matchesGatherBlock(pickup.origin(), gatherSource)) {
@@ -211,12 +204,8 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
                         "basis", "TAKE_AND_BLOCK_ABSENT", "attribution", "INDETERMINATE");
                 Flight.linked("Reconciled", "goal.pickup", inference, "authorship", "UNKNOWN");
                 pickedUp += pickup.amount();
-                if (pickup.origin().equals(dropOrigin)) {
-                    if (nativeNav.isActive() && "GOAL_PICKUP".equals(nativeNav.activeLeg().purpose())) {
-                        nativeNav.cancelSafe("GOAL_PICKUP_ENDED");
-                    }
-                    dropOrigin = null;
-                }
+                confirmedOrigin = pickup.origin();
+                if (pickup.origin().equals(targetBlock) || targetBlock == null) pickupWaitUntil = 0;
                 pending.remove();
                 log.info("MCAICORE autonomy_pickup_observed item={} amount={} total={}",
                         gatherItem, pickup.amount(), pickedUp);
@@ -532,16 +521,15 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
             tablePos = null;
             returningToVerifiedTable = false;
             targetBlock = null;
-            dropOrigin = null;
+            routedDrop = null;
+            confirmedOrigin = null;
             gatherItem = null;
             gatherSource = null;
             recentGatherBreaks.clear();
-            observedGatherDrops.clear();
+            drops.clear();
             pendingGatherPickups.clear();
             craftBegun = false;
             pickupWaitUntil = 0;
-            pickupRouteAttempts = 0;
-            pickupExcavationAttempts = 0;
             excavationLanding = null;
             excavationDeparture = null;
             excavationBlock = null;
@@ -563,11 +551,15 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         var token = tokenSupplier.get();
         if (!Objects.equals(gatherOwner, token)) {
             gatherOwner = token;
-            recentGatherBreaks.clear();
-            observedGatherDrops.clear();
-            pendingGatherPickups.clear();
-            dropOrigin = null;
-            if (pickupExcavationAttempts > 0 && excavationLanding != null) finishExcavationLeg(step.gatherSource());
+            // Keep passive evidence within this step. Every movement still needs a fresh fenced leg.
+            routedDrop = null;
+            for (var pending : drops.pendingDrops.values()) {
+                pending.touchUntil = 0;
+                pending.destination = null;
+                if (!pending.excluded) pending.attempts = 0;
+                recentGatherBreaks.put(pending.origin, tick + PICKUP_EVIDENCE_TICKS);
+            }
+            for (var receipt : pendingGatherPickups) recentGatherBreaks.put(receipt.origin(), tick + PICKUP_EVIDENCE_TICKS);
             lastBreakProgressTick = excavationBreakStarted = tick;
             lastBreakStage = -1;
         }
@@ -579,46 +571,17 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         if (explorationLegActive) return exploreGatherFrontier(tick);
         if (excavationLanding != null) return tickExcavation(step.gatherSource(), tick);
 
-        // 1. If a matching drop is nearby and we aren't actively breaking, collect it first.
-        if (!breaking && dropOrigin != null) {
+        if (!breaking && (routedDrop != null || !nativeNav.isActive())) {
             ItemEntity drop = findNearestMatchingDrop(step.outputItem());
-            if (nativeNav.isActive()) {
-                if (drop == null || tick >= pickupWaitUntil) {
-                    nativeNav.cancelSafe("GOAL_PICKUP_ENDED");
-                } else if (nativeNav.tick(tick) == NativeBaritoneNavigator.Result.MOVING) {
-                    return StepTickResult.RUNNING;
-                }
+            if (routedDrop != null && (drop == null || !routedDrop.equals(drop.getUUID()))) {
+                if (nativeNav.isActive()) nativeNav.cancelSafe("GOAL_PICKUP_ENDED");
+                routedDrop = null;
             }
-            if (drop != null && pickupRouteAttempts < 2 && tick < pickupWaitUntil) {
-                Point dropCell = toPoint(drop.blockPosition());
-                Point playerCell = toPoint(client.player.blockPosition());
-                if (!dropCell.equals(playerCell)) {
-                    List<Point> goals = standable(dropCell) && pickupRouteAttempts == 0
-                            ? List.of(dropCell)
-                            : standableNeighborsAround(dropCell, 2).stream()
-                                    .filter(cell -> !cell.equals(playerCell))
-                                    .filter(cell -> Vec3.atBottomCenterOf(blockPos(cell)).distanceToSqr(drop.position())
-                                            < client.player.position().distanceToSqr(drop.position()))
-                                    .toList();
-                    if (!goals.isEmpty()) {
-                        pickupRouteAttempts++;
-                        if (nativeNav.startLeg("GOAL_PICKUP", goals, goals::contains, tick, 40)) {
-                            pickupWaitUntil = tick + 40;
-                            return StepTickResult.RUNNING;
-                        }
-                    }
-                }
+            if (drop != null) {
+                pickupWaitUntil = 0;
+                return collectGatherDrop(drop, step.gatherSource(), tick);
             }
             if (tick < pickupWaitUntil) return StepTickResult.RUNNING;
-            if (drop != null && isOre(step.gatherSource()) && pickupExcavationAttempts < 2
-                    && drop.distanceToSqr(client.player) <= 16
-                    && startExcavation(step.gatherSource(), tick, drop.blockPosition())) {
-                pickupExcavationAttempts++;
-                pickupRouteAttempts = 0;
-                pickupWaitUntil = tick + 20;
-                return StepTickResult.RUNNING;
-            }
-            dropOrigin = null;
         }
 
         // 2. Continue active navigation leg toward target block.
@@ -654,7 +617,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
             return switch (result) {
                 case MOVING -> StepTickResult.RUNNING;
                 case REACHED -> {
-                    if (targetBlock != null && dropOrigin == null && liveHit(targetBlock, 0) == null) {
+                    if (targetBlock != null && liveHit(targetBlock, 0) == null) {
                         excludedBlocks.add(targetBlock);
                         failedGatherApproaches++;
                         targetBlock = null;
@@ -689,11 +652,11 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
                     }
                 }
             }
+            boolean expectSpawn = breaking && isLoaded(targetBlock) && !matchesGatherBlock(targetBlock, step.gatherSource())
+                    && recentGatherBreaks.containsKey(targetBlock) && !targetBlock.equals(confirmedOrigin);
             stopBreaking();
             targetBlock = null;
-            pickupWaitUntil = tick + DROP_SPAWN_GRACE_TICKS;
-            pickupRouteAttempts = 0;
-            pickupExcavationAttempts = 0;
+            if (expectSpawn) pickupWaitUntil = tick + GatherDrops.SPAWN_GRACE;
             return StepTickResult.RUNNING;
         }
         if (targetBlock == null) {
@@ -724,7 +687,6 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         if (hit == null) {
             if (breaking) {
                 stopBreaking();
-                dropOrigin = null;
             }
             List<Point> goals = approachCellsFor(targetBlock);
             if (goals.isEmpty()) {
@@ -759,9 +721,13 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
             targetBlock = null;
             return StepTickResult.RUNNING;
         }
+        drops.mining(targetBlock, client.level.getGameTime());
         if (!breaking) {
             failedGatherApproaches = 0;
-            dropOrigin = targetBlock;
+            confirmedOrigin = null;
+            for (var item : nearbyDrops(gatherItem)) {
+                drops.beforeBreak(item.getUUID(), item.getItem().getCount());
+            }
             recentGatherBreaks.put(targetBlock, tick + PICKUP_EVIDENCE_TICKS);
             breaking = true;
             long call1 = Flight.attempt("UniversalGoalExecution.clickBlock", "block", targetBlock, "face", hit.getDirection());
@@ -1346,15 +1312,63 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         return source.blockIds().contains(id);
     }
 
+    private List<ItemEntity> nearbyDrops(String itemId) {
+        return client.level.getEntitiesOfClass(ItemEntity.class, client.player.getBoundingBox().inflate(16, 12, 16),
+                e -> e.isAlive() && !e.isRemoved() && itemId.equals(ClientCraftingExecutor.itemIdOf(e.getItem())));
+    }
+
     private ItemEntity findNearestMatchingDrop(String itemId) {
-        if (client.player == null || client.level == null || itemId == null) return null;
-        var area = client.player.getBoundingBox().inflate(8, 3, 8);
-        return client.level.getEntitiesOfClass(ItemEntity.class, area,
-                        e -> e.isAlive() && !e.isRemoved() && dropOrigin.equals(observedGatherDrops.get(e.getUUID()))
-                                && itemId.equals(ClientCraftingExecutor.itemIdOf(e.getItem())))
-                .stream()
-                .min(Comparator.comparingDouble(e -> e.distanceToSqr(client.player)))
-                .orElse(null);
+        for (var item : nearbyDrops(itemId)) {
+            drops.observe(item.getUUID(), item.position(), item.getItem().getCount(), client.level.getGameTime(), false);
+        }
+        ItemEntity best = null;
+        for (var entry : drops.pendingDrops.entrySet()) {
+            var pending = entry.getValue();
+            if (pending.excluded || !isLoaded(pending.origin) || matchesGatherBlock(pending.origin, gatherSource)) continue;
+            if (!(client.level.getEntity(entry.getKey()) instanceof ItemEntity item) || !item.isAlive()
+                    || !isLoaded(item.blockPosition()) || !itemId.equals(ClientCraftingExecutor.itemIdOf(item.getItem()))) continue;
+            if (entry.getKey().equals(routedDrop)) return item;
+            if (best == null || item.distanceToSqr(client.player) < best.distanceToSqr(client.player)) best = item;
+        }
+        return best;
+    }
+
+    private StepTickResult collectGatherDrop(ItemEntity item, ItemRecipe.GatherSource source, long tick) {
+        var pending = drops.pendingDrops.get(item.getUUID());
+        boolean touching = PickupTerrain.touching(client, item);
+        boolean falling = !item.onGround() && !item.isInWater() && client.level.getGameTime() < pending.landingUntil;
+        if (nativeNav.isActive()) {
+            if (touching || falling || pending.destination == null || item.position().distanceToSqr(pending.destination) > 1) {
+                nativeNav.cancelSafe("GOAL_PICKUP_CHANGED");
+            } else if (nativeNav.tick(tick) == NativeBaritoneNavigator.Result.MOVING) {
+                return StepTickResult.RUNNING;
+            }
+        }
+        routedDrop = null;
+        if (touching) {
+            if (pending.touchUntil == 0) pending.touchUntil = tick + 20;
+            if (tick >= pending.touchUntil) pending.excluded = true;
+            return StepTickResult.RUNNING;
+        }
+        if (falling) return StepTickResult.RUNNING;
+        pending.touchUntil = 0;
+        if (pending.attempts < 2) {
+            var goals = PickupTerrain.goals(client, item);
+            boolean retry = pending.attempts++ == 1;
+            if (!goals.isEmpty() && nativeNav.startLeg("GOAL_PICKUP", goals, goals::contains, tick, 40, retry)) {
+                routedDrop = item.getUUID();
+                pending.destination = item.position();
+            }
+            return StepTickResult.RUNNING;
+        }
+        if (isOre(source) && pending.excavations < 2 && item.distanceToSqr(client.player) <= 16
+                && startExcavation(source, tick, item.blockPosition())) {
+            pending.excavations++;
+            pending.attempts = 0;
+        } else {
+            pending.excluded = true;
+        }
+        return StepTickResult.RUNNING;
     }
 
     private boolean selectToolFor(ItemRecipe.GatherSource source, BlockState block) {
@@ -1437,19 +1451,6 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         Point origin = toPoint(client.player.blockPosition());
         return nativeNav.interactionGoals(toPoint(target),
                 cell -> (cell.equals(origin) ? liveHit(target, 0.25) : raycastBlock(target, eyeAt(cell), 0.25)) != null);
-    }
-
-    private List<Point> standableNeighborsAround(Point center, int radius) {
-        List<Point> cells = new ArrayList<>();
-        for (int dx = -radius; dx <= radius; dx++) {
-            for (int dy = -1; dy <= 1; dy++) {
-                for (int dz = -radius; dz <= radius; dz++) {
-                    Point c = new Point(center.x() + dx, center.y() + dy, center.z() + dz);
-                    if (standable(c)) cells.add(c);
-                }
-            }
-        }
-        return cells;
     }
 
     private BlockHitResult raycastBlock(BlockPos pos, Vec3 eye, double reachMargin) {
@@ -1570,5 +1571,14 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         }
 
         @Override public boolean requiresReversibleTravel() { return true; }
+
+        @Override public boolean isPickupStandable(Point p) { return PickupTerrain.walkable(client, p); }
+
+        @Override public boolean hasPickupExit(BlockPos landing, BlockPos departure) {
+            return PickupTerrain.hasExit(landing, departure,
+                    cell -> isLoaded(cell) && isWithinTravelBounds(cell) && !isProtected(cell)
+                            && standable(toPoint(cell)) && PickupTerrain.walkable(client, toPoint(cell)),
+                    cell -> clear(toPoint(cell)));
+        }
     }
 }

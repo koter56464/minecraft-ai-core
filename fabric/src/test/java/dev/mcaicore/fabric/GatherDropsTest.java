@@ -1,0 +1,76 @@
+package dev.mcaicore.fabric;
+
+import java.util.Set;
+import java.util.UUID;
+import net.minecraft.core.BlockPos;
+import net.minecraft.world.phys.Vec3;
+import org.junit.jupiter.api.Test;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+final class GatherDropsTest {
+    private final GatherDrops queue = new GatherDrops();
+    private final BlockPos block = new BlockPos(-5, 40, 2);
+    private final Vec3 center = Vec3.atCenterOf(block);
+
+    @Test
+    void acceptsDisplacementInsideTimeAndSpaceWindowOnly() {
+        queue.mining(block, 20);
+        for (var delta : new Vec3[]{new Vec3(1.75, -2.5, 0), new Vec3(-1, 1.5, 1)}) {
+            UUID id = UUID.randomUUID();
+            queue.observe(id, center.add(delta), 1, 28, true);
+            assertEquals(new GatherDrops.Receipt(block, 1), queue.take(id, 1, 9));
+            assertNull(queue.take(id, 1, 1));
+        }
+        queue.observe(UUID.randomUUID(), center.add(1.3, 0, 1.3), 1, 21, true);
+        queue.observe(UUID.randomUUID(), center.add(0, -2.51, 0), 1, 21, true);
+        queue.observe(UUID.randomUUID(), center.add(0, 1.51, 0), 1, 21, true);
+        queue.observe(UUID.randomUUID(), center, 1, 29, true);
+        queue.observe(UUID.randomUUID(), center, 1, 19, true);
+        queue.observe(UUID.randomUUID(), center, 1, 21, false);
+        assertTrue(queue.pendingDrops.isEmpty());
+    }
+
+    @Test
+    void mergedStackOnlyCreditsGrowthAndClearingRejectsLateTakes() {
+        var id = UUID.randomUUID();
+        queue.beforeBreak(id, 4);
+        queue.mining(block, 1);
+        queue.observe(id, center, 4, 2, false);
+        assertNull(queue.take(id, 4, 4));
+        queue.observe(id, center, 6, 3, false);
+        assertEquals(new GatherDrops.Receipt(block, 2), queue.take(id, 6, 6));
+        queue.observe(id, center, 6, 4, true);
+        assertNull(queue.take(id, 6, 6));
+        var second = UUID.randomUUID();
+        queue.observe(second, center, 1, 4, true);
+        queue.clear();
+        assertNull(queue.take(second, 1, 1));
+    }
+
+    @Test
+    void keepsIndependentAttemptsAndRejectsEquidistantOrigins() {
+        var first = UUID.randomUUID();
+        var second = UUID.randomUUID();
+        queue.mining(block, 1);
+        queue.observe(first, center, 1, 1, true);
+        queue.pendingDrops.get(first).excluded = true;
+        queue.mining(block.east(2), 2);
+        queue.observe(second, center.add(1.8, 0, 0), 1, 2, true);
+        queue.observe(UUID.randomUUID(), center.add(1, 0, 0), 1, 2, true);
+        assertEquals(2, queue.pendingDrops.size());
+        assertFalse(queue.pendingDrops.get(second).excluded);
+        assertEquals(block.east(2), queue.take(second, 1, 1).origin());
+        assertEquals(block, queue.take(first, 1, 1).origin());
+    }
+
+    @Test
+    void vanillaTraversalRequiresConnectedStepsAndClearHeadroom() {
+        var home = block.east(2).above(2);
+        var stair = block.east().above();
+        assertFalse(PickupTerrain.hasExit(block, home, Set.of(block, home)::contains, p -> true));
+        var cells = Set.of(block, stair, home);
+        assertFalse(PickupTerrain.hasExit(block, home, cells::contains, p -> !p.equals(block.above(2))));
+        assertTrue(PickupTerrain.hasExit(block, home, cells::contains, p -> true));
+    }
+}

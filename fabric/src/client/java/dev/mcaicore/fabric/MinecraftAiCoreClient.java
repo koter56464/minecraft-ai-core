@@ -269,7 +269,8 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
         var core = instance;
         if (core == null || !client.isSameThread() || client.player == null || client.level == null
                 || client.level != core.lastLevel || packet.getPlayerId() != client.player.getId()
-                || core.universalGoalExec == null || !core.universalGoal.owns(core.engine.statusSnapshot())) return;
+                || core.universalGoalExec == null || !(core.universalGoal.owns(core.engine.statusSnapshot())
+                || core.universalGoal.suspended())) return;
         if (client.level.getEntity(packet.getItemId()) instanceof net.minecraft.world.entity.item.ItemEntity drop) {
             core.universalGoalExec.observeGatherPickup(drop, packet.getAmount());
         }

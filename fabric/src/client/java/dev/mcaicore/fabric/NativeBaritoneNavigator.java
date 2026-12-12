@@ -49,6 +49,8 @@ final class NativeBaritoneNavigator {
         PlayerState player();
         boolean isChunkLoaded(BlockPos pos);
         boolean isStandable(Point pos);
+        default boolean isPickupStandable(Point pos) { return isStandable(pos); }
+        default boolean hasPickupExit(BlockPos landing, BlockPos departure) { return false; }
         boolean isWithinTravelBounds(BlockPos pos);
         boolean isProtected(BlockPos pos);
         default boolean requiresReversibleTravel() { return false; }
@@ -91,6 +93,7 @@ final class NativeBaritoneNavigator {
     private boolean hasLastPos;
     private boolean settling;
     private boolean continuousFollow;
+    private BlockPos pickupDeparture;
     private long nextFollowCheck;
     private long landingWaitStart;
     private boolean landingCorrectionUsed;
@@ -173,6 +176,11 @@ final class NativeBaritoneNavigator {
      */
     boolean startLeg(String purpose, List<Point> candidateGoals, Predicate<Point> targetPredicate,
                      long tick, int planningLimitTicks) {
+        return startLeg(purpose, candidateGoals, targetPredicate, tick, planningLimitTicks, false);
+    }
+
+    boolean startLeg(String purpose, List<Point> candidateGoals, Predicate<Point> targetPredicate,
+                     long tick, int planningLimitTicks, boolean pickupRetry) {
         requireClientThread();
         lastFailure = null;
         if (activeLeg != null) {
@@ -216,7 +224,7 @@ final class NativeBaritoneNavigator {
             if (!world.isChunkLoaded(bp)) { sawUnloaded = true; continue; }
             if (!world.isWithinTravelBounds(bp)) { sawOutOfBounds = true; continue; }
             if (world.isProtected(bp)) { sawProtected = true; continue; }
-            if (!world.isStandable(p)) continue;
+            if (pickupPurpose(purpose) ? !world.isPickupStandable(p) : !world.isStandable(p)) continue;
             validGoals.add(new GoalBlock(bp));
             validPoints.add(p);
         }
@@ -235,8 +243,15 @@ final class NativeBaritoneNavigator {
                 ? validGoals.getFirst()
                 : new GoalComposite(validGoals.toArray(Goal[]::new));
 
+        pickupDeparture = null;
+        boolean allowDescent = pickupRetry && "GOAL_PICKUP".equals(purpose) && player.onGround()
+                && world.hasPickupExit(toBlockPos(validPoints.getFirst()), playerBlock);
         return startValidatedLeg(purpose, goal, validPoints, targetPredicate, false, tick, planningLimitTicks,
-                validGoals.size());
+                validGoals.size(), allowDescent);
+    }
+
+    private static boolean pickupPurpose(String purpose) {
+        return "GOAL_PICKUP".equals(purpose) || "FOOD_PICKUP".equals(purpose);
     }
 
     /**
@@ -251,12 +266,12 @@ final class NativeBaritoneNavigator {
             lastFailure = "NO_CANDIDATE_GOALS";
             return false;
         }
-        return startValidatedLeg(purpose, goal, List.of(), inRangePredicate, true, tick, planningLimitTicks, 1);
+        return startValidatedLeg(purpose, goal, List.of(), inRangePredicate, true, tick, planningLimitTicks, 1, false);
     }
 
     private boolean startValidatedLeg(String purpose, Goal goal, List<Point> validPoints,
                                       Predicate<Point> targetPredicate, boolean follow,
-                                      long tick, int planningLimitTicks, int goalCount) {
+                                      long tick, int planningLimitTicks, int goalCount, boolean allowDescent) {
         if (activeLeg != null) {
             cancelSafe("REPLACED_BY_NEW_LEG");
         }
@@ -286,7 +301,8 @@ final class NativeBaritoneNavigator {
 
         // Synchronize entry transition: clear any C4 synthetic inputs/breaking before Baritone takes over.
         beforeBaritoneEntry.run();
-        if (!port.acquireNativeSettings(world.requiresReversibleTravel())) {
+        boolean reversible = pickupPurpose(purpose) ? !allowDescent : world.requiresReversibleTravel();
+        if (!port.acquireNativeSettings(reversible)) {
             lastFailure = "SETTINGS_OWNED_BY_GUARD";
             return false;
         }
@@ -299,6 +315,7 @@ final class NativeBaritoneNavigator {
             activeGoalPoints = List.copyOf(validPoints);
             activeTarget = Objects.requireNonNull(targetPredicate, "targetPredicate");
             continuousFollow = follow;
+            pickupDeparture = allowDescent ? playerBlock : null;
             nextFollowCheck = tick + 10;
             planningStartTick = tick;
             lastProgressTick = tick;
@@ -381,7 +398,8 @@ final class NativeBaritoneNavigator {
         checkedNext = next;
 
         // 4. Independent arrival verification (never trust AT_GOAL alone).
-        boolean targetSatisfied = (continuousFollow || world.isStandable(player.blockPos()))
+        boolean targetSatisfied = (continuousFollow || (pickupPurpose(activeLeg.purpose())
+                ? world.isPickupStandable(player.blockPos()) : world.isStandable(player.blockPos())))
                 && activeTarget.test(player.blockPos());
         if (continuousFollow) {
             if (targetSatisfied) {
@@ -544,6 +562,7 @@ final class NativeBaritoneNavigator {
         inputOwner = InputOwner.NONE;
         settling = false;
         continuousFollow = false;
+        pickupDeparture = null;
         settledTicks = 0;
         checkedCurrent = null;
         checkedNext = null;
@@ -572,6 +591,7 @@ final class NativeBaritoneNavigator {
         if (executor == null || executor == alreadyChecked) return null;
         var path = executor.getPath();
         if (path == null) return null;
+        BlockPos previous = null;
         for (BlockPos raw : path.positions()) {
             // Normalize BetterBlockPos (custom hashCode in Baritone) to standard BlockPos.
             BlockPos pos = new BlockPos(raw.getX(), raw.getY(), raw.getZ());
@@ -581,6 +601,9 @@ final class NativeBaritoneNavigator {
                 return "PATH_OUTSIDE_TRAVEL_BOUNDS";
             }
             if (world.isProtected(pos)) return "PATH_IN_PROTECTED_AREA";
+            if (pickupDeparture != null && previous != null && previous.getY() - pos.getY() > 1
+                    && !world.hasPickupExit(pos, pickupDeparture)) return "NO_PICKUP_EXIT";
+            previous = pos;
         }
         return null;
     }

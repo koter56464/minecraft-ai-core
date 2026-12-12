@@ -132,6 +132,8 @@ final class FoodSurvivalExecutor {
 
     private UUID targetDropId;
     private long dropPickupDeadline;
+    private long landingUntil;
+    private Vec3 dropDestination;
     private BlockPos targetBlock;
     private record Prey(LivingEntity entity, UUID uuid) {}
     private Prey targetPrey;
@@ -605,20 +607,22 @@ final class FoodSurvivalExecutor {
     private StepTickResult collectDrop(ItemEntity drop, long tick) {
         hudActivity = "Pickup";
         hudTarget = ClientCraftingExecutor.itemIdOf(drop.getItem()).replace("minecraft:", "");
-        if (!drop.getUUID().equals(targetDropId)) dropPickupDeadline = 0;
-        targetDropId = drop.getUUID();
-        if (nativeNav.isActive()) {
-            var res = nativeNav.tick(tick);
-            if (res == NativeBaritoneNavigator.Result.MOVING) return StepTickResult.RUNNING;
-            if (res == NativeBaritoneNavigator.Result.FAILED
-                    || client.player.position().distanceToSqr(drop.position()) > 0.9) {
-                int fails = dropPathFailures.merge(drop.getUUID(), 1, Integer::sum);
-                if (fails >= 2) excludedDrops.add(drop.getUUID());
-                targetDropId = null;
-            }
-            return StepTickResult.RUNNING;
+        if (!drop.getUUID().equals(targetDropId)) {
+            targetDropId = drop.getUUID();
+            landingUntil = tick + 25;
+            dropPickupDeadline = 0;
+            dropDestination = null;
         }
-        if (client.player.position().distanceToSqr(drop.position()) <= 0.9) {
+        boolean touching = PickupTerrain.touching(client, drop);
+        boolean falling = !drop.onGround() && !drop.isInWater() && tick < landingUntil;
+        if (nativeNav.isActive()) {
+            if (touching || falling || dropDestination == null || dropDestination.distanceToSqr(drop.position()) > 1) {
+                nativeNav.cancelSafe("FOOD_PICKUP_CHANGED");
+            } else if (nativeNav.tick(tick) == NativeBaritoneNavigator.Result.MOVING) {
+                return StepTickResult.RUNNING;
+            }
+        }
+        if (touching) {
             if (dropPickupDeadline == 0) dropPickupDeadline = tick + 20;
             if (tick >= dropPickupDeadline) {
                 excludedDrops.add(targetDropId);
@@ -626,19 +630,13 @@ final class FoodSurvivalExecutor {
             }
             return StepTickResult.RUNNING;
         }
+        if (falling) return StepTickResult.RUNNING;
         dropPickupDeadline = 0;
-        Point dropCell = toPoint(drop.blockPosition());
-        List<Point> goals = new ArrayList<>();
-        if (standable(dropCell)) {
-            goals.add(dropCell);
-        } else {
-            for (Point neighbor : standableNeighborsAround(dropCell, 1)) {
-                if (!goals.contains(neighbor)) goals.add(neighbor);
-            }
-        }
-        if (goals.isEmpty() || !nativeNav.startLeg("FOOD_PICKUP", goals, goals::contains,
-                tick, C4SegmentedRoute.PLANNING_TIMEOUT)) {
-            excludedDrops.add(drop.getUUID());
+        var goals = PickupTerrain.goals(client, drop);
+        dropDestination = drop.position();
+        if (dropPathFailures.merge(targetDropId, 1, Integer::sum) > 2 || goals.isEmpty()
+                || !nativeNav.startLeg("FOOD_PICKUP", goals, goals::contains, tick, C4SegmentedRoute.PLANNING_TIMEOUT)) {
+            excludedDrops.add(targetDropId);
             targetDropId = null;
         }
         return StepTickResult.RUNNING;
@@ -1031,21 +1029,6 @@ final class FoodSurvivalExecutor {
         return nativeNav.interactionGoals(toPoint(target), cell -> raycastBlock(target, eyeAt(cell), 0.25) != null);
     }
 
-    private List<Point> standableNeighborsAround(Point center, int radius) {
-        List<Point> cells = new ArrayList<>();
-        Point origin = toPoint(client.player.blockPosition());
-        for (int dx = -radius; dx <= radius; dx++) {
-            for (int dy = -1; dy <= 1; dy++) {
-                for (int dz = -radius; dz <= radius; dz++) {
-                    Point c = new Point(center.x() + dx, center.y() + dy, center.z() + dz);
-                    if (standable(c)) cells.add(c);
-                }
-            }
-        }
-        cells.sort(Comparator.comparingDouble(c -> blockPos(c).distSqr(blockPos(origin))));
-        return cells.size() > 16 ? List.copyOf(cells.subList(0, 16)) : cells;
-    }
-
     private BlockHitResult raycastBlock(BlockPos pos, Vec3 eye, double reachMargin) {
         if (!isLoaded(pos)) return null;
         Vec3 center = Vec3.atCenterOf(pos);
@@ -1139,6 +1122,7 @@ final class FoodSurvivalExecutor {
 
         @Override public boolean isChunkLoaded(BlockPos pos) { return isLoaded(pos); }
         @Override public boolean isStandable(Point pos) { return standable(pos); }
+        @Override public boolean isPickupStandable(Point pos) { return PickupTerrain.walkable(client, pos); }
 
         @Override
         public boolean isWithinTravelBounds(BlockPos pos) {
