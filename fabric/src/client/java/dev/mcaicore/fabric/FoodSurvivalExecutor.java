@@ -10,7 +10,6 @@ import baritone.api.pathing.goals.Goal;
 import baritone.api.pathing.goals.GoalBlock;
 import dev.mcaicore.C4SegmentedRoute;
 import dev.mcaicore.C4SegmentedRoute.Point;
-import dev.mcaicore.ControlManager.Authority;
 import dev.mcaicore.CoreEngine;
 import dev.mcaicore.autonomy.FoodPolicy;
 import dev.mcaicore.autonomy.ItemRecipe;
@@ -843,19 +842,10 @@ final class FoodSurvivalExecutor {
             return StepTickResult.RUNNING;
         }
 
-        if (world.melee.reachable(prey)) {
-            if (nativeNav.isActive()) {
-                nativeNav.cancelSafe("FOOD_MELEE_HANDOFF");
-                return StepTickResult.RUNNING;
-            }
-            var token = tokenSupplier.get();
-            if (token != null && isValidPrey(prey, configSupplier.get().protectStructures())) {
-                world.melee.tryAttack(prey, targetPrey.uuid(), Authority.AGENT,
-                        token.controlEpoch());
-            }
-            return StepTickResult.RUNNING;
-        }
-        if (nativeNav.isActive()) return StepTickResult.RUNNING;
+        var token = tokenSupplier.get();
+        if (token == null) return StepTickResult.RUNNING;
+        world.melee.hunt(prey, targetPrey.uuid(), token.controlEpoch(), nativeNav, baritone);
+        if (nativeNav.isActive() || world.melee.reachable(prey)) return StepTickResult.RUNNING;
         Goal followGoal = new GoalFollowEntity(snapshot(prey));
         if (!nativeNav.startFollowLeg("FOOD_HUNT_MOB", followGoal,
                 cell -> prey.isAlive() && world.melee.reachable(prey),
@@ -888,6 +878,11 @@ final class FoodSurvivalExecutor {
 
         void update(FollowTarget current) {
             target = Objects.requireNonNull(current);
+        }
+
+        GoalFollowEntity replacementIfStale(BlockPos end) {
+            FollowTarget t = target;
+            return end.distToCenterSqr(t.x(), t.y(), t.z()) > 2.5 * 2.5 ? new GoalFollowEntity(t) : null;
         }
 
         @Override

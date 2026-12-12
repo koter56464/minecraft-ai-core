@@ -61,6 +61,8 @@ final class NativeBaritoneNavigator {
         default boolean acquireNativeSettings(boolean reversible) { return acquireNativeSettings(); }
         void restoreNativeSettings();
         void startNativeGoal(Goal goal);
+        boolean ownsCustomGoal(Goal goal);
+        void refreshNativeGoal(Goal goal);
         void cancelNativeGoal(boolean hard, String reason);
         Goal activeGoal();
         boolean isPathing();
@@ -89,6 +91,7 @@ final class NativeBaritoneNavigator {
     private boolean hasLastPos;
     private boolean settling;
     private boolean continuousFollow;
+    private long nextFollowCheck;
     private long landingWaitStart;
     private boolean landingCorrectionUsed;
     private long settleStartTick;
@@ -115,6 +118,11 @@ final class NativeBaritoneNavigator {
     boolean isActive() { return activeLeg != null; }
     InputOwner inputOwner() { return inputOwner; }
     LegIdentity activeLeg() { return activeLeg; }
+    boolean ownsHunt(long epoch) {
+        return continuousFollow && activeLeg != null && activeLeg.controlEpoch() == epoch
+                && "FOOD_HUNT_MOB".equals(activeLeg.purpose()) && isTokenValid(activeLeg)
+                && port.activeGoal() == activeLeg.goal() && port.ownsCustomGoal(activeLeg.goal());
+    }
     String lastFailure() { return lastFailure; }
     PathEvent lastAdvisoryEvent() { return lastAdvisoryEvent; }
 
@@ -291,6 +299,7 @@ final class NativeBaritoneNavigator {
             activeGoalPoints = List.copyOf(validPoints);
             activeTarget = Objects.requireNonNull(targetPredicate, "targetPredicate");
             continuousFollow = follow;
+            nextFollowCheck = tick + 10;
             planningStartTick = tick;
             lastProgressTick = tick;
             bestDistance = Double.POSITIVE_INFINITY;
@@ -434,7 +443,7 @@ final class NativeBaritoneNavigator {
             if (continuousFollow) {
                 if (targetSatisfied) return Result.MOVING;
                 if (tick - lastProgressTick >= planningLimit) return failSafe("FOLLOW_TARGET_UNREACHABLE");
-                if (tick - planningStartTick < 5) return Result.MOVING;
+                if (tick - planningStartTick < 2) return Result.MOVING;
                 planningStartTick = tick;
                 advisoryCalcFailed = false;
                 advisoryCanceled = false;
@@ -460,6 +469,22 @@ final class NativeBaritoneNavigator {
         }
 
         // 6. Planning and progress watchdogs.
+        if (continuousFollow && !targetSatisfied && tick >= nextFollowCheck && current != null
+                && !calculating && next == null && goalActive && port.ownsCustomGoal(activeGoal)
+                && activeGoal instanceof FoodSurvivalExecutor.GoalFollowEntity follow) {
+            nextFollowCheck = tick + 10;
+            // Baritone compares goal identity when deciding whether to abandon a stale segment.
+            // A normal snapshot update needs no new goal or settings acquisition.
+            var replacement = follow.replacementIfStale(current.getPath().getDest());
+            if (replacement != null) {
+                var previous = activeLeg;
+                port.refreshNativeGoal(replacement);
+                activeLeg = new LegIdentity(previous.taskId(), previous.controlEpoch(), previous.legId(),
+                        replacement, previous.purpose(), previous.startTick());
+                advisoryCalcFailed = advisoryCanceled = false;
+                planningStartTick = tick;
+            }
+        }
         if (!pathing && calculating) {
             if (tick - planningStartTick >= planningLimit) {
                 return failSafe("PLANNING_TIMEOUT");

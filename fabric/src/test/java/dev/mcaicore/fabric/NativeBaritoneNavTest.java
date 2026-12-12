@@ -792,6 +792,29 @@ final class NativeBaritoneNavTest {
     }
 
     @Test
+    void onlyOwnedFoodFollowAuthorizesMovingAttacks() {
+        var env = new FakeBaritoneEnv();
+        var port = new FabricBaritonePort(null, env.baritone, new BaritoneSettingsScope(new FakeSettings()), () -> true);
+        var token = new AtomicReference<>(new CoreEngine.Token(UUID.randomUUID(), 7));
+        var nav = new NativeBaritoneNavigator(port, new FakeWorldAccess(), token::get, () -> {}, NOPLogger.NOP_LOGGER);
+        var goal = new FoodSurvivalExecutor.GoalFollowEntity(
+                new FoodSurvivalExecutor.FollowTarget(2.5, 64.5, .5, 2, 64, 0, 1));
+        assertTrue(nav.startFollowLeg("FOOD_HUNT_MOB", goal, cell -> false, 1, 40));
+        assertTrue(nav.ownsHunt(7));
+        assertFalse(nav.ownsHunt(8));
+        env.mineActive = true;
+        assertFalse(nav.ownsHunt(7));
+        env.mineActive = false;
+        env.goal = new baritone.api.pathing.goals.GoalBlock(new BlockPos(2, 64, 0));
+        assertFalse(nav.ownsHunt(7));
+        env.goal = goal;
+        token.set(new CoreEngine.Token(UUID.randomUUID(), 7));
+        assertFalse(nav.ownsHunt(7));
+        nav.cancelHard("TEST");
+        assertFalse(nav.ownsHunt(7));
+    }
+
+    @Test
     void idleFollowRetriesAreSpacedAndStopWithoutVerifiedProgress() {
         var env = new FakeBaritoneEnv();
         var settings = new FakeSettings();
@@ -804,7 +827,7 @@ final class NativeBaritoneNavTest {
         env.pathing = env.customGoalActive = false;
         assertEquals(NativeBaritoneNavigator.Result.MOVING, nav.tick(2));
         assertFalse(env.customGoalActive);
-        assertEquals(NativeBaritoneNavigator.Result.MOVING, nav.tick(6));
+        assertEquals(NativeBaritoneNavigator.Result.MOVING, nav.tick(3));
         assertTrue(env.customGoalActive);
         assertSame(target, env.goal);
 

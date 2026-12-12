@@ -1,6 +1,8 @@
 package dev.mcaicore.fabric;
 
 import dev.mcaicore.Flight;
+import baritone.api.IBaritone;
+import baritone.api.utils.RotationUtils;
 
 import dev.mcaicore.ControlManager;
 import dev.mcaicore.ControlManager.Authority;
@@ -66,11 +68,12 @@ final class MeleeExecutor {
                 && player.hasLineOfSight(target);
     }
 
-    private boolean valid(LivingEntity target, UUID id, Authority owner, long epoch) {
+    private boolean valid(LivingEntity target, UUID id, Authority owner, long epoch, NativeBaritoneNavigator hunt) {
         var p = client.player;
         if (p == null || client.level == null || client.gameMode == null || !p.isAlive()
                 || p.isSpectator() || p.isUsingItem() || client.gameMode.isDestroying()
-                || !ready.test(owner) || world.isManualInputDown() || world.isBaritoneDriving()
+                || !ready.test(owner) || world.isManualInputDown()
+                || (world.isBaritoneDriving() && (owner != Authority.AGENT || hunt == null || !hunt.ownsHunt(epoch)))
                 || control.owner() != owner || control.controlEpoch() != epoch
                 || target.level() != client.level || client.level.getEntity(target.getId()) != target
                 || !target.getUUID().equals(id) || !target.isAlive() || target.isRemoved()
@@ -83,21 +86,58 @@ final class MeleeExecutor {
     }
 
     void defend(LivingEntity target) {
-        tryAttack(target, target.getUUID(), Authority.GUARD, control.controlEpoch());
+        control.runLocked(() -> attackLocked(target, target.getUUID(), Authority.GUARD,
+                control.controlEpoch(), null, null));
     }
 
-    void tryAttack(LivingEntity target, UUID id, Authority owner, long epoch) {
-        control.runLocked(() -> attackLocked(target, id, owner, epoch));
+    void hunt(LivingEntity target, UUID id, long epoch, NativeBaritoneNavigator hunt, IBaritone baritone) {
+        control.runLocked(() -> attackLocked(target, id, Authority.AGENT, epoch, hunt, baritone));
     }
 
-    private void attackLocked(LivingEntity target, UUID id, Authority owner, long epoch) {
+    private void attackLocked(LivingEntity target, UUID id, Authority owner, long epoch,
+                              NativeBaritoneNavigator hunt, IBaritone baritone) {
         long intent = Flight.plan("melee.check", "owner", owner, "epoch", epoch);
-        if (!valid(target, id, owner, epoch) || !reachable(target)) {
+        if (!valid(target, id, owner, epoch, hunt) || (owner == Authority.GUARD && !reachable(target))) {
             Flight.linked("ActionDenied", "melee.check", intent, "reason", "INVALID_OR_UNREACHABLE");
             return;
         }
         var p = client.player;
         int now = p.tickCount;
+        if (!prepareWeapon(target, now) || !reachable(target)) return;
+        int slot = p.getInventory().getSelectedSlot();
+        ItemStack held = p.getMainHandItem();
+        if (held.has(DataComponents.PIERCING_WEAPON) || !held.isItemEnabled(client.level.enabledFeatures())) return;
+        boolean readyToHit = now - switchedAt >= p.getCurrentItemAttackStrengthDelay()
+                && p.getAttackStrengthScale(.5f) >= .95f && !p.cannotAttackWithItem(held, 0)
+                && !p.getCooldowns().isOnCooldown(held) && (pending != target || now - attemptedAt >= 10);
+        if (owner == Authority.GUARD && !readyToHit) return;
+        boolean prepared = aimed == target && aimEpoch == epoch && aimTick == now - 1;
+        aimed = target;
+        aimEpoch = epoch;
+        aimTick = now;
+        var center = target.getBoundingBox().getCenter();
+        if (hunt != null && hunt.ownsHunt(epoch)) {
+            var rotation = RotationUtils.calcRotationFromVec3d(p.getEyePosition(), center,
+                    baritone.getPlayerContext().playerRotations());
+            long look = Flight.attempt("MeleeExecutor.updateTarget");
+            baritone.getLookBehavior().updateTarget(rotation, true);
+            Flight.returned("MeleeExecutor.updateTarget", look);
+        }
+        long call2 = Flight.attempt("MeleeExecutor.lookAt");
+        p.lookAt(Anchor.EYES, center);
+        Flight.returned("MeleeExecutor.lookAt", call2);
+        if (!readyToHit || !prepared || !(client.hitResult instanceof EntityHitResult hit) || hit.getEntity() != target
+                || !p.getAttackRangeWith(held).isInRange(p, hit.getLocation())
+                || !valid(target, id, owner, epoch, hunt) || !reachable(target)) return;
+        if (owner == Authority.AGENT && hunt.isActive()) {
+            double range = p.getAttackRangeWith(held).effectiveMaxRange(p) - .5;
+            if (target.getBoundingBox().distanceToSqr(p.getEyePosition()) > range * range) return;
+        }
+        strike(target, slot, held);
+    }
+
+    private boolean prepareWeapon(LivingEntity target, int now) {
+        var p = client.player;
         int slot = weaponSlot();
         if (p.getInventory().getSelectedSlot() != slot) {
             long call1 = Flight.attempt("MeleeExecutor.setSelectedSlot", "slot", slot);
@@ -106,33 +146,22 @@ final class MeleeExecutor {
             switchedAt = now;
             aimed = null;
             trace("selected", target);
-            return;
+            return false;
         }
-        ItemStack held = p.getMainHandItem();
-        if (held.has(DataComponents.PIERCING_WEAPON) || !held.isItemEnabled(client.level.enabledFeatures())) return;
-        // Let vanilla apply new hand attributes, then allow a full recharge for the new item.
-        if (now - switchedAt < p.getCurrentItemAttackStrengthDelay() || p.getAttackStrengthScale(.5f) < .95f
-                || p.cannotAttackWithItem(held, 0) || p.getCooldowns().isOnCooldown(held)) return;
-        if (pending == target && now - attemptedAt < 10) return;
-        boolean prepared = aimed == target && aimEpoch == epoch && aimTick == now - 1;
-        aimed = target;
-        aimEpoch = epoch;
-        aimTick = now;
-        long call2 = Flight.attempt("MeleeExecutor.lookAt");
-        p.lookAt(Anchor.EYES, target.getBoundingBox().getCenter());
-        Flight.returned("MeleeExecutor.lookAt", call2);
-        if (!prepared || !(client.hitResult instanceof EntityHitResult hit) || hit.getEntity() != target
-                || !p.getAttackRangeWith(held).isInRange(p, hit.getLocation())
-                || !valid(target, id, owner, epoch) || !reachable(target)) return;
+        return true;
+    }
+
+    private void strike(LivingEntity target, int slot, ItemStack held) {
+        var p = client.player;
         if (pending != null && !damageObserved) trace("unconfirmed", pending);
         damageObserved = false;
         pending = target;
         attemptedItem = held.getItem().toString();
         health = target.getHealth();
-        attemptedAt = now;
+        attemptedAt = p.tickCount;
         aimed = null;
         var animation = held.getAttackAnimation();
-        Flight.plan("melee.attack", "prepared", prepared, "slot", slot, "health", health,
+        Flight.plan("melee.attack", "prepared", true, "slot", slot, "health", health,
                 "target", target.getId(), "authorization", "VALIDATED");
         lastAttack = Flight.attempt("MeleeExecutor.attack", "authorization", "VALIDATED", "target", target.getId());
         client.gameMode.attack(p, target);

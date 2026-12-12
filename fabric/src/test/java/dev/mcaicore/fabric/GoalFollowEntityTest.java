@@ -38,6 +38,20 @@ final class GoalFollowEntityTest {
     }
 
     @Test
+    void onlyStalePathGetsFreshGoalIdentityForBaritoneRevalidation() {
+        var end = new net.minecraft.core.BlockPos(0, 64, 0);
+        var goal = new GoalFollowEntity(new FollowTarget(3, 64.5, .5, 3, 64, 0, 1));
+        assertNull(goal.replacementIfStale(end));
+        goal.update(new FollowTarget(3.1, 64.5, .5, 3, 64, 0, 1));
+        var replacement = goal.replacementIfStale(end);
+        assertNotNull(replacement);
+        assertNotSame(goal, replacement);
+        goal.update(new FollowTarget(8, 64, 0, 8, 64, 0, 1));
+        assertTrue(replacement.isInGoal(3, 64, 0));
+        assertFalse(replacement.isInGoal(8, 64, 0));
+    }
+
+    @Test
     void backgroundReaderNeverSeesCoordinatesFromDifferentTicks() throws Exception {
         var east = new FollowTarget(8.5, 64.5, 0.5, 8, 64, 0, 1);
         var south = new FollowTarget(0.5, 64.5, 8.5, 0, 64, 8, 1);

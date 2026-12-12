@@ -151,6 +151,18 @@ final class FabricBaritonePort implements BaritonePort, NativeBaritoneNavigator.
         Flight.returned("FabricBaritonePort.setGoalAndPath", call1);
     }
 
+    @Override public boolean ownsCustomGoal(Goal goal) {
+        var process = baritone.getCustomGoalProcess();
+        return nativeIssued && !baritone.getMineProcess().isActive() && process.isActive() && process.getGoal() == goal;
+    }
+
+    @Override public void refreshNativeGoal(Goal goal) {
+        if (!isClientThread()) throw new IllegalStateException("Goal refresh requires the client thread");
+        long call = Flight.attempt("FabricBaritonePort.setGoal");
+        baritone.getCustomGoalProcess().setGoal(goal);
+        Flight.returned("FabricBaritonePort.setGoal", call);
+    }
+
     @Override public void cancelNativeGoal(boolean hard, String reason) {
         if (!isClientThread()) {
             throw new IllegalStateException("Baritone cancellation must run on the client thread");
