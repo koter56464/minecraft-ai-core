@@ -40,6 +40,37 @@ final class PickupTerrain {
         return result;
     }
 
+    /**
+     * Cheap filter for bulk stone before spending a tool use. The expected resting spot must
+     * have support at the cut or one cell down, and room to stand there after removal or
+     * to touch the item from an existing stance. Actual drops still need live route and exit checks.
+     */
+    static boolean hasSupportedContact(Minecraft client, BlockPos cut, Predicate<BlockPos> permitted) {
+        var level = client.level;
+        if (level == null || !level.hasChunkAt(cut)) return false;
+        BlockPos landing = cut;
+        if (level.getBlockState(cut.below()).isAir()) landing = cut.below();
+        BlockPos floor = landing.below();
+        var support = level.getBlockState(floor);
+        if (!support.isFaceSturdy(level, floor, Direction.UP)
+                || hazard(support) || !support.getFluidState().isEmpty()) return false;
+        BlockPos head = landing.above();
+        var above = level.getBlockState(head);
+        if (permitted.test(landing) && (head.equals(cut)
+                || (!hazard(above) && above.getFluidState().isEmpty()
+                    && above.getCollisionShape(level, head).isEmpty()))) return true;
+
+        var item = new AABB(landing.getX() + .375, landing.getY(), landing.getZ() + .375,
+                landing.getX() + .625, landing.getY() + .25, landing.getZ() + .625);
+        for (BlockPos cell : BlockPos.betweenClosed(landing.offset(-1, -2, -1), landing.offset(1, 0, 1))) {
+            if (cell.getX() == cut.getX() && cell.getZ() == cut.getZ()) continue;
+            if (!level.hasChunkAt(cell) || !permitted.test(cell)) continue;
+            var body = standingBox(client, cell);
+            if (body != null && C4FabricExecution.canTouch(body, item)) return true;
+        }
+        return false;
+    }
+
     /** Contact even on entering the goal cell, before reaching its centre. */
     static boolean touchesThroughoutCell(Minecraft client, Point cell, ItemEntity item) {
         AABB body = standingBox(client, new BlockPos(cell.x(), cell.y(), cell.z()));

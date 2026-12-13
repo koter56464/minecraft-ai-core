@@ -1130,7 +1130,8 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
             // Finish already linked pickups first, including on the last allowed replacement.
             // Neither a failed pickup nor a lease change replenishes the step's mining budget.
             if (drops.replacementsExhausted()) return StepTickResult.failed("PICKUP_REPLACEMENT_LIMIT");
-            if (!breaking && targetBlock != null && drops.nearUnsafeDrop(targetBlock)) targetBlock = null;
+            if (!breaking && targetBlock != null && (drops.nearUnsafeDrop(targetBlock)
+                    || !hasMaterialContact(targetBlock, step.gatherSource()))) targetBlock = null;
 
             // 3. Validate current target block or discover best-cost matching block.
             if (targetBlock != null && (!isLoaded(targetBlock) || !matchesGatherBlock(targetBlock, step.gatherSource())
@@ -1435,11 +1436,21 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         return Math.min(room, step.targetAmount() - projected);
     }
 
+    private boolean hasMaterialContact(BlockPos pos, ItemRecipe.GatherSource source) {
+        // Stone and deepslate have plentiful alternatives. Avoid emptying a ledge or
+        // one-block recess just because its face is reachable from across a gap.
+        if (!RecipeCatalog.COBBLESTONE.equals(source.itemId())
+                && !"minecraft:cobbled_deepslate".equals(source.itemId())) return true;
+        return PickupTerrain.hasSupportedContact(client, pos, cell -> ExecutionBounds.contains(world.recordedHome(), cell)
+                && withinHorizontalRadius(cell, searchRadius + 8) && !protection.isProtectedForTravel(cell));
+    }
+
     private boolean isValidImmediateTarget(BlockPos pos, ItemRecipe.GatherSource source, long tick) {
         return pos != null && isLoaded(pos) && matchesGatherBlock(pos, source)
                 && !drops.nearUnsafeDrop(pos) && ExecutionBounds.possibleContact(world.recordedHome(), pos)
                 && withinHorizontalRadius(pos, searchRadius) && !travelledFloors.contains(pos)
                 && !blockCooldowns.isOnCooldown(pos, tick) && world.miningHit(pos) != null
+                && hasMaterialContact(pos, source)
                 && ((!source.isTreeLog() && source.requiredPickaxeTier() == ItemRecipe.ToolTier.NONE) || hasDryExposure(pos))
                 && !protection.previewHarvestTarget(pos, configSupplier.get().protectStructures()).protectedCell();
     }
@@ -2140,7 +2151,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
                     boolean inReach = world.miningHit(p) != null;
                     if (requireReach && !inReach) continue;
                     double cost = evaluateBlockCost(p, source, inReach, tick).total();
-                    if (cost >= bestCost) continue;
+                    if (cost >= bestCost || !hasMaterialContact(p, source)) continue;
                     if (protection.inspectHarvestTarget(p, protect).protectedCell()) {
                         blockCooldowns.recordFailure(p.immutable(), tick);
                         continue;
