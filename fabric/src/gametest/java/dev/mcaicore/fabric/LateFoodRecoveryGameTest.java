@@ -20,7 +20,7 @@ import org.slf4j.LoggerFactory;
 public final class LateFoodRecoveryGameTest implements FabricClientGameTest {
     private static final BlockPos HOME = new BlockPos(0, 100, 0);
     private static final BlockPos TABLE = HOME.west(10);
-    private enum Case { NEAR, FAR, STOP_DURING_RETURN }
+    enum Case { NEAR, FAR, STOP_DURING_RETURN, DELAYED_SUPPLY }
 
     @Override public void runTest(ClientGameTestContext ctx) {
         try {
@@ -30,8 +30,9 @@ public final class LateFoodRecoveryGameTest implements FabricClientGameTest {
         }
     }
 
-    private static void exercise(ClientGameTestContext ctx, Case test) {
-        boolean far = test != Case.NEAR;
+    static void exercise(ClientGameTestContext ctx, Case test) {
+        boolean far = test == Case.FAR || test == Case.STOP_DURING_RETURN;
+        boolean delayedSupply = test == Case.DELAYED_SUPPLY;
         var core = GameplayTestSupport.core();
         var log = LoggerFactory.getLogger(LateFoodRecoveryGameTest.class);
         try (var world = ctx.worldBuilder().adjustSettings(s -> s.setDifficulty(Difficulty.NORMAL)).create()) {
@@ -40,7 +41,8 @@ public final class LateFoodRecoveryGameTest implements FabricClientGameTest {
             var server = world.getServer();
             server.runCommand("gamerule minecraft:spawn_mobs false");
             server.runCommand("gamemode survival @p");
-            server.runCommand("fill -16 99 -5 76 99 5 stone");
+            // A narrow platform has no loaded frontier at the height sampled by FOOD.
+            server.runCommand(delayedSupply ? "fill -16 99 -2 6 99 2 stone" : "fill -16 99 -5 76 99 5 stone");
             server.runCommand("setblock -10 100 0 crafting_table");
             server.runCommand("tp @p 0.5 100 0.5");
             server.runCommand("clear @p");
@@ -66,6 +68,7 @@ public final class LateFoodRecoveryGameTest implements FabricClientGameTest {
                 var food = s.getPlayerList().getPlayers().getFirst().getFoodData();
                 food.setSaturation(0);
                 food.setFoodLevel(12);
+                if (delayedSupply) return;
                 // Each next drop becomes observable inside the 32-block FOOD search range.
                 for (int x : far ? new int[]{22, 44, 66} : new int[]{10}) {
                     var item = new ItemEntity(s.overworld(), x + .5, 100, .5,
@@ -75,6 +78,32 @@ public final class LateFoodRecoveryGameTest implements FabricClientGameTest {
                 }
             });
             ctx.waitFor(c -> core.foodSurvival().owns(core.taskSnapshot()) && core.universalGoal().suspended(), 100);
+            if (delayedSupply) {
+                ctx.waitFor(c -> !core.foodSurvival().active() && "NO_REACHABLE_FOOD_FRONTIER"
+                        .equals(core.taskSnapshot().lastTaskReason()), 80);
+                // A failed search is not recovery. Observe a full normal clear window with
+                // no Guard or FOOD lease available to mask accidental GOAL resumption.
+                for (int i = 0; i < 60; i++) {
+                    ctx.waitTick();
+                    ctx.runOnClient(c -> {
+                        var snap = core.taskSnapshot();
+                        if (!core.universalGoal().suspended() || !core.foodSurvival().isBusy()
+                                || snap.threatPresent() || snap.owner() != ControlOwner.NONE
+                                || snap.activeTaskId() != null || snap.baritone().issued()
+                                || c.player.getFoodData().getFoodLevel() > 12
+                                || c.player.getInventory().countItem(Items.DIAMOND) != 3)
+                            throw new AssertionError("False recovery before a meal " + snap);
+                    });
+                }
+                log.info("FOOD_COOLDOWN_HELD ticks=60");
+                server.runOnServer(s -> {
+                    var p = s.getPlayerList().getPlayers().getFirst();
+                    var item = new ItemEntity(s.overworld(), p.getX(), p.getY(), p.getZ(),
+                            new ItemStack(Items.COOKED_BEEF, 4));
+                    item.setDeltaMovement(Vec3.ZERO);
+                    s.overworld().addFreshEntity(item);
+                });
+            }
             int[] east = {0};
             boolean[] resumed = {false};
             ctx.waitFor(c -> {
@@ -82,7 +111,11 @@ public final class LateFoodRecoveryGameTest implements FabricClientGameTest {
                 if (!HOME.equals(core.recordedMissionHome()) || !ExecutionBounds.contains(HOME, c.player.blockPosition()))
                     throw new AssertionError("HOME or travel bounds changed");
                 east[0] = Math.max(east[0], c.player.getBlockX());
-                if (core.universalGoal().owns(snap) && snap.controlEpoch() > epoch) resumed[0] = true;
+                if (core.universalGoal().owns(snap) && snap.controlEpoch() > epoch) {
+                    if (delayedSupply && c.player.getFoodData().getFoodLevel() <= 12)
+                        throw new AssertionError("Resumed before eating");
+                    resumed[0] = true;
+                }
                 if (test == Case.STOP_DURING_RETURN && resumed[0] && snap.baritone().issued()
                         && c.player.getBlockX() > 56 && c.player.getBlockX() < east[0] - 1) return true;
                 return !core.universalGoal().active();
@@ -122,7 +155,8 @@ public final class LateFoodRecoveryGameTest implements FabricClientGameTest {
             log.info("LATE_FOOD_CASE far={} east={} elapsed={} resumed={} verified={} state={} outcome={} delta={}",
                     far, east[0], snap.activeWorldTick() - start, resumed[0], serverVerified, state,
                     snap.lastTaskOutcome(), snap.lastTaskConfirmedDelta());
-            if (east[0] < (far ? 60 : 8) || !resumed[0] || !serverVerified || state.phase() != Phase.SUCCEEDED
+            if ((!delayedSupply && east[0] < (far ? 60 : 8)) || !resumed[0]
+                    || !serverVerified || state.phase() != Phase.SUCCEEDED
                     || !"GOAL_REACHED_AT_HOME".equals(state.reason()) || state.currentCount() != 1
                     || snap.lastTaskOutcome() != TaskOutcome.COMPLETED_CONFIRMED
                     || !Integer.valueOf(1).equals(snap.lastTaskConfirmedDelta())
@@ -131,7 +165,7 @@ public final class LateFoodRecoveryGameTest implements FabricClientGameTest {
                     || ctx.computeOnClient(c -> core.foodSurvival().isBusy())) {
                 throw new AssertionError("Late food recovery far=" + far + " " + state + " " + snap);
             }
-            log.info("LATE_FOOD_RECOVERY_PASS far={}", far);
+            log.info("LATE_FOOD_RECOVERY_PASS far={} case={}", far, test);
         }
     }
 }
