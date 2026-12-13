@@ -931,7 +931,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         for (var pending : drops.pendingDrops.values()) {
             pending.touchUntil = 0;
             pending.destination = null;
-            if (!pending.abandonedUnsafe) pending.attempts = 0;
+            if (!pending.abandonedUnsafe) pending.resetRouteFailures();
             recentGatherBreaks.put(pending.origin, tick + PICKUP_EVIDENCE_TICKS);
         }
         for (var receipt : pendingGatherPickups) recentGatherBreaks.put(receipt.origin(), tick + PICKUP_EVIDENCE_TICKS);
@@ -1028,11 +1028,11 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
                 if (routedDrop != null && (drop == null || !routedDrop.equals(drop.getUUID()))) {
                     if (nativeNav.isActive()) nativeNav.cancelSafe("GOAL_PICKUP_ENDED");
                     routedDrop = null;
-            routedCluster = Set.of();
-            safeStep = null;
-            hurdlePlan = null;
-            suspendedResumptionHint = null;
-            releaseHurdleKeys();
+                    routedCluster = Set.of();
+                    safeStep = null;
+                    hurdlePlan = null;
+                    suspendedResumptionHint = null;
+                    releaseHurdleKeys();
                 }
                 if (drop != null) {
                     boolean interruptApproach = routedDrop == null && nativeNav.isActive()
@@ -2225,7 +2225,9 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
                         idleTracker.active(tick);
                         return StepTickResult.RUNNING;
                     }
-                    if (result == NativeBaritoneNavigator.Result.FAILED) pending.attempts++;
+                    if (result == NativeBaritoneNavigator.Result.FAILED
+                            && !pending.recordLocalFailure(nativeNav.lastFailure()))
+                        return StepTickResult.failed(nativeNav.lastFailure());
                 } else {
                     for (var other : nearbyDrops(gatherItem)) {
                         var p = drops.pendingDrops.get(other.getUUID());
@@ -2238,7 +2240,9 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
                             idleTracker.active(tick);
                             return StepTickResult.RUNNING;
                         }
-                        if (result == NativeBaritoneNavigator.Result.FAILED) pending.attempts++;
+                        if (result == NativeBaritoneNavigator.Result.FAILED
+                                && !pending.recordLocalFailure(nativeNav.lastFailure()))
+                            return StepTickResult.failed(nativeNav.lastFailure());
                         break;
                     }
                 }
@@ -2251,9 +2255,9 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
                     idleTracker.active(tick);
                     return StepTickResult.RUNNING;
                 }
-                if (navResult == NativeBaritoneNavigator.Result.FAILED) {
-                    pending.attempts++;
-                }
+                if (navResult == NativeBaritoneNavigator.Result.FAILED
+                        && !pending.recordLocalFailure(nativeNav.lastFailure()))
+                    return StepTickResult.failed(nativeNav.lastFailure());
             }
         }
         routedDrop = null;
@@ -2294,6 +2298,10 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
                 pending.abandonedUnsafe = true;
                 return StepTickResult.RUNNING;
             }
+            // A descent proof applies only to its landing, never to an unrelated deeper cell.
+            goals = descentPlan.kind() == PickupDescentPolicy.PlanKind.SAME_LEVEL
+                    ? goals.stream().filter(p -> p.y() >= departure.getY() - 1).toList()
+                    : List.of(toPoint(descentPlan.landingCell()));
             Point playerCell = toPoint(departure);
             List<Point> navGoals = goals.size() > 1
                     ? goals.stream().filter(g -> !g.equals(playerCell)).toList()
@@ -2325,9 +2333,11 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
             final Set<UUID> legCluster = clusterIds;
             java.util.function.Predicate<Point> arrived = (scaffoldOverride || pending.attempts > 0)
                     ? legGoals::contains
-                    : cell -> legGoals.contains(cell) && (!item.isAlive() || PickupTerrain.touching(client, item));
+                    : cell -> legGoals.contains(cell) && (legCluster.isEmpty()
+                            ? !item.isAlive() || PickupTerrain.touching(client, item)
+                            : allAliveClusterTouched(legCluster));
             pending.retargets++;
-            if (!legGoals.isEmpty() && nativeNav.startLeg("GOAL_PICKUP", legGoals, arrived,
+            if (nativeNav.startLeg("GOAL_PICKUP", legGoals, arrived,
                     tick, 40, scaffoldOverride)) {
                 routedDrop = item.getUUID();
                 routedCluster = legCluster;
@@ -2337,13 +2347,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
                     scaffoldReturnStartedTick = 0;
                 }
             } else {
-                pending.attempts++;
-                String fail = nativeNav.lastFailure() == null ? "PICKUP_PATH_REJECTED" : nativeNav.lastFailure();
-                if (!NativeBaritoneNavigator.globalFailure(fail) && pending.attempts >= 2) {
-                    pending.abandonedUnsafe = true;
-                    return StepTickResult.RUNNING;
-                }
-                return StepTickResult.failed(fail);
+                return StepTickResult.failed(nativeNav.lastFailure() == null ? "PICKUP_PATH_REJECTED" : nativeNav.lastFailure());
             }
             return StepTickResult.RUNNING;
         }
@@ -2352,7 +2356,8 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
                 && item.blockPosition().getY() >= client.player.blockPosition().getY() - 1
                 && startExcavation(source, tick, item.blockPosition())) {
             pending.excavations++;
-        } else if ("CALC_FAILED".equals(nativeNav.lastFailure())) {
+        } else if (pending.exhaustedLocalPath()) {
+            Flight.event("Rejected", "goal.pickup", "origin", pending.origin, "reason", "LOCAL_CALC_FAILED");
             pending.abandonedUnsafe = true;
         } else {
             return StepTickResult.failed("PICKUP_RETRY_EXHAUSTED");

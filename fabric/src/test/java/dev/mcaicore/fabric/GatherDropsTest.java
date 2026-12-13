@@ -75,6 +75,30 @@ final class GatherDropsTest {
     }
 
     @Test
+    void onlyRepeatedLocalFailureOfThisDropEndingInCalcFailureCanReleaseItsRoute() {
+        var first = new GatherDrops.Pending(block, 0, 0);
+        var second = new GatherDrops.Pending(block.east(), 0, 0);
+        assertTrue(first.recordLocalFailure("STOPPED_WITHOUT_VERIFIED_ARRIVAL"));
+        assertFalse(first.exhaustedLocalPath());
+        assertTrue(first.recordLocalFailure("CALC_FAILED"));
+        assertTrue(first.exhaustedLocalPath());
+        assertFalse(second.exhaustedLocalPath());
+        assertTrue(second.recordLocalFailure("CALC_FAILED"));
+        assertTrue(second.recordLocalFailure("STALLED"));
+        assertFalse(second.exhaustedLocalPath());
+        for (String code : new String[]{"PLAYER_OUTSIDE_TRAVEL_BOUNDS", "PATH_OUTSIDE_TRAVEL_BOUNDS",
+                "GOAL_IN_PROTECTED_AREA", "PATH_IN_PROTECTED_AREA", "TOKEN_OR_EPOCH_INVALIDATED",
+                "NO_PICKUP_EXIT", "NO_SAFE_GOAL", "FOREIGN_GOAL_DETECTED", "BARITONE_CANCELED", null}) {
+            assertFalse(first.recordLocalFailure(code));
+            assertFalse(first.exhaustedLocalPath());
+            assertEquals(2, first.attempts);
+        }
+        first.resetRouteFailures();
+        assertEquals(0, first.attempts);
+        assertFalse(first.exhaustedLocalPath());
+    }
+
+    @Test
     void vanillaTraversalRequiresConnectedStepsAndClearHeadroom() {
         var home = block.east(2).above(2);
         var stair = block.east().above();

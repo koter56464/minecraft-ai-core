@@ -21,14 +21,32 @@ final class GatherDrops {
         int preexisting;
         int attempts, retargets, excavations;
         long landingUntil, touchUntil;
-        // Only a positively unsafe local descent may release the reservation.
+        // A rejected route start or a failure on a different drop cannot release this reservation.
         boolean abandonedUnsafe;
+        private boolean lastLegCalcFailed;
         Vec3 destination;
 
         Pending(BlockPos origin, int preexisting, long now) {
             this.origin = origin;
             this.preexisting = preexisting;
             landingUntil = now + 25;
+        }
+
+        boolean recordLocalFailure(String reason) {
+            lastLegCalcFailed = "CALC_FAILED".equals(reason);
+            if (!lastLegCalcFailed && !"STOPPED_WITHOUT_VERIFIED_ARRIVAL".equals(reason)
+                    && !"PLANNING_TIMEOUT".equals(reason) && !"STALLED".equals(reason)) return false;
+            attempts++;
+            return true;
+        }
+
+        boolean exhaustedLocalPath() {
+            return attempts >= 2 && lastLegCalcFailed;
+        }
+
+        void resetRouteFailures() {
+            attempts = 0;
+            lastLegCalcFailed = false;
         }
     }
 

@@ -150,9 +150,10 @@ final class PickupTerrain {
                 bestScore = score;
                 bestCovered.addAll(cellCovered);
             }
-            if (score == bestScore) {
+            // Tied cells can cover different drops. Only keep alternatives for the
+            // same group so that arrival never requires touching the union of two tours.
+            if (score == bestScore && cellCovered.equals(bestCovered)) {
                 shared.add(g);
-                bestCovered.addAll(cellCovered);
             }
         }
         return shared.isEmpty()
