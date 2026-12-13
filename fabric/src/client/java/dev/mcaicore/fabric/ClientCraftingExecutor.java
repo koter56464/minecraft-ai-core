@@ -434,11 +434,17 @@ final class ClientCraftingExecutor {
         long aimCall = Flight.attempt("ClientCraftingExecutor.lookAt");
         lookAt(hit.getLocation());
         Flight.returned("ClientCraftingExecutor.lookAt", aimCall);
+        placeSelectedBlock(hit);
+    }
+
+    net.minecraft.world.InteractionResult placeSelectedBlock(BlockHitResult hit) {
+        String item = itemIdOf(client.player.getMainHandItem());
         int before = countItemInInventory(item);
-        long call8 = Flight.attempt("ClientCraftingExecutor.useItemOn", "block", hit.getBlockPos());
-        client.gameMode.useItemOn(client.player, InteractionHand.MAIN_HAND, hit);
-        Flight.returned("ClientCraftingExecutor.useItemOn", call8);
-        observeChange(item, before);
+        long call = Flight.attempt("ClientCraftingExecutor.useItemOn", "block", hit.getBlockPos());
+        var result = client.gameMode.useItemOn(client.player, InteractionHand.MAIN_HAND, hit);
+        Flight.returned("ClientCraftingExecutor.useItemOn", call);
+        if (result.consumesAction()) observeChange(item, before);
+        return result;
     }
 
     void lookAt(Vec3 target) {

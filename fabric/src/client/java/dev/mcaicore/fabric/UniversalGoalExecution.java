@@ -2071,7 +2071,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
             Vec3 hitPos = Vec3.atBottomCenterOf(placeAt);
             lookAt(hitPos);
             BlockHitResult hit = new BlockHitResult(hitPos, Direction.UP, support, false);
-            var result = client.gameMode.useItemOn(client.player, net.minecraft.world.InteractionHand.MAIN_HAND, hit);
+            var result = crafting.placeSelectedBlock(hit);
             if (result.consumesAction()) {
                 temporaryPlacedBlocks.addLast(placeAt.immutable());
                 Flight.event("PlacementAttempt", "scaffold", "pos", placeAt);
