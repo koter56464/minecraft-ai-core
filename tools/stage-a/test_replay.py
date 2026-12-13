@@ -2,9 +2,11 @@ import gzip
 import hashlib
 import json
 from pathlib import Path
+import re
 import tempfile
 import unittest
 import replay as r
+import verify
 
 
 class ReplayTests(unittest.TestCase):
@@ -26,6 +28,32 @@ class ReplayTests(unittest.TestCase):
         self.file.write_bytes(blob)
         self.manifest["segments"]=[dict(file=self.file.name,first=1,last=len(self.rows),
                                         size=len(blob),sha256=hashlib.sha256(blob).hexdigest())]
+
+    def test_v2_declares_literal_flight_events(self):
+        here = Path(__file__).resolve().parent
+        kinds = json.loads((here / "event-v2.schema.json").read_text(encoding="utf8"))["properties"]["kind"]["enum"]
+        emitted = set()
+        for folder in ["src/main/java", "fabric/src/client/java"]:
+            sources = list((here.parents[1] / folder).rglob("*.java"))
+            self.assertTrue(sources, folder)
+            for path in sources:
+                emitted.update(re.findall(r'\bFlight\.(?:event|linked)\(\s*"([^"]+)"', path.read_text(encoding="utf8")))
+        self.assertIn("DecisionTrace", emitted)
+        self.assertEqual(emitted - set(kinds), set())
+        self.assertEqual(len(kinds), len(set(kinds)))
+
+    def test_v2_unknown_kind_fails_verification(self):
+        scope = dict(sessionRef=1, generation=1, life=1, missionId=0, taskId=0,
+                     taskTokenId=0, epoch=1, owner="NONE", routeLeg=0)
+        for row in self.rows:
+            row.update(producer="client", scope=scope, worldTick=1, parentSeq=None, decisionId=None,
+                       actionId=None, attemptId=None, observationId=None)
+        self.rows[0].update(kind="UnregisteredEvent", payload={})
+        self.rows[1].update(kind="RecordingClosed", payload=dict(dropped=0, faults=0))
+        self.manifest.update(failure=None, dropped=0)
+        self.flush()
+        (self.root / "manifest.json").write_text(json.dumps(self.manifest), encoding="utf8")
+        self.assertEqual(verify.verify(self.root)["violations"], [[1, "envelope"]])
 
     def test_loss_invalidates_state_until_keyframe(self):
         state=r.State()
