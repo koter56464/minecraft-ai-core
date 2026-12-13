@@ -123,6 +123,26 @@ final class GatherDropsTest {
     }
 
     @Test
+    void recoveryRequiresTheActualLandingAndNeverResetsTheRetargetCap() {
+        var pending = new GatherDrops.Pending(block, 0, 0);
+        pending.retargets = 2;
+        pending.recordLocalFailure("STOPPED_WITHOUT_VERIFIED_ARRIVAL");
+        pending.recordLocalFailure("STOPPED_WITHOUT_VERIFIED_ARRIVAL");
+        pending.recoveringAt(block.east());
+        assertFalse(pending.settlingAfterRecovery(block, 10));
+        assertEquals(2, pending.attempts);
+        assertTrue(pending.settlingAfterRecovery(block.east(), 11));
+        assertTrue(pending.settlingAfterRecovery(block.east(), 15));
+        assertFalse(pending.settlingAfterRecovery(block.east(), 16));
+        assertEquals(0, pending.attempts);
+        assertEquals(2, pending.retargets);
+        assertEquals(1, pending.excavations);
+        pending.recordLocalFailure("CALC_FAILED");
+        assertFalse(pending.settlingAfterRecovery(block.east(), 17));
+        assertEquals(1, pending.attempts);
+    }
+
+    @Test
     void onlyRepeatedLocalFailureOfThisDropEndingInCalcFailureCanReleaseItsRoute() {
         var first = new GatherDrops.Pending(block, 0, 0);
         var second = new GatherDrops.Pending(block.east(), 0, 0);

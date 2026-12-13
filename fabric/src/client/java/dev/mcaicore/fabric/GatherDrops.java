@@ -26,6 +26,24 @@ final class GatherDrops {
         boolean abandonedUnsafe;
         private boolean lastLegCalcFailed;
         Vec3 destination;
+        private BlockPos recoveryLanding;
+        private long settleUntil;
+
+        void recoveringAt(BlockPos landing) {
+            excavations++;
+            recoveryLanding = landing.immutable();
+        }
+
+        // A flow-through leg ends at the cell boundary. Give vanilla motion and
+        // replication a few ticks before spending another try on the changed route.
+        boolean settlingAfterRecovery(BlockPos player, long tick) {
+            if (player.equals(recoveryLanding)) {
+                recoveryLanding = null;
+                settleUntil = tick + 5;
+                resetRouteFailures();
+            }
+            return tick < settleUntil;
+        }
 
         Pending(BlockPos origin, int preexisting, long now) {
             this.origin = origin;

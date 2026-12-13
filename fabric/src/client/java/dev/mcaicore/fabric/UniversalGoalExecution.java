@@ -357,19 +357,27 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         }
         BlockPos player = client.player.blockPosition();
         BlockPos home = world.recordedHome();
-        BlockPos last = home;
-        double trail = 0;
-        for (BlockPos point : homeTrail) {
-            trail += Math.sqrt(last.distSqr(point));
-            last = point;
-        }
-        trail += Math.sqrt(last.distSqr(player));
+        int trail = returnDistance(home, homeTrail, player);
         var budget = MiningBudget.estimate(tier, step.targetAmount(), isOre(step.gatherSource()), radius,
-                (int) Math.ceil(trail), Math.max(0, home.getY() - player.getY()), qualified, all,
+                trail, Math.max(0, home.getY() - player.getY()), qualified, all,
                 client.player.getFoodData().getFoodLevel(), configSupplier.get().autoEatFoodThreshold(),
                 FoodPolicy.calculateCleanFoodScore(world.collectPlayerFoodCandidates()));
         log.info("MCAICORE mining_budget item={} estimate={} reserve={}", step.outputItem(), budget, budget.reserveTarget());
         return budget;
+    }
+
+    /** Count only the current excursion. Do not spend the previous trip's food again
+     * after reaching the HOME area. This estimate never edits the navigation trail. */
+    static int returnDistance(BlockPos home, Iterable<BlockPos> trail, BlockPos player) {
+        BlockPos last = home;
+        double distance = 0;
+        for (BlockPos point : trail) {
+            distance = point.distSqr(home) <= 36 ? Math.sqrt(point.distSqr(home))
+                    : distance + Math.sqrt(last.distSqr(point));
+            last = point;
+        }
+        if (player.distSqr(home) <= 36) return (int) Math.ceil(Math.sqrt(player.distSqr(home)));
+        return (int) Math.ceil(distance + Math.sqrt(last.distSqr(player)));
     }
 
     private static int usableCuts(ItemStack tool) {
@@ -2372,6 +2380,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         }
         idleTracker.active(tick);
         pending.touchUntil = 0;
+        if (pending.settlingAfterRecovery(client.player.blockPosition(), tick)) return StepTickResult.RUNNING;
         if (pending.attempts < 2 && pending.retargets < 6) {
             var goals = PickupTerrain.goals(client, item);
             if (!goals.isEmpty()) {
@@ -2429,7 +2438,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
             boolean scaffoldOverride = descentPlan.kind() == PickupDescentPolicy.PlanKind.SCAFFOLD_EXIT;
             final List<Point> legGoals = navGoals;
             final Set<UUID> legCluster = clusterIds;
-            java.util.function.Predicate<Point> arrived = (scaffoldOverride || pending.attempts > 0)
+            java.util.function.Predicate<Point> arrived = scaffoldOverride
                     ? legGoals::contains
                     : cell -> legGoals.contains(cell) && (legCluster.isEmpty()
                             ? !item.isAlive() || PickupTerrain.touching(client, item)
@@ -2453,7 +2462,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         if (isOre(source) && pending.excavations < 1 && item.distanceToSqr(client.player) <= 16
                 && item.blockPosition().getY() >= client.player.blockPosition().getY() - 1
                 && startExcavation(source, tick, item.blockPosition())) {
-            pending.excavations++;
+            pending.recoveringAt(excavationLanding);
         } else if (pending.exhaustedLocalPath()) {
             Flight.event("Rejected", "goal.pickup", "origin", pending.origin, "reason", "LOCAL_CALC_FAILED");
             drops.abandon(pending, item.blockPosition());
