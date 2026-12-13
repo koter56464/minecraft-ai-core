@@ -11,14 +11,15 @@ import org.slf4j.LoggerFactory;
 public final class StationaryOakGameTest implements FabricClientGameTest {
     @Override public void runTest(ClientGameTestContext ctx) {
         try {
-            checkTree(ctx, false);
-            checkTree(ctx, true);
+            checkTree(ctx, false, false);
+            checkTree(ctx, true, false);
+            checkTree(ctx, true, true);
         } finally {
             ctx.restoreDefaultGameOptions();
         }
     }
 
-    private static void checkTree(ClientGameTestContext ctx, boolean protect) {
+    private static void checkTree(ClientGameTestContext ctx, boolean protect, boolean duringBreak) {
         var core = GameplayTestSupport.core();
         try (var world = ctx.worldBuilder().create()) {
             var base = GameplayTestSupport.ready(ctx, world, core).east(5);
@@ -38,10 +39,10 @@ public final class StationaryOakGameTest implements FabricClientGameTest {
             try {
                 ctx.runOnClient(c -> {
                     core.guiController().resetDefaults();
-                    if (protect) core.worldKnowledge().addProtectedZone(new WorldKnowledgeStore.ProtectedZone(
+                    if (protect && !duringBreak) core.worldKnowledge().addProtectedZone(new WorldKnowledgeStore.ProtectedZone(
                             c.level.dimension().identifier().toString(), base.above(2), 1, "canopy"));
                     if (core.worldProtection().inspectHarvestTarget(base, true).protectedCell()
-                            || core.worldProtection().inspectHarvestTarget(base.above(), true).protectedCell() != protect) {
+                            || core.worldProtection().inspectHarvestTarget(base.above(), true).protectedCell() != (protect && !duringBreak)) {
                         throw new AssertionError("Invalid tree protection fixture");
                     }
                 });
@@ -49,6 +50,12 @@ public final class StationaryOakGameTest implements FabricClientGameTest {
                 GameplayTestSupport.command(ctx, "mcaicore-c4 oak 16");
                 ctx.waitFor(c -> core.taskSnapshot().activeTaskId() != null, 60);
                 String task = ctx.computeOnClient(c -> core.taskSnapshot().activeTaskId());
+                if (duringBreak) {
+                    ctx.waitFor(c -> c.gameMode.isDestroying() && c.gameMode.getDestroyStage() >= 1, 120);
+                    ctx.runOnClient(c -> core.worldKnowledge().addProtectedZone(new WorldKnowledgeStore.ProtectedZone(
+                            c.level.dimension().identifier().toString(), base.above(2), 1, "canopy")));
+                    ctx.waitTick();
+                }
                 ctx.waitFor(c -> {
                     var snap = core.taskSnapshot();
                     if (snap.baritone().issued() || snap.baritone().pathing() || start.distanceTo(c.player.position()) > .001)
@@ -60,7 +67,7 @@ public final class StationaryOakGameTest implements FabricClientGameTest {
                 server.waitFor(s -> s.overworld().getBlockState(base.above()).is(Blocks.OAK_LOG) == protect
                         && s.overworld().getBlockState(base).is(Blocks.OAK_LOG), 20);
                 LoggerFactory.getLogger(StationaryOakGameTest.class).info(
-                        "P01_C4 upperProtected={} firstLogBroken={} movement=0", protect, !protect);
+                        "P01_C4 upperProtected={} firstLogBroken={} movement=0 duringBreak={}", protect, !protect, duringBreak);
             } finally {
                 if (protect) ctx.runOnClient(c -> core.worldKnowledge().clearProtectedZones());
             }

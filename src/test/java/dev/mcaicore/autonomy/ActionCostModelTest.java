@@ -51,6 +51,17 @@ final class ActionCostModelTest {
     }
 
     @Test
+    void scoringAPreviewDoesNotPruneFailureHistory() {
+        var map = new FailureCooldownMap<String>();
+        map.recordFailure("ore", 100);
+        assertEquals(map.successProbability("ore", 120), map.peekSuccessProbability("ore", 120));
+        assertEquals(1.0, map.peekSuccessProbability("ore", 1500));
+        assertEquals(1, map.size());
+        assertEquals(1.0, map.successProbability("ore", 1500));
+        assertEquals(0, map.size());
+    }
+
+    @Test
     void idleTrackerRunLengthEncodesContiguousIdleStreaks() {
         List<String> events = new ArrayList<>();
         Flight.attach(new Flight.Sink() {

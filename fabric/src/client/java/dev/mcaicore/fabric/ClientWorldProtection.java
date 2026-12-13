@@ -193,6 +193,16 @@ final class ClientWorldProtection {
 
     /** Full protection verdict for harvesting/breaking or modifying blocks at {@code target}. */
     ProtectionPolicy.Verdict inspectHarvestTarget(BlockPos target, boolean structureProtectionEnabled) {
+        return inspectHarvestTarget(target, structureProtectionEnabled, true);
+    }
+
+    /** Same protection rules, without updating persistent knowledge while evaluating alternatives. */
+    ProtectionPolicy.Verdict previewHarvestTarget(BlockPos target, boolean structureProtectionEnabled) {
+        return inspectHarvestTarget(target, structureProtectionEnabled, false);
+    }
+
+    private ProtectionPolicy.Verdict inspectHarvestTarget(BlockPos target, boolean structureProtectionEnabled,
+                                                           boolean remember) {
         if (client.level == null || target == null) return ProtectionPolicy.Verdict.SAFE;
         boolean portal = isPortalBlock(client.level.getBlockState(target))
                 || isPortalBlock(client.level.getBlockState(target.above()));
@@ -222,10 +232,10 @@ final class ClientWorldProtection {
                     BlockEntity be = entry.getValue();
                     if (isStorageBlockEntity(be)) {
                         if (distSq <= STORAGE_PROTECT_RADIUS_SQ) storageBe++;
-                        if (knowledge != null) knowledge.rememberStorage(dim, bePos);
+                        if (remember && knowledge != null) knowledge.rememberStorage(dim, bePos);
                     } else if (isUtilityBlockEntity(be)) {
                         utilityBe++;
-                        if (knowledge != null && be instanceof AbstractFurnaceBlockEntity) {
+                        if (remember && knowledge != null && be instanceof AbstractFurnaceBlockEntity) {
                             knowledge.rememberFurnace(dim, bePos);
                         }
                     }
@@ -265,7 +275,7 @@ final class ClientWorldProtection {
                         utilityBe++;
                     }
                     if (state.is(Blocks.CRAFTING_TABLE)) {
-                        if (knowledge != null) knowledge.rememberCraftingTable(dim, probe);
+                        if (remember && knowledge != null) knowledge.rememberCraftingTable(dim, probe);
                         // Don't treat a lone player-placed crafting table as a village, count as crafted feature.
                         craftedBlocks++;
                     } else if (isDoorOrGlass(state)) {

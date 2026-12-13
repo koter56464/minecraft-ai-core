@@ -4,6 +4,8 @@ import baritone.api.BaritoneAPI;
 import com.mojang.blaze3d.platform.InputConstants;
 import dev.mcaicore.ControlManager.HumanHold;
 import dev.mcaicore.ControlOwner;
+import dev.mcaicore.TaskOutcome;
+import dev.mcaicore.autonomy.UniversalGoalMission.Phase;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
@@ -12,11 +14,13 @@ import java.util.Map;
 import java.util.UUID;
 import net.fabricmc.fabric.api.client.gametest.v1.FabricClientGameTest;
 import net.fabricmc.fabric.api.client.gametest.v1.context.ClientGameTestContext;
+import net.fabricmc.fabric.api.client.gametest.v1.context.TestSingleplayerContext;
 import net.minecraft.core.BlockPos;
 import net.minecraft.world.Difficulty;
 import net.minecraft.world.entity.animal.cow.Cow;
 import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.Item;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
@@ -48,7 +52,7 @@ public final class P0AcceptanceGameTest implements FabricClientGameTest {
             runCheck(failures, "V7_SUSTAINED_THROUGHPUT", () -> scenarioV7SustainedThroughput(ctx));
             runCheck(failures, "V8_HUMAN_F8_F9", () -> scenarioV8HumanF8F9(ctx));
         } finally {
-            BaritoneAPI.getSettings().freeLook.value = true;
+            ctx.runOnClient(c -> BaritoneAPI.getSettings().freeLook.value = true);
             ctx.restoreDefaultGameOptions();
         }
         if (!failures.isEmpty()) {
@@ -225,6 +229,37 @@ public final class P0AcceptanceGameTest implements FabricClientGameTest {
         }
     }
 
+    private static void assertGatherExit(ClientGameTestContext ctx, TestSingleplayerContext world, String scenario,
+                                         String taskId, Item item, int amount, List<BlockPos> broken, BlockPos home) {
+        var core = GameplayTestSupport.core();
+        ctx.runOnClient(c -> {
+            var state = core.universalGoal().state();
+            var snap = core.taskSnapshot();
+            int owned = c.player.getInventory().countItem(item);
+            LOG.info("P01_EXIT {} phase={} reason={} lease={} confirmedDelta={} owned={} home={} player={} active={}",
+                    scenario, state.phase(), state.reason(), snap.lastTaskOutcome(), snap.lastTaskConfirmedDelta(),
+                    owned, home, c.player.blockPosition(), snap.activeTaskId() != null);
+            // The generic task lease uses the oak ledger. A client goal is not a provenance claim.
+            if (taskId == null || !taskId.equals(snap.lastTaskId()) || snap.activeTaskId() != null
+                    || (snap.lastTaskOutcome() != TaskOutcome.COMPLETED_UNCONFIRMED
+                        && snap.lastTaskOutcome() != TaskOutcome.COMPLETED_CONFIRMED)
+                    || state.phase() != Phase.SUCCEEDED || !"GOAL_REACHED_AT_HOME".equals(state.reason())
+                    || state.targetCount() != amount || state.currentCount() != amount || owned != amount
+                    || !home.equals(core.recordedMissionHome()) || !home.equals(c.player.blockPosition())
+                    || !c.player.onGround() || c.gameMode.isDestroying() || snap.baritone().issued() || snap.baritone().pathing()
+                    || !broken.stream().allMatch(pos -> c.level.getBlockState(pos).isAir())) {
+                throw new AssertionError(scenario + " exit inconsistent with goal or world: " + state + " " + snap);
+            }
+        });
+        world.getConnection().waitForServerboundPackets();
+        world.getServer().waitFor(s -> {
+            var p = s.getPlayerList().getPlayers().getFirst();
+            return p.getInventory().countItem(item) == amount && home.equals(p.blockPosition()) && p.onGround()
+                    && broken.stream().allMatch(pos -> p.level().getBlockState(pos).isAir());
+        }, 20);
+        LOG.info("P01_SERVER_VERIFIED {} blocks={} owned={} atHome=true", scenario, broken.size(), amount);
+    }
+
     private void scenarioV3AUpperLogs(ClientGameTestContext ctx) {
         var core = GameplayTestSupport.core();
         try (var world = ctx.worldBuilder().adjustSettings(s -> s.setDifficulty(Difficulty.NORMAL)).create()) {
@@ -248,19 +283,25 @@ public final class P0AcceptanceGameTest implements FabricClientGameTest {
             int start = ctx.computeOnClient(c -> c.player.tickCount);
             GameplayTestSupport.command(ctx, "mcaicore goal oak_log 5 24");
             ctx.waitFor(c -> core.universalGoal().active(), 60);
+            String task = ctx.computeOnClient(c -> core.taskSnapshot().activeTaskId());
             Map<BlockPos, Boolean> broken = new LinkedHashMap<>();
             for (int y = 100; y <= 104; y++) broken.put(new BlockPos(5, y, 0), false);
             for (int y = 100; y <= 102; y++) broken.put(new BlockPos(16, y, 0), false);
             List<String> order = new ArrayList<>();
             int[] firstBreak = {-1};
+            int[] lastBreak = {-1};
+            var initial = new Vec3(.5, 100, .5);
             for (int i = 0; i < 400; i++) {
                 ctx.waitTick();
                 boolean done = ctx.computeOnClient(c -> {
+                    if (firstBreak[0] < 0 && c.player.position().distanceTo(initial) > .001)
+                        throw new AssertionError("Moved before the reachable first log");
                     for (var e : broken.entrySet()) {
                         if (!e.getValue() && c.level.getBlockState(e.getKey()).isAir()) {
                             e.setValue(true);
                             int dt = c.player.tickCount - start;
                             if (firstBreak[0] < 0) firstBreak[0] = dt;
+                            lastBreak[0] = dt;
                             order.add(e.getKey().getX() + "," + e.getKey().getY() + "@" + dt);
                         }
                     }
@@ -273,6 +314,11 @@ public final class P0AcceptanceGameTest implements FabricClientGameTest {
             LOG.info("P0_METRIC scenario=D2_UPPER_LOGS nearBroken={}/5 farBroken={}/3 firstBreakTick={} order={}",
                     near, far, firstBreak[0], order);
             if (near != 5 || far != 0) throw new AssertionError("Expected near=5/5, far=0/3, got near=" + near + " far=" + far);
+            if (lastBreak[0] > 89) throw new AssertionError("Slower than the reference five-log run: " + order);
+            assertGatherExit(ctx, world, "D2", task, Items.OAK_LOG, 5,
+                    broken.keySet().stream().filter(p -> p.getX() == 5).toList(), new BlockPos(0, 100, 0));
+            server.waitFor(s -> broken.keySet().stream().filter(p -> p.getX() == 16).allMatch(p ->
+                    s.overworld().getBlockState(p).is(net.minecraft.world.level.block.Blocks.OAK_LOG)), 20);
         }
     }
 
@@ -301,6 +347,7 @@ public final class P0AcceptanceGameTest implements FabricClientGameTest {
             int start = ctx.computeOnClient(c -> c.player.tickCount);
             GameplayTestSupport.command(ctx, "mcaicore goal coal 6 16");
             ctx.waitFor(c -> core.universalGoal().active(), 60);
+            String task = ctx.computeOnClient(c -> core.taskSnapshot().activeTaskId());
             Map<BlockPos, Boolean> broken = new LinkedHashMap<>();
             for (BlockPos p : blocks) broken.put(p, false);
             List<Integer> breakTicks = new ArrayList<>();
@@ -348,6 +395,14 @@ public final class P0AcceptanceGameTest implements FabricClientGameTest {
             sortedGaps.sort(Integer::compareTo);
             int medianGap = sortedGaps.get(sortedGaps.size() / 2);
             if (medianGap > 10) throw new AssertionError("Post-break median gap too high: " + medianGap + "t gaps=" + gaps);
+            var intervals = new ArrayList<Integer>();
+            for (int i = 1; i < breakTicks.size(); i++) intervals.add(breakTicks.get(i) - breakTicks.get(i - 1));
+            LOG.info("P01_D3 breakIntervals={} firstProgressGaps={}", intervals, gaps);
+            if (gaps.size() != blocks.size() - 1 || gaps.stream().anyMatch(gap -> gap < 6 || gap > 7)
+                    || intervals.stream().anyMatch(interval -> interval < 17 || interval > 18)) {
+                throw new AssertionError("D3 cadence including final block: " + intervals + " progress=" + gaps);
+            }
+            assertGatherExit(ctx, world, "D3", task, Items.COAL, 6, blocks, new BlockPos(0, 100, 0));
         }
     }
 
@@ -474,12 +529,14 @@ public final class P0AcceptanceGameTest implements FabricClientGameTest {
             int start = ctx.computeOnClient(c -> c.player.tickCount);
             GameplayTestSupport.command(ctx, "mcaicore goal diamond 1 32");
             ctx.waitFor(c -> core.universalGoal().active(), 60);
-            int[] ore1Break = {-1}, leftPlatform = {-1}, xReversals = {0};
+            String task = ctx.computeOnClient(c -> core.taskSnapshot().activeTaskId());
+            int[] ore1Break = {-1}, leftPlatform = {-1}, xReversals = {0}, minY = {100};
             double[] prevDx = {0.0};
             for (int i = 0; i < 360; i++) {
                 ctx.waitTick();
                 boolean done = ctx.computeOnClient(c -> {
                     int rel = c.player.tickCount - start;
+                    minY[0] = Math.min(minY[0], c.player.getBlockY());
                     if (ore1Break[0] < 0 && c.level.getBlockState(new BlockPos(4, 99, 0)).isAir()) ore1Break[0] = rel;
                     if (ore1Break[0] >= 0) {
                         if (leftPlatform[0] < 0 && c.player.getX() < -3.0) leftPlatform[0] = rel - ore1Break[0];
@@ -501,6 +558,10 @@ public final class P0AcceptanceGameTest implements FabricClientGameTest {
             if (xReversals[0] > 0 || diamonds < 1) {
                 throw new AssertionError("Expected fail-fast with 0 reversals & recovery via ore2: reversals=" + xReversals[0] + " diamonds=" + diamonds);
             }
+            if (ore1Break[0] < 0 || leftPlatform[0] < 0 || minY[0] < 100)
+                throw new AssertionError("V5B did not safely leave the platform toward ore 2");
+            assertGatherExit(ctx, world, "V5B", task, Items.DIAMOND, 1,
+                    List.of(new BlockPos(4, 99, 0), new BlockPos(-24, 100, 0)), new BlockPos(1, 100, 0));
         }
     }
 
@@ -663,13 +724,13 @@ public final class P0AcceptanceGameTest implements FabricClientGameTest {
             int remainingBefore = ctx.computeOnClient(c -> countCoalOres(c));
             ctx.waitTicks(20);
             int remainingAfter = ctx.computeOnClient(c -> countCoalOres(c));
-            if (remainingAfter != remainingBefore || core.universalGoal().active()) {
+            if (remainingAfter != remainingBefore || ctx.computeOnClient(c -> core.universalGoal().active())) {
                 throw new AssertionError("Bot continued mining after F8! before=" + remainingBefore + " after=" + remainingAfter);
             }
             // Press F9 to release emergency stop — old goal MUST NOT revive!
             ctx.getInput().pressKey(InputConstants.KEY_F9);
             ctx.waitTicks(15);
-            if (core.universalGoal().active() || countCoalOres(ctx.computeOnClient(c -> c)) != remainingAfter) {
+            if (ctx.computeOnClient(c -> core.universalGoal().active() || countCoalOres(c) != remainingAfter)) {
                 throw new AssertionError("Old goal revived after F9!");
             }
             LOG.info("P0_METRIC scenario=V8_HUMAN_F8_F9 f8Immediate=true postF8Breaks=0 postF9Revived=false");

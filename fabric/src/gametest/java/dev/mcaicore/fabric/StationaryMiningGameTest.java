@@ -186,7 +186,7 @@ public final class StationaryMiningGameTest implements FabricClientGameTest {
     private static void check(boolean ok, String reason) { if (!ok) throw new AssertionError(reason); }
 
     // Read-only probes keep the same fixture executable on the baseline, without control hooks.
-    private static Object read(Object object, String name) {
+    static Object read(Object object, String name) {
         try {
             var field = object.getClass().getDeclaredField(name);
             field.setAccessible(true);
@@ -218,7 +218,11 @@ public final class StationaryMiningGameTest implements FabricClientGameTest {
             last = c.player.position();
             slot = c.player.getInventory().getSelectedSlot();
         }
-        BlockPos prepared() { return (BlockPos) read(executor, "preparedNextBlock"); }
+        BlockPos prepared() {
+            Object hint = read(executor, "preparedNextBlock");
+            if (hint == null || hint instanceof BlockPos) return (BlockPos) hint;
+            return (BlockPos) read(hint, "pos");
+        }
 
         boolean sample(Minecraft c, List<BlockPos> targets, int amount, MinecraftAiCoreClient core) {
             var here = c.player.position();

@@ -186,11 +186,20 @@ public final class ActionCostModel {
 
         /** Soft probability multiplier in {@code [0.15, 1.0]} that recovers over time. */
         public double successProbability(K key, long tick) {
+            return probability(key, tick, true);
+        }
+
+        /** A speculative score must not reset a candidate's failure history. */
+        public double peekSuccessProbability(K key, long tick) {
+            return probability(key, tick, false);
+        }
+
+        private double probability(K key, long tick, boolean prune) {
             Entry e = entries.get(key);
             if (e == null || e.failures <= 0) return 1.0;
             long elapsed = Math.max(0L, tick - e.lastFailTick);
             if (elapsed > MAX_COOLDOWN_TICKS * 2) {
-                entries.remove(key);
+                if (prune) entries.remove(key);
                 return 1.0;
             }
             return Math.max(0.15, Math.pow(0.55, e.failures));

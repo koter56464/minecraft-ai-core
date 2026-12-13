@@ -429,8 +429,9 @@ final class C4FabricExecution implements C4OakMission.Game {
             }
         }
         // The tree anchor can be outside a protection zone that includes an upper log.
-        if (worldProtection != null && worldProtection.inspectHarvestTargetCached(
-                pos(attacked), configSupplier.get().protectStructures(), tick).protectedCell()) {
+        // A zone or structure can appear during a swing, before the cached verdict expires.
+        if (worldProtection != null && worldProtection.inspectHarvestTarget(
+                pos(attacked), configSupplier.get().protectStructures()).protectedCell()) {
             Flight.event("Rejected", "C4.mine", "block", pos(attacked), "reason", "PROTECTED_CELL");
             return deferTreeExit(tick, TreeExit.UNREACHABLE);
         }

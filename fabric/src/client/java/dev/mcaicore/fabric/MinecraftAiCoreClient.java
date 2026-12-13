@@ -266,6 +266,9 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
         });
         ClientEntityEvents.ENTITY_UNLOAD.register((entity, level) -> {
             if (level == lastLevel && observedDrops != null) observedDrops.onEntityUnloaded(entity);
+            if (level == lastLevel && universalGoalExec != null && entity instanceof net.minecraft.world.entity.item.ItemEntity drop) {
+                universalGoalExec.observeGatherRemoval(drop);
+            }
         });
     }
 

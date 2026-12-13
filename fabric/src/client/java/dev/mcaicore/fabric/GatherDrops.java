@@ -1,10 +1,16 @@
 package dev.mcaicore.fabric;
 
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.function.Predicate;
 import net.minecraft.core.BlockPos;
+import net.minecraft.world.entity.item.ItemEntity;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
 
 /** Step-local client evidence, never a server provenance proof. No actuator, token or entity survives here. */
@@ -30,11 +36,24 @@ final class GatherDrops {
     private final Map<UUID, Integer> baseline = new HashMap<>();
     private final java.util.Set<UUID> taken = new java.util.HashSet<>();
 
+    // A server can merge and pay out a stack before broadcasting its larger size.
+    // Pair only events from the same observation interval. No live entities are retained.
+    private record Removed(ItemStack stack, AABB bounds) {}
+    private record Excess(Receipt primary, ItemStack stack, AABB bounds, int amount) {}
+    private final Map<UUID, Removed> removed = new HashMap<>();
+    private final List<Excess> excess = new ArrayList<>();
+
+    void clearInterval() {
+        removed.clear();
+        excess.clear();
+    }
+
     void clear() {
         attempts.clear();
         pendingDrops.clear();
         baseline.clear();
         taken.clear();
+        clearInterval();
     }
 
     void mining(BlockPos block, long now) {
@@ -67,6 +86,46 @@ final class GatherDrops {
     }
 
     record Receipt(BlockPos origin, int amount) {}
+
+    void removed(UUID id, ItemStack stack, AABB bounds) {
+        if (!stack.isEmpty() && !taken.contains(id)) removed.put(id, new Removed(stack.copy(), bounds));
+    }
+
+    Receipt take(UUID id, ItemStack stack, AABB bounds, int amount) {
+        int count = stack.getCount();
+        var link = pendingDrops.get(id);
+        var receipt = take(id, count, amount);
+        if (receipt != null && amount > count && link.preexisting == 0 && !link.excluded) {
+            excess.add(new Excess(receipt, stack.copy(), bounds, amount - count));
+        }
+        return receipt;
+    }
+
+    Receipt reconcileMerge(int uncredited, Predicate<BlockPos> broken) {
+        try {
+            if (excess.size() != 1) return null;
+            var extra = excess.getFirst();
+            if (uncredited != extra.amount || !broken.test(extra.primary.origin)) return null;
+            UUID candidate = null;
+            // Same search box as vanilla ItemEntity.mergeWithNeighbours.
+            var area = extra.bounds.inflate(.5, 0, .5);
+            for (var entry : removed.entrySet()) {
+                var other = entry.getValue();
+                if (taken.contains(entry.getKey()) || other.stack.getCount() != extra.amount
+                        || !area.intersects(other.bounds)
+                        || !ItemEntity.areMergable(extra.stack, other.stack)) continue;
+                if (candidate != null) return null; // ambiguous
+                candidate = entry.getKey();
+            }
+            if (candidate == null) return null;
+            var link = pendingDrops.get(candidate);
+            if (link == null || link.excluded || link.preexisting != 0 || link.origin.equals(extra.primary.origin)
+                    || !broken.test(link.origin)) return null;
+            return take(candidate, extra.amount, extra.amount);
+        } finally {
+            clearInterval();
+        }
+    }
 
     Receipt take(UUID id, int count, int amount) {
         Pending link = pendingDrops.get(id);

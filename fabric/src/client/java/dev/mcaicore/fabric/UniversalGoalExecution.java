@@ -39,12 +39,15 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.core.SectionPos;
 import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.resources.ResourceKey;
 import net.minecraft.tags.ItemTags;
 import net.minecraft.tags.BlockTags;
 import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.ClipContext;
 import net.minecraft.world.level.ChunkPos;
+import net.minecraft.world.level.GameType;
+import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
@@ -123,7 +126,31 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
     private int singleTargetBudget;
     private final FailureCooldownMap<BlockPos> blockCooldowns = new FailureCooldownMap<>();
     private final DecisionDiagnostics.IdleTracker idleTracker = new DecisionDiagnostics.IdleTracker("goal");
-    private BlockPos preparedNextBlock;
+    private record PreparedBlock(BlockPos pos, BlockState state, ResourceKey<Level> dimension, int playerId,
+                                 Vec3 eye, double range, boolean grounded, GameType mode,
+                                 int slot, int inventoryRevision, int menuRevision, ItemStack hand) {
+        static PreparedBlock capture(Minecraft client, BlockPos pos) {
+            var player = client.player;
+            var inventory = player.getInventory();
+            return new PreparedBlock(pos, client.level.getBlockState(pos), client.level.dimension(), player.getId(),
+                    player.getEyePosition(), player.blockInteractionRange(), player.onGround(), client.gameMode.getPlayerMode(),
+                    inventory.getSelectedSlot(), inventory.getTimesChanged(), player.inventoryMenu.getStateId(),
+                    player.getMainHandItem().copy());
+        }
+
+        boolean current(Minecraft client) {
+            var player = client.player;
+            var inventory = player.getInventory();
+            return dimension.equals(client.level.dimension()) && playerId == player.getId()
+                    && eye.equals(player.getEyePosition()) && range == player.blockInteractionRange()
+                    && grounded == player.onGround() && mode == client.gameMode.getPlayerMode()
+                    && slot == inventory.getSelectedSlot() && inventoryRevision == inventory.getTimesChanged()
+                    && menuRevision == player.inventoryMenu.getStateId() && ItemStack.matches(hand, player.getMainHandItem())
+                    && state == client.level.getBlockState(pos);
+        }
+    }
+
+    private PreparedBlock preparedNextBlock;
     private boolean previewed;
     private BlockPos lastClusterAnchor;
     private boolean sweepingClusterDrops;
@@ -201,17 +228,38 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         drops.observe(entity.getUUID(), entity.position(), entity.getItem().getCount(), client.level.getGameTime(), true);
     }
 
+    void observeGatherRemoval(ItemEntity entity) {
+        if (client.isSameThread() && gatherItem != null && !drops.pendingDrops.isEmpty()
+                && gatherOwner != null && gatherOwner.equals(tokenSupplier.get())
+                && gatherItem.equals(ClientCraftingExecutor.itemIdOf(entity.getItem()))) {
+            drops.removed(entity.getUUID(), entity.getItem(), entity.getBoundingBox());
+        }
+    }
+
     void observeGatherPickup(ItemEntity entity, int amount) {
         if (amount <= 0 || !Objects.equals(gatherItem, ClientCraftingExecutor.itemIdOf(entity.getItem()))) return;
         var id = entity.getUUID();
         int count = entity.getItem().getCount();
         drops.observe(id, entity.position(), count, client.level.getGameTime(), false);
-        var receipt = drops.take(id, count, amount);
+        var receipt = drops.take(id, entity.getItem(), entity.getBoundingBox(), amount);
         if (receipt != null) pendingGatherPickups.add(receipt);
     }
 
     private void confirmGatherPickups(long tick) {
         recentGatherBreaks.values().removeIf(until -> tick > until);
+        if (pendingGatherPickups.isEmpty()) {
+            drops.clearInterval();
+        } else {
+            int uncredited = world.inventoryCount(gatherItem) - stepInitialItemCount - pickedUp
+                    - pendingGatherPickups.stream().mapToInt(GatherDrops.Receipt::amount).sum();
+            var merged = drops.reconcileMerge(uncredited, pos -> recentGatherBreaks.containsKey(pos)
+                    && isLoaded(pos) && client.level.getBlockState(pos).isAir());
+            if (merged != null) {
+                pendingGatherPickups.add(merged);
+                Flight.event("Reconciled", "goal.pickup", "basis", "MERGED_TAKE", "origin", merged.origin(),
+                        "count", merged.amount(), "authorship", "UNKNOWN");
+            }
+        }
         // The entity-taken packet and block update may be delivered in either order.
         // A pickup remains provisional until the exact previously targeted block is gone.
         for (var pending = pendingGatherPickups.iterator(); pending.hasNext();) {
@@ -489,6 +537,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         this.singleTargetRoutes = false;
         this.singleTargetBudget = 0;
         this.preparedNextBlock = null;
+        this.previewed = false;
         this.lastClusterAnchor = null;
         this.sweepingClusterDrops = false;
         this.activeDescentPlan = null;
@@ -529,6 +578,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
             oreCandidates.addAll(oreApproaches);
             oreApproaches = List.of();
             stopBreaking();
+            drops.clearInterval();
             preparedNextBlock = null;
             previewed = false;
             if (crafting.ownsScreen()) {
@@ -587,10 +637,14 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
     private StepTickResult tickGather(PlanStep step, long tick) {
         currentTick = tick;
         var token = tokenSupplier.get();
-        if (token == null || token.taskId() == null) return StepTickResult.RUNNING;
+        if (token == null || token.taskId() == null) {
+            preparedNextBlock = null;
+            return StepTickResult.RUNNING;
+        }
         if (client.player.isSpectator()) return StepTickResult.failed("MINING_RESTRICTED");
         if (!Objects.equals(gatherOwner, token)) {
             gatherOwner = token;
+            drops.clearInterval();
             // Keep passive evidence within this step. Every movement still needs a fresh fenced leg.
             routedDrop = null;
             preparedNextBlock = null;
@@ -603,6 +657,10 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
             for (var receipt : pendingGatherPickups) recentGatherBreaks.put(receipt.origin(), tick + PICKUP_EVIDENCE_TICKS);
             lastBreakProgressTick = excavationBreakStarted = tick;
             lastBreakStage = -1;
+        }
+        if (preparedNextBlock != null && (!isLoaded(preparedNextBlock.pos) || !preparedNextBlock.current(client))) {
+            Flight.event("Rejected", "goal.preview", "candidate", preparedNextBlock.pos, "reason", "STATE_CHANGED");
+            preparedNextBlock = null;
         }
         confirmGatherPickups(tick);
         int gained = world.inventoryCount(step.outputItem()) - stepInitialItemCount;
@@ -639,19 +697,20 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
 
             // A committed last block is itself the reason to defer pickup. After a pickup leg,
             // recheck newly exposed faces before requesting another trip across the cluster.
-            boolean deferPickup = false;
-            if (!breaking && !nativeNav.isActive() && activeDescentPlan == null && tick >= pickupWaitUntil
-                    && (targetBlock != null || !drops.pendingDrops.isEmpty())
-                    && canContinueClusterBeforePickup(step, gained, null)) {
-                if (targetBlock == null) {
-                    targetBlock = nextStationary(step.gatherSource(), null, tick);
-                    if (targetBlock != null) {
-                        lastBreakProgressTick = tick;
-                        lastBreakStage = -1;
-                    }
-                }
-                deferPickup = isValidImmediateTarget(targetBlock, step.gatherSource(), tick);
+            boolean trunk = !breaking && continuingTrunk(step.gatherSource(), targetBlock, tick);
+            int clusterRoom = 0;
+            if (!breaking && (!nativeNav.isActive() || trunk) && activeDescentPlan == null && tick >= pickupWaitUntil
+                    && (targetBlock != null || !drops.pendingDrops.isEmpty())) {
+                clusterRoom = remainingBeforePickup(step, gained, trunk ? lastClusterAnchor : null);
             }
+            if (clusterRoom > 0 && targetBlock == null) {
+                targetBlock = nextStationary(step.gatherSource(), null, tick);
+                if (targetBlock != null) {
+                    lastBreakProgressTick = tick;
+                    lastBreakStage = -1;
+                }
+            }
+            boolean deferPickup = clusterRoom > 0 && (trunk || isValidImmediateTarget(targetBlock, step.gatherSource(), tick));
             if (!breaking && !deferPickup) {
                 ItemEntity drop = findNearestMatchingDrop(step.outputItem());
                 if (routedDrop != null && (drop == null || !routedDrop.equals(drop.getUUID()))) {
@@ -743,7 +802,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
             // 3. Validate current target block or discover best-cost matching block.
             if (targetBlock != null && (!isLoaded(targetBlock) || !matchesGatherBlock(targetBlock, step.gatherSource())
                     || travelledFloors.contains(targetBlock)
-                    || protection.inspectHarvestTargetCached(targetBlock, configSupplier.get().protectStructures(), tick).protectedCell())) {
+                    || protection.inspectHarvestTarget(targetBlock, configSupplier.get().protectStructures()).protectedCell())) {
                 boolean brokenNow = handleBrokenOrInvalidTarget(step, tick);
                 if (brokenNow && targetBlock != null) continue;
                 return StepTickResult.RUNNING;
@@ -799,6 +858,22 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
                     continue;
                 }
                 List<Point> goals = approachCellsFor(targetBlock);
+                // Prefer a single, level stance covering the remaining visible trunk.
+                // Stop as soon as the live rays work, even before the planned cell.
+                BlockPos highest = targetBlock;
+                if (trunk) {
+                    for (int i = 1; i < clusterRoom; i++) {
+                        BlockPos above = highest.above();
+                        if (above.equals(lastClusterAnchor)) above = above.above();
+                        if (!validLog(above, step.gatherSource(), tick)) break;
+                        BlockPos log = above;
+                        var shared = goals.stream().filter(p -> p.y() == client.player.getBlockY()
+                                && raycastBlock(log, eyeAt(p), 0.25) != null).toList();
+                        if (shared.isEmpty()) break;
+                        highest = above;
+                        goals = shared;
+                    }
+                }
                 if (goals.isEmpty()) {
                     blockCooldowns.recordFailure(targetBlock, tick);
                     failedGatherApproaches++;
@@ -806,9 +881,12 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
                     continue;
                 }
                 BlockPos approachTarget = targetBlock;
+                BlockPos upper = highest;
                 boolean started = nativeNav.startLeg("GOAL_APPROACH", goals,
-                        cell -> matchesGatherBlock(approachTarget, step.gatherSource())
-                                && world.miningHit(approachTarget) != null,
+                        cell -> isLoaded(approachTarget) && matchesGatherBlock(approachTarget, step.gatherSource())
+                                && world.miningHit(approachTarget) != null
+                                && (upper.equals(approachTarget) || !validLog(upper, step.gatherSource(), currentTick)
+                                        || world.miningHit(upper) != null),
                         tick, C4SegmentedRoute.PLANNING_TIMEOUT);
                 if (!started) {
                     blockCooldowns.recordFailure(targetBlock, tick);
@@ -831,6 +909,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
             Flight.returned("UniversalGoalExecution.lookAt", aimCall);
             if (tick - lastBreakProgressTick >= CoreEngine.STUCK_TIMEOUT) {
                 stopBreaking();
+                preparedNextBlock = null;
                 blockCooldowns.recordFailure(targetBlock, tick);
                 targetBlock = null;
                 return StepTickResult.RUNNING;
@@ -863,8 +942,8 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
             if (!matchesGatherBlock(targetBlock, step.gatherSource())
                     || baritone.getPlayerContext().playerController().hasBrokenBlock()) {
                 handleBrokenOrInvalidTarget(step, tick);
-                // Only a validated next strike can chain on this prediction. Wait for the next
-                // client observation before routing to drops (spawn, merge or automatic pickup).
+                // Only continue this cluster. Wait for the next client observation before
+                // routing to a drop (spawn, merge or automatic pickup).
                 if (targetBlock == null) return StepTickResult.RUNNING;
                 continue;
             }
@@ -877,9 +956,11 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
             // Safe client-thread pre-planning while breaking (no extra thread, revalidated before click).
             if (stage >= 4 && !previewed && gained + 1 < step.targetAmount()) {
                 previewed = true;
-                preparedNextBlock = preplanNextInReachBlock(step.gatherSource(), targetBlock, tick);
-                if (Flight.enabled() && preparedNextBlock != null) Flight.event("Perceived", "goal.preview",
-                        "candidate", preparedNextBlock, "active", targetBlock);
+                var candidate = preplanNextInReachBlock(step.gatherSource(), targetBlock, tick);
+                if (candidate != null) {
+                    preparedNextBlock = PreparedBlock.capture(client, candidate);
+                    Flight.event("Perceived", "goal.preview", "candidate", candidate, "active", targetBlock);
+                }
             }
             return StepTickResult.RUNNING;
         }
@@ -906,8 +987,19 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         targetBlock = null;
         if (expectSpawn) {
             int gained = world.inventoryCount(step.outputItem()) - stepInitialItemCount;
-            if (canContinueClusterBeforePickup(step, gained, old)) {
+            if (remainingBeforePickup(step, gained, old) > 0) {
                 BlockPos next = nextStationary(step.gatherSource(), old, tick);
+                // At the limit of reach the only visible log can be at eye level. When
+                // the rest of the trunk needs an approach, don't wait for the first
+                // item to land and walk all the way to it before resuming the cut.
+                if (next == null && step.gatherSource().isTreeLog() && activeDescentPlan == null) {
+                    for (BlockPos neighbor : List.of(old.below(), old.above())) {
+                        if (continuingTrunk(step.gatherSource(), neighbor, tick)) {
+                            next = neighbor;
+                            break;
+                        }
+                    }
+                }
                 if (next != null) {
                     targetBlock = next;
                     lastBreakProgressTick = tick;
@@ -921,11 +1013,24 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         return wasBreaking && vanished;
     }
 
-    private boolean canContinueClusterBeforePickup(PlanStep step, int gained, BlockPos justBroken) {
-        if (routedDrop != null) return false;
+    private boolean continuingTrunk(ItemRecipe.GatherSource source, BlockPos pos, long tick) {
+        return source.isTreeLog() && pos != null && lastClusterAnchor != null
+                && pos.getX() == lastClusterAnchor.getX() && pos.getZ() == lastClusterAnchor.getZ()
+                && Math.abs(pos.getY() - lastClusterAnchor.getY()) == 1 && validLog(pos, source, tick);
+    }
+
+    private boolean validLog(BlockPos pos, ItemRecipe.GatherSource source, long tick) {
+        return isLoaded(pos) && withinHorizontalRadius(pos, searchRadius) && !travelledFloors.contains(pos)
+                && !blockCooldowns.isOnCooldown(pos, tick) && matchesGatherBlock(pos, source)
+                && hasDryExposure(pos) && world.miningAllowed(pos)
+                && !protection.previewHarvestTarget(pos, configSupplier.get().protectStructures()).protectedCell();
+    }
+
+    private int remainingBeforePickup(PlanStep step, int gained, BlockPos justBroken) {
+        if (routedDrop != null) return 0;
         // Reserve one expected item until the spawn packet arrives. Never credit this projection.
         int projected = gained;
-        boolean awaitingSpawn = justBroken != null;
+        boolean awaitingSpawn = justBroken != null && !justBroken.equals(confirmedOrigin);
         int liveDrops = 0;
         for (var entry : drops.pendingDrops.entrySet()) {
             var pending = entry.getValue();
@@ -936,15 +1041,12 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
             if (pending.origin.equals(justBroken)) awaitingSpawn = false;
         }
         if (liveDrops == 0) sweepingClusterDrops = false;
-        if (sweepingClusterDrops) return false;
+        if (sweepingClusterDrops) return 0;
         if (awaitingSpawn) projected++;
-        if (projected >= step.targetAmount()) {
+        int room = CLUSTER_DROP_BATCH_CAP - liveDrops - (awaitingSpawn ? 1 : 0);
+        if (projected >= step.targetAmount() || room <= 0) {
             sweepingClusterDrops = liveDrops > 0;
-            return false;
-        }
-        if (liveDrops + (awaitingSpawn ? 1 : 0) >= CLUSTER_DROP_BATCH_CAP) {
-            sweepingClusterDrops = true;
-            return false;
+            return 0;
         }
         // Never defer pickup if a high-value drop fell away or is falling over an edge, or if drops are aging.
         boolean highVal = PickupDescentPolicy.isHighValueItem(step.outputItem());
@@ -953,14 +1055,14 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
             var pending = entry.getValue();
             if (pending.excluded) continue;
             if (client.level.getEntity(entry.getKey()) instanceof ItemEntity item && item.isAlive()) {
-                if (gameTime - (pending.landingUntil - 25) > 80) return false;
+                if (gameTime - (pending.landingUntil - 25) > 80) return 0;
                 if (highVal && (item.distanceToSqr(client.player) > 3.0 * 3.0
                         || item.blockPosition().getY() < client.player.blockPosition().getY() - 1)) {
-                    return false;
+                    return 0;
                 }
             }
         }
-        return true;
+        return Math.min(room, step.targetAmount() - projected);
     }
 
     private boolean isValidImmediateTarget(BlockPos pos, ItemRecipe.GatherSource source, long tick) {
@@ -968,16 +1070,16 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
                 && withinHorizontalRadius(pos, searchRadius) && !travelledFloors.contains(pos)
                 && !blockCooldowns.isOnCooldown(pos, tick) && world.miningHit(pos) != null
                 && ((!source.isTreeLog() && source.requiredPickaxeTier() == ItemRecipe.ToolTier.NONE) || hasDryExposure(pos))
-                && !protection.inspectHarvestTarget(pos, configSupplier.get().protectStructures()).protectedCell();
+                && !protection.previewHarvestTarget(pos, configSupplier.get().protectStructures()).protectedCell();
     }
 
     private BlockPos nextStationary(ItemRecipe.GatherSource source, BlockPos previous, long tick) {
-        BlockPos hint = preparedNextBlock;
+        var hint = preparedNextBlock;
         preparedNextBlock = null;
         if (gatherOwner == null || !gatherOwner.equals(tokenSupplier.get())) return null;
         if (hint != null) {
-            if (isValidImmediateTarget(hint, source, tick)) return hint;
-            Flight.event("Rejected", "goal.preview", "candidate", hint, "reason", "STALE_OR_INACCESSIBLE");
+            if (isLoaded(hint.pos) && hint.current(client) && isValidImmediateTarget(hint.pos, source, tick)) return hint.pos;
+            Flight.event("Rejected", "goal.preview", "candidate", hint.pos, "reason", "STALE_OR_INACCESSIBLE");
         }
         return preplanNextInReachBlock(source, previous, tick);
     }
@@ -1494,7 +1596,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
                 && pos.getX() == lastClusterAnchor.getX() && pos.getZ() == lastClusterAnchor.getZ()
                 && pos.getY() <= lastClusterAnchor.getY() + 1;
         boolean dropLedge = !isLoaded(pos.below()) || client.level.getBlockState(pos.below()).getCollisionShape(client.level, pos.below()).isEmpty();
-        double pSucc = blockCooldowns.successProbability(pos, tick);
+        double pSucc = inReach ? blockCooldowns.peekSuccessProbability(pos, tick) : blockCooldowns.successProbability(pos, tick);
         return ActionCostModel.evaluateBlock(horiz, dy, inReach, obstacle, breakTicks,
                 sameCluster, lowerTrunk, dropLedge, 0.0, pSucc);
     }
