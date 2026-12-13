@@ -103,6 +103,9 @@ public final class UniversalGoalMission {
     private int replans;
     private String reason;
     private boolean stepStarted;
+    private StepPreparation upcoming;
+
+    public StepPreparation upcomingStep() { return upcoming; }
     private boolean homeInitialized;
     private UUID missionId;
     private int requiredOutput;
@@ -202,6 +205,7 @@ public final class UniversalGoalMission {
         targetItem = plan.targetItem();
         targetCount = plan.targetCount();
         searchRadius = clampedRadius;
+        upcoming = null;
         missionId = UUID.randomUUID();
         requiredOutput = Math.max(1, targetCount - ownedTarget());
         correlatedOutput = pendingTransfer = 0;
@@ -274,6 +278,7 @@ public final class UniversalGoalMission {
         safetyClearSince = -1;
         suspendedAt = engine.statusSnapshot().activeWorldTick();
         reason = why;
+        upcoming = null;
         suspendedPhase = phase;
         phase = Phase.SUSPENDED;
     }
@@ -331,6 +336,7 @@ public final class UniversalGoalMission {
             engine.forgetGoal(missionId);
             Flight.event("MissionEnded", "GOAL", "executor", "CANCELLED", "reason", Flight.code(why),
                     "mode", engine.provenanceMode(), "proof", CoreEngine.ProofLevel.UNCONFIRMED);
+            upcoming = null;
             phase = Phase.CANCELLED;
             reason = why;
             stepStarted = false;
@@ -447,9 +453,31 @@ public final class UniversalGoalMission {
 
             PlanStep current = steps.get(stepIndex);
             if (!stepStarted) {
+                var prepared = upcoming != null && upcoming.index() == stepIndex && upcoming.step() == current
+                        ? upcoming : StepPreparation.at(steps, stepIndex, targetItem);
+                upcoming = null;
+                if (prepared.ingredientDemand() >= 0) {
+                    int quota = prepared.liveQuota(actuator.planningInventorySnapshot());
+                    if (quota != current.targetAmount()) {
+                        Flight.plan("goal.refresh", "item", current.outputItem(), "planned", current.targetAmount(),
+                                "required", prepared.ingredientDemand(), "remaining", quota);
+                        if (quota == 0) {
+                            stepIndex++;
+                            continue;
+                        }
+                        current = new PlanStep(current.kind(), current.outputItem(), quota, null, current.gatherSource());
+                        var revised = new java.util.ArrayList<>(steps);
+                        revised.set(stepIndex, current);
+                        steps = List.copyOf(revised);
+                    }
+                }
                 if (targetItem.equals(current.outputItem())) stepStartCount = ownedTarget();
                 actuator.beginStep(current, searchRadius, now);
                 stepStarted = true;
+                upcoming = StepPreparation.at(steps, stepIndex + 1, targetItem);
+                if (upcoming != null) Flight.plan("goal.lookahead", "step", upcoming.step().kind(),
+                        "item", upcoming.step().outputItem(), "tier", upcoming.tier(),
+                        "ingredientDemand", upcoming.ingredientDemand());
             }
 
             StepTickResult res = actuator.tickStep(current, now);
@@ -551,6 +579,7 @@ public final class UniversalGoalMission {
             reason = next.failureReason();
             return false;
         }
+        upcoming = null;
         steps = next.steps();
         stepIndex = 0;
         stepStarted = false;
@@ -584,6 +613,7 @@ public final class UniversalGoalMission {
                     "mode", engine.provenanceMode(), "proof", closed ? engine.proofLevel() : "UNCONFIRMED",
                     "credited", closed ? settled.lastTaskConfirmedDelta() : 0,
                     "correlated", correlatedOutput, "item", targetItem, "required", requiredOutput);
+            upcoming = null;
             phase = terminal;
             reason = why;
             stepStarted = false;

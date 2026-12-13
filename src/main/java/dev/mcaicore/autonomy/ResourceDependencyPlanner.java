@@ -216,14 +216,19 @@ public final class ResourceDependencyPlanner {
         }
     }
 
-    private String planCraft(ItemRecipe recipe, int deficit, Context ctx, Set<String> stack, int depth) {
-        int crafts = (deficit + recipe.outputCount() - 1) / recipe.outputCount();
-        Map<String, Integer> needed = recipe.ingredientCounts();
+    static Map<String, Integer> ingredients(ItemRecipe recipe, int crafts) {
+        var needed = recipe.ingredientCounts();
         needed.replaceAll((item, perCraft) -> perCraft * crafts);
         if (recipe.requiresFurnace()) {
             String fuel = recipe.slots().get(1);
             needed.put(fuel, RecipeCatalog.fuelForBatch(fuel, crafts));
         }
+        return needed;
+    }
+
+    private String planCraft(ItemRecipe recipe, int deficit, Context ctx, Set<String> stack, int depth) {
+        int crafts = (deficit + recipe.outputCount() - 1) / recipe.outputCount();
+        Map<String, Integer> needed = ingredients(recipe, crafts);
 
         // Acquire all missing ingredients first.
         for (var entry : needed.entrySet()) {

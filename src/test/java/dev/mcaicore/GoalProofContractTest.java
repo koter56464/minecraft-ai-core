@@ -19,6 +19,61 @@ final class GoalProofContractTest {
     private static final String PLANKS = "minecraft:oak_planks";
     private static final String COBBLE = "minecraft:cobblestone";
 
+    @Test void ingredientRefreshUsesLiveStockButNeverShrinksGoalOrStartsLookahead() {
+        for (int held : List.of(23, 5, 0)) {
+            var f = new Fixture(true);
+            f.start("furnace", 1);
+            f.inventory.put(COBBLE, held);
+            var token = f.engine.currentToken();
+            f.tick(4);
+            var current = f.mission.currentStep();
+            if (held >= 8) {
+                assertNotEquals(COBBLE, current.outputItem());
+            } else {
+                assertEquals(COBBLE, current.outputItem());
+                assertEquals(8 - held, current.targetAmount());
+            }
+            assertNotNull(f.mission.upcomingStep());
+            assertEquals(1, f.steps);
+            assertEquals(1, f.bindings);
+            assertEquals(token, f.engine.currentToken());
+            assertEquals(0, f.walks);
+            assertEquals(0, f.receipts);
+            f.preempt();
+            assertNull(f.mission.upcomingStep());
+        }
+        var goal = new Fixture(true);
+        goal.start(COBBLE, 3);
+        goal.inventory.put(COBBLE, 23);
+        goal.tick(1);
+        assertEquals(3, goal.mission.currentStep().targetAmount());
+        assertEquals(3, goal.snapshot().targetCount());
+        assertNull(goal.mission.upcomingStep());
+    }
+
+    @Test void inventoryChangesDuringCurrentStepInvalidateProjectedAmount() {
+        var f = new Fixture(true);
+        f.inventory.remove("minecraft:oak_log");
+        f.inventory.remove("minecraft:iron_pickaxe");
+        f.inventory.put("minecraft:stone_pickaxe", 1);
+        f.inventory.put("minecraft:stick", 2);
+        f.inventory.put("minecraft:crafting_table", 1);
+        f.start("iron_pickaxe", 1);
+        f.tick(1);
+        assertEquals("minecraft:raw_iron", f.mission.currentStep().outputItem());
+        var preview = f.mission.upcomingStep();
+        assertNotNull(preview);
+        assertEquals(COAL, preview.step().outputItem());
+        assertEquals(1, preview.ingredientDemand());
+        f.inventory.put(COAL, 1);
+        f.inventory.put(COBBLE, 23);
+        f.inventory.put("minecraft:raw_iron", 3);
+        f.step = () -> { f.step = () -> StepTickResult.RUNNING; return StepTickResult.COMPLETED; };
+        f.tick(3);
+        assertEquals("minecraft:crafting_table", f.mission.currentStep().outputItem());
+        assertEquals(2, f.steps);
+    }
+
     @Test void paperNeedsObservedStepOutputAndNeverReportsServerCredit() {
         var f = new Fixture(false);
         f.inventory.put(COAL, 4);
