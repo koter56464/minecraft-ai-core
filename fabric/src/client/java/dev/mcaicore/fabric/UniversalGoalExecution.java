@@ -1945,7 +1945,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
             originAnchor = player.immutable();
             oreFilter = null;
             oreChunks.clear();
-            return false;
+            return true;
         }
         boolean protect = configSupplier.get().protectStructures();
         oreCandidates.removeIf(pos -> travelledFloors.contains(pos) || !isLoaded(pos)
@@ -2008,8 +2008,10 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
                 oreCandidates.addAll(ores);
                 return true;
             }
-            // For a vein, approach a stance with reach left for the next row.
-            var inner = bulkOre && ores.size() > 1 && isOre(source) ? goals.stream()
+            // For a tight vein cluster, approach a stance with reach left for the next row.
+            boolean tightCluster = bulkOre && ores.size() > 1 && isOre(source)
+                    && ores.get(1).distSqr(ores.getFirst()) <= 9;
+            var inner = tightCluster ? goals.stream()
                     .filter(g -> g.y()==player.getY() && horizontalDistanceSq(blockPos(g),ores.getFirst())<=9
                             && horizontalDistanceSq(blockPos(g),ores.getFirst())>=2).toList() : List.<Point>of();
             if (nativeNav.startLeg("GOAL_ORE_APPROACH", inner.isEmpty() ? List.copyOf(goals) : inner,
@@ -2278,11 +2280,9 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
             boolean scaffoldOverride = descentPlan.kind() == PickupDescentPolicy.PlanKind.SCAFFOLD_EXIT;
             final List<Point> legGoals = navGoals;
             final Set<UUID> legCluster = clusterIds;
-            java.util.function.Predicate<Point> arrived = scaffoldOverride
+            java.util.function.Predicate<Point> arrived = (scaffoldOverride || pending.attempts > 0)
                     ? legGoals::contains
-                    : legCluster.size() >= 2
-                            ? cell -> legGoals.contains(cell) && allAliveClusterTouched(legCluster)
-                            : cell -> legGoals.contains(cell) && (!item.isAlive() || PickupTerrain.touching(client, item));
+                    : cell -> legGoals.contains(cell) && (!item.isAlive() || PickupTerrain.touching(client, item));
             pending.retargets++;
             if (!legGoals.isEmpty() && nativeNav.startLeg("GOAL_PICKUP", legGoals, arrived,
                     tick, 40, scaffoldOverride)) {
@@ -2295,7 +2295,12 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
                 }
             } else {
                 pending.attempts++;
-                return StepTickResult.failed(nativeNav.lastFailure() == null ? "PICKUP_PATH_REJECTED" : nativeNav.lastFailure());
+                String fail = nativeNav.lastFailure() == null ? "PICKUP_PATH_REJECTED" : nativeNav.lastFailure();
+                if (!NativeBaritoneNavigator.globalFailure(fail) && pending.attempts >= 2) {
+                    pending.abandonedUnsafe = true;
+                    return StepTickResult.RUNNING;
+                }
+                return StepTickResult.failed(fail);
             }
             return StepTickResult.RUNNING;
         }
@@ -2304,6 +2309,8 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
                 && item.blockPosition().getY() >= client.player.blockPosition().getY() - 1
                 && startExcavation(source, tick, item.blockPosition())) {
             pending.excavations++;
+        } else if ("CALC_FAILED".equals(nativeNav.lastFailure())) {
+            pending.abandonedUnsafe = true;
         } else {
             return StepTickResult.failed("PICKUP_RETRY_EXHAUSTED");
         }
