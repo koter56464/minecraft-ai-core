@@ -123,22 +123,39 @@ final class GatherDropsTest {
     }
 
     @Test
+    void stoppedPickupWaitsWithoutRefundingRetriesOrDeclaringTheDropLost() {
+        var pending = new GatherDrops.Pending(block, 0, 0);
+        pending.retargets = 2;
+        for (long tick : new long[]{10, 20}) {
+            assertTrue(pending.recordLocalFailure("STOPPED_WITHOUT_VERIFIED_ARRIVAL", tick));
+            assertTrue(pending.waitingForContact(block, tick + 7));
+            assertFalse(pending.waitingForContact(block, tick + 8));
+        }
+        assertEquals(2, pending.attempts);
+        assertEquals(2, pending.retargets);
+        assertFalse(pending.exhaustedLocalPath());
+        assertFalse(pending.abandonedUnsafe);
+        assertFalse(pending.recordLocalFailure("TOKEN_OR_EPOCH_INVALIDATED", 30));
+        assertFalse(pending.waitingForContact(block, 30));
+    }
+
+    @Test
     void recoveryRequiresTheActualLandingAndNeverResetsTheRetargetCap() {
         var pending = new GatherDrops.Pending(block, 0, 0);
         pending.retargets = 2;
-        pending.recordLocalFailure("STOPPED_WITHOUT_VERIFIED_ARRIVAL");
-        pending.recordLocalFailure("STOPPED_WITHOUT_VERIFIED_ARRIVAL");
+        pending.recordLocalFailure("STOPPED_WITHOUT_VERIFIED_ARRIVAL", 0);
+        pending.recordLocalFailure("STOPPED_WITHOUT_VERIFIED_ARRIVAL", 0);
         pending.recoveringAt(block.east());
-        assertFalse(pending.settlingAfterRecovery(block, 10));
+        assertFalse(pending.waitingForContact(block, 10));
         assertEquals(2, pending.attempts);
-        assertTrue(pending.settlingAfterRecovery(block.east(), 11));
-        assertTrue(pending.settlingAfterRecovery(block.east(), 15));
-        assertFalse(pending.settlingAfterRecovery(block.east(), 16));
+        assertTrue(pending.waitingForContact(block.east(), 11));
+        assertTrue(pending.waitingForContact(block.east(), 15));
+        assertFalse(pending.waitingForContact(block.east(), 16));
         assertEquals(0, pending.attempts);
         assertEquals(2, pending.retargets);
         assertEquals(1, pending.excavations);
-        pending.recordLocalFailure("CALC_FAILED");
-        assertFalse(pending.settlingAfterRecovery(block.east(), 17));
+        pending.recordLocalFailure("CALC_FAILED", 0);
+        assertFalse(pending.waitingForContact(block.east(), 17));
         assertEquals(1, pending.attempts);
     }
 
@@ -146,18 +163,18 @@ final class GatherDropsTest {
     void onlyRepeatedLocalFailureOfThisDropEndingInCalcFailureCanReleaseItsRoute() {
         var first = new GatherDrops.Pending(block, 0, 0);
         var second = new GatherDrops.Pending(block.east(), 0, 0);
-        assertTrue(first.recordLocalFailure("STOPPED_WITHOUT_VERIFIED_ARRIVAL"));
+        assertTrue(first.recordLocalFailure("STOPPED_WITHOUT_VERIFIED_ARRIVAL", 0));
         assertFalse(first.exhaustedLocalPath());
-        assertTrue(first.recordLocalFailure("CALC_FAILED"));
+        assertTrue(first.recordLocalFailure("CALC_FAILED", 0));
         assertTrue(first.exhaustedLocalPath());
         assertFalse(second.exhaustedLocalPath());
-        assertTrue(second.recordLocalFailure("CALC_FAILED"));
-        assertTrue(second.recordLocalFailure("STALLED"));
+        assertTrue(second.recordLocalFailure("CALC_FAILED", 0));
+        assertTrue(second.recordLocalFailure("STALLED", 0));
         assertFalse(second.exhaustedLocalPath());
         for (String code : new String[]{"PLAYER_OUTSIDE_TRAVEL_BOUNDS", "PATH_OUTSIDE_TRAVEL_BOUNDS",
                 "GOAL_IN_PROTECTED_AREA", "PATH_IN_PROTECTED_AREA", "TOKEN_OR_EPOCH_INVALIDATED",
                 "NO_PICKUP_EXIT", "NO_SAFE_GOAL", "FOREIGN_GOAL_DETECTED", "BARITONE_CANCELED", null}) {
-            assertFalse(first.recordLocalFailure(code));
+            assertFalse(first.recordLocalFailure(code, 0));
             assertFalse(first.exhaustedLocalPath());
             assertEquals(2, first.attempts);
         }

@@ -36,7 +36,7 @@ final class GatherDrops {
 
         // A flow-through leg ends at the cell boundary. Give vanilla motion and
         // replication a few ticks before spending another try on the changed route.
-        boolean settlingAfterRecovery(BlockPos player, long tick) {
+        boolean waitingForContact(BlockPos player, long tick) {
             if (player.equals(recoveryLanding)) {
                 recoveryLanding = null;
                 settleUntil = tick + 5;
@@ -51,7 +51,10 @@ final class GatherDrops {
             landingUntil = now + 25;
         }
 
-        boolean recordLocalFailure(String reason) {
+        boolean recordLocalFailure(String reason, long tick) {
+            // Baritone can stop above its endpoint. Wait for residual movement and
+            // the take packet, without refunding a retry or promoting it to a receipt.
+            if ("STOPPED_WITHOUT_VERIFIED_ARRIVAL".equals(reason)) settleUntil = tick + 8;
             lastLegCalcFailed = "CALC_FAILED".equals(reason);
             if (!lastLegCalcFailed && !"STOPPED_WITHOUT_VERIFIED_ARRIVAL".equals(reason)
                     && !"PLANNING_TIMEOUT".equals(reason) && !"STALLED".equals(reason)) return false;

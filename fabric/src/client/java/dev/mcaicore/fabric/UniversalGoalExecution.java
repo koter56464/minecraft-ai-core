@@ -2358,7 +2358,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
                         return StepTickResult.RUNNING;
                     }
                     if (result == NativeBaritoneNavigator.Result.FAILED
-                            && !pending.recordLocalFailure(nativeNav.lastFailure()))
+                            && !pending.recordLocalFailure(nativeNav.lastFailure(), tick))
                         return StepTickResult.failed(nativeNav.lastFailure());
                 } else {
                     for (var other : nearbyDrops(gatherItem)) {
@@ -2373,7 +2373,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
                             return StepTickResult.RUNNING;
                         }
                         if (result == NativeBaritoneNavigator.Result.FAILED
-                                && !pending.recordLocalFailure(nativeNav.lastFailure()))
+                                && !pending.recordLocalFailure(nativeNav.lastFailure(), tick))
                             return StepTickResult.failed(nativeNav.lastFailure());
                         break;
                     }
@@ -2388,7 +2388,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
                     return StepTickResult.RUNNING;
                 }
                 if (navResult == NativeBaritoneNavigator.Result.FAILED
-                        && !pending.recordLocalFailure(nativeNav.lastFailure()))
+                        && !pending.recordLocalFailure(nativeNav.lastFailure(), tick))
                     return StepTickResult.failed(nativeNav.lastFailure());
             }
         }
@@ -2406,7 +2406,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         }
         idleTracker.active(tick);
         pending.touchUntil = 0;
-        if (pending.settlingAfterRecovery(client.player.blockPosition(), tick)) return StepTickResult.RUNNING;
+        if (pending.waitingForContact(client.player.blockPosition(), tick)) return StepTickResult.RUNNING;
         if (pending.attempts < 2 && pending.retargets < 6) {
             var goals = PickupTerrain.goals(client, item);
             if (!goals.isEmpty()) {
@@ -2445,12 +2445,14 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
             Set<UUID> clusterIds = Set.of();
             // A centre-only contact can finish a leg at the cell boundary, too early for
             // vanilla pickup. Prefer full-cell contact or a verified shared cluster cell on
-            // level ground, retaining the complete validated fallback set on retries.
-            if (pending.attempts == 0 && descentPlan.kind() == PickupDescentPolicy.PlanKind.SAME_LEVEL) {
+            // level ground. After a missed shared contact, target this item alone.
+            if (descentPlan.kind() == PickupDescentPolicy.PlanKind.SAME_LEVEL) {
                 var reliable = navGoals.stream().filter(g -> g.y() == departure.getY()
                         && !protection.isProtectedForTravel(blockPos(g))
                         && PickupTerrain.touchesThroughoutCell(client, g, item)).toList();
                 if (!reliable.isEmpty()) navGoals = reliable;
+            }
+            if (pending.attempts == 0 && descentPlan.kind() == PickupDescentPolicy.PlanKind.SAME_LEVEL) {
                 var group = nearbyDrops(gatherItem).stream().filter(e -> {
                     var link = drops.pendingDrops.get(e.getUUID());
                     return link != null && !link.abandonedUnsafe && !e.getUUID().equals(item.getUUID())
