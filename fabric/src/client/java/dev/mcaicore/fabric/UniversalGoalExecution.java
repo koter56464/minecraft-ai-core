@@ -1070,7 +1070,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
                 .map(item -> inv.getSlotWithRemainingSpace(new ItemStack(item)) < 0).orElse(true))
             return StepTickResult.failed("INVENTORY_FULL");
         if (activeDescentPlan != null && activeDescentPlan.kind() == PickupDescentPolicy.PlanKind.SCAFFOLD_EXIT
-                && !nativeNav.isActive() && findNearestMatchingDrop(step.outputItem()) == null) {
+                && !nativeNav.isActive() && findNearestMatchingDrop(step) == null) {
             if (client.player.blockPosition().getY() < activeDescentPlan.departureY()) {
                 return tickScaffoldReturn(tick);
             }
@@ -1110,7 +1110,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
             }
             boolean deferPickup = clusterRoom > 0 && (trunk || isValidImmediateTarget(targetBlock, step.gatherSource(), tick));
             if (!breaking && !deferPickup) {
-                ItemEntity drop = findNearestMatchingDrop(step.outputItem());
+                ItemEntity drop = findNearestMatchingDrop(step);
                 if (drop != null && !nativeNav.isActive() && tick < pickupWaitUntil - GatherDrops.SPAWN_GRACE + 2
                         && gained + reservedItems() < step.targetAmount()) return StepTickResult.RUNNING;
                 if (routedDrop != null && (drop == null || !routedDrop.equals(drop.getUUID()))) {
@@ -1473,6 +1473,17 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         return count;
     }
 
+    private boolean exposedDropEdge(BlockPos origin) {
+        for (Direction side : Direction.Plane.HORIZONTAL) {
+            BlockPos neighbor = origin.relative(side);
+            if (!isLoaded(neighbor)) return true;
+            if (client.level.getBlockState(neighbor).isAir()
+                    && client.level.getBlockState(neighbor.below()).isAir()
+                    && client.level.getBlockState(neighbor.below(2)).isAir()) return true;
+        }
+        return false;
+    }
+
     private int remainingBeforePickup(PlanStep step, int gained, BlockPos justBroken) {
         // After a loss, drain pending drops and observe each replacement before cutting again.
         if (routedDrop != null || drops.hasUnsafeDrops()) return 0;
@@ -1498,11 +1509,14 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         }
         // Never defer pickup if a high-value drop fell away or is falling over an edge, or if drops are aging.
         boolean highVal = PickupDescentPolicy.isHighValueItem(step.outputItem());
+        // Do not commit another cut while a valuable item can still slide over a ledge.
+        if (highVal && awaitingSpawn && exposedDropEdge(justBroken)) return 0;
         long gameTime = client.level.getGameTime();
         for (var entry : drops.pendingDrops.entrySet()) {
             var pending = entry.getValue();
             if (pending.abandonedUnsafe) continue;
             if (client.level.getEntity(entry.getKey()) instanceof ItemEntity item && item.isAlive()) {
+                if (highVal && exposedDropEdge(pending.origin)) return 0;
                 if (gameTime - (pending.landingUntil - 25) > (highVal ? 80 : 240)) return 0;
                 if (highVal && (item.distanceToSqr(client.player) > 3.0 * 3.0
                         || item.blockPosition().getY() < client.player.blockPosition().getY() - 1)) {
@@ -2251,7 +2265,8 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
                 e -> e.isAlive() && !e.isRemoved() && itemId.equals(ClientCraftingExecutor.itemIdOf(e.getItem())));
     }
 
-    private ItemEntity findNearestMatchingDrop(String itemId) {
+    private ItemEntity findNearestMatchingDrop(PlanStep step) {
+        String itemId = step.outputItem();
         for (var item : nearbyDrops(itemId)) {
             drops.observe(item.getUUID(), item.position(), item.getItem().getCount(), client.level.getGameTime(), false);
         }
@@ -2280,8 +2295,10 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
             BlockPos home = world.recordedHome();
             double hx = home != null ? home.getX() + 0.5 : client.player.getX();
             double hz = home != null ? home.getZ() + 0.5 : client.player.getZ();
+            // On an unfinished seam a return leg would pull us back across each batch.
+            boolean lastBatch = home != null && pickedUp + reservedItems() >= step.targetAmount();
             int pick = PickupTerrain.selectNextDropIndex(
-                    client.player.getX(), client.player.getZ(), hx, hz, xs, zs, home != null);
+                    client.player.getX(), client.player.getZ(), hx, hz, xs, zs, lastBatch);
             return localSameLevel.get(pick);
         }
         return best;
