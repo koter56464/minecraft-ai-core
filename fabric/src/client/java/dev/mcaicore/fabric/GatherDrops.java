@@ -56,14 +56,26 @@ final class GatherDrops {
     // Step-local, including across pauses. A lost item is neither a receipt nor permission
     // to mine every adjacent block into the same unreachable pocket.
     private final Map<BlockPos, BlockPos> unsafeDrops = new HashMap<>();
+    private boolean failedSinceLastBreak;
+    private int failedCollections;
 
     void abandon(Pending pending, BlockPos landing) {
         pending.abandonedUnsafe = true;
-        unsafeDrops.put(pending.origin.immutable(), landing.immutable());
+        // A whole batch can already be on the ground before the first failed pickup.
+        // Count another failed collection only after an actual new cut, never per entity.
+        if (unsafeDrops.putIfAbsent(pending.origin.immutable(), landing.immutable()) == null
+                && !failedSinceLastBreak) {
+            failedCollections++;
+            failedSinceLastBreak = true;
+        }
+    }
+
+    boolean hasUnsafeDrops() {
+        return !unsafeDrops.isEmpty();
     }
 
     boolean replacementsExhausted() {
-        return unsafeDrops.size() > MAX_REPLACEMENTS;
+        return failedCollections > MAX_REPLACEMENTS;
     }
 
     boolean nearUnsafeDrop(BlockPos candidate) {
@@ -98,6 +110,8 @@ final class GatherDrops {
     void clear() {
         attempts.clear();
         unsafeDrops.clear();
+        failedSinceLastBreak = false;
+        failedCollections = 0;
         pendingDrops.clear();
         baseline.clear();
         taken.clear();
@@ -107,6 +121,7 @@ final class GatherDrops {
     void mining(BlockPos block, long now) {
         attempts.values().removeIf(until -> until < now);
         attempts.put(block.immutable(), now + SPAWN_GRACE);
+        failedSinceLastBreak = false;
     }
 
     void beforeBreak(UUID id, int count) {

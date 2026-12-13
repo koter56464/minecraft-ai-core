@@ -26,9 +26,26 @@ final class GatherDropsTest {
         assertFalse(queue.nearUnsafeDrop(block));
     }
 
-    @Test void countDistinctLostOriginsAndBoundReplacementBreaksPerStep() {
+    @Test void aLostBatchIsOneFailureAndLeavesTheReplacementBudgetIntact() {
+        for (int i = 0; i < 3; i++) queue.mining(block.east(i), i);
+        for (int i = 0; i < 3; i++) {
+            var origin = block.east(i);
+            queue.abandon(new GatherDrops.Pending(origin, 0, i), origin.below(4));
+        }
+        assertTrue(queue.hasUnsafeDrops());
+        assertFalse(queue.replacementsExhausted());
+        queue.mining(block.west(8), 10);
+        queue.abandon(new GatherDrops.Pending(block.west(8), 0, 10), block.west(8).below(4));
+        assertFalse(queue.replacementsExhausted());
+        queue.mining(block.west(16), 20);
+        queue.abandon(new GatherDrops.Pending(block.west(16), 0, 20), block.west(16).below(4));
+        assertTrue(queue.replacementsExhausted());
+    }
+
+    @Test void boundFailedCollectionsAcrossPausesUntilStepReset() {
         for (int i = 0; i < 3; i++) {
             var origin = block.east(i * 6);
+            queue.mining(origin, i);
             var pending = new GatherDrops.Pending(origin, 0, i);
             queue.abandon(pending, origin.below(4));
             queue.abandon(pending, origin.below(4));

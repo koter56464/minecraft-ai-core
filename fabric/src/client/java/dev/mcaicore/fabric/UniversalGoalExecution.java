@@ -1396,7 +1396,8 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
     }
 
     private int remainingBeforePickup(PlanStep step, int gained, BlockPos justBroken) {
-        if (routedDrop != null || drops.replacementsExhausted()) return 0;
+        // After a loss, drain pending drops and observe each replacement before cutting again.
+        if (routedDrop != null || drops.hasUnsafeDrops()) return 0;
         // Reserve one expected item until the spawn packet arrives. Never credit this projection.
         int projected = gained;
         boolean awaitingSpawn = justBroken != null && !justBroken.equals(confirmedOrigin);
