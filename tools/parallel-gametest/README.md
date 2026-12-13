@@ -3,6 +3,8 @@
 Minimal, zero-invasive parallel runner for Minecraft 26.3 Fabric Client GameTests.
 Compiles `gametestClasses` **once** via Gradle, exports Fabric Loom's exact launch specification (`export-launch-spec.gradle`), and launches **1–4 fully isolated Minecraft Client GameTest JVMs** directly via Java `@argfile` without Gradle daemon contention, repo cloning, or edits to `fabric/build.gradle` / production bot code.
 
+P0.3 defaults to four workers and the fast preset when no selection is given. Use a fresh output directory for each run. Each selected entrypoint is wrapped by a test-only Fabric language adapter. PASS requires an exact ordered START/DONE pair per class, no test errors, a zero process exit and no timeout. A completed class proves only its own assertions. The older benchmark below used process exits alone. Timers run during staggered launches. Cleanup owns and waits for each direct child JVM, including after a forced kill. A hard kill of the Python parent bypasses its cleanup. Only mcaicore.* properties are accepted. Use --skip-build only with unchanged compiled inputs.
+
 ## Isolation Model (Per Worker `worker-<i>`)
 
 Each worker runs with completely separate runtime state under `<out>/worker-<i>/`:
@@ -37,8 +39,8 @@ python tools\parallel-gametest\run_parallel.py --workers 4 --offline --cases "Pi
 # 5. Run with FlightJournal v2 enabled and custom output directory
 python tools\parallel-gametest\run_parallel.py --workers 4 --preset fast --offline --jvm-prop mcaicore.flight=true --out fabric\build\parallel-gametest\p03-check
 
-# 6. Full 28-test matrix including NaturalDiamondPickaxeGameTest (note: Natural runs ~20 min on worker-0 while workers 1-3 finish all other 27 tests)
-python tools\parallel-gametest\run_parallel.py --workers 4 --preset all --offline --timeout 1800
+# 6. Standalone natural mission
+python tools\parallel-gametest\run_parallel.py --tests NaturalDiamondPickaxeGameTest --offline --timeout 1800
 ```
 
 > **Note on Java 25:** `run_parallel.py` automatically uses `JAVA_HOME` if it points to JDK 25, or falls back to the local JDK 25 installation before invoking Gradle. The exported spec pins the exact JDK 25 `java.exe` for all workers.

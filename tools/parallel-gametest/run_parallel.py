@@ -9,6 +9,7 @@ java.io.tmpdir, filtered fabric.mod.json, and launch.cfg).
 from __future__ import annotations
 
 import argparse
+from contextlib import ExitStack
 import ctypes
 from ctypes import wintypes
 from datetime import datetime
@@ -217,6 +218,10 @@ def select_tests(
         selected = [ep for ep in selected if not (rx.fullmatch(ep.rsplit(".", 1)[-1]) or rx.search(ep.rsplit(".", 1)[-1]))]
     if not selected:
         raise ValueError("No Client GameTest entrypoints matched the given filters.")
+    if len(set(selected)) != len(selected):
+        raise ValueError("Duplicate GameTest entrypoint")
+    if len(selected) > 1 and any(x.endswith((".PaperRangeGameTest", ".BackgroundSprintProbe")) for x in selected):
+        raise ValueError("Shared-server and focus probes must run alone")
     return selected
 
 
@@ -265,7 +270,10 @@ def prepare_worker(
                 shutil.copy2(item, dest)
 
     mod_json = json.loads(Path(spec["sourceModJson"]).read_text(encoding="utf-8"))
-    mod_json["entrypoints"]["fabric-client-gametest"] = entrypoints
+    mod_json.setdefault("languageAdapters", {})["reporting"] = "dev.mcaicore.fabric.ReportingGameTestAdapter"
+    mod_json["entrypoints"]["fabric-client-gametest"] = [
+        {"adapter": "reporting", "value": name} for name in entrypoints
+    ]
     (res_dir / "fabric.mod.json").write_text(json.dumps(mod_json, indent=2), encoding="utf-8")
 
     # 2. Rewrite launch.cfg with isolated gametest-resources in fabric.classPathGroups
@@ -283,6 +291,8 @@ def prepare_worker(
     # Replace both exact and forward-slash variants if present
     cfg_text = cfg_text.replace(src_res_str, res_dir_str)
     cfg_text = cfg_text.replace(src_res_str.replace("\\", "/"), res_dir_str)
+    if res_dir_str not in cfg_text:
+        raise RuntimeError("Missing isolated resource path in launch.cfg")
     worker_cfg = w_dir / "launch.cfg"
     worker_cfg.write_text(cfg_text, encoding="utf-8")
 
@@ -294,12 +304,14 @@ def prepare_worker(
             cp_entries.append(res_dir_str)
         else:
             cp_entries.append(entry)
+    if cp_entries.count(res_dir_str) != 1:
+        raise RuntimeError("Expected exactly one isolated GameTest resource root")
     cp_str = os.pathsep.join(cp_entries)
 
     # 4. Build isolated JVM args via @argfile (avoids Windows 32K cmdline limit)
     jvm_args: list[str] = [f"-Xmx{xmx}", f"-Djava.io.tmpdir={tmp_dir}"]
     for arg in spec["jvmArgs"]:
-        if arg.startswith("-Xmx"):
+        if arg.startswith(("-Xmx", "-Djava.io.tmpdir=")):
             continue
         if arg.startswith("-Dfabric.dli.config="):
             jvm_args.append(f"-Dfabric.dli.config={worker_cfg}")
@@ -308,7 +320,10 @@ def prepare_worker(
         else:
             jvm_args.append(arg)
     for prop in extra_jvm_props:
-        jvm_args.append(prop if prop.startswith("-") else f"-D{prop}")
+        key = prop.removeprefix("-D")
+        if not re.fullmatch(r"mcaicore\.[\w.\-]+=[^\r\n]*", key):
+            raise ValueError("Only mcaicore.* JVM properties are supported")
+        jvm_args.append("-D" + key)
 
     argfile = w_dir / "jvm.args"
     lines = [_quote_argfile(a) for a in jvm_args]
@@ -323,21 +338,34 @@ def prepare_worker(
 
 def parse_worker_log(log_path: Path, expected_tests: list[str]) -> dict[str, Any]:
     text = log_path.read_text(encoding="utf-8", errors="replace") if log_path.exists() else ""
-    ran = re.findall(r"Running client gametest '([^']+)'", text)
-    # Fabric Client GameTest logs: "Running client gametest 'mcaicore_input_test:dev.mcaicore.fabric.Foo'"
-    # or AssertionError / exception lines
-    errors = re.findall(r"(java\.lang\.AssertionError:.*|RuntimeException:.*|Uncaught exception.*)", text)
+    events = re.findall(r"MCAICORE_TEST (START|DONE) ([\w.$]+)\s*$", text, re.MULTILINE)
+    expected = [(event, name) for name in expected_tests for event in ("START", "DONE")]
+    errors = re.findall(r"(?:java\.lang\.AssertionError|Uncaught exception|Failed to run client gametest|"
+                        r"Encountered an unexpected exception|Exception in thread \"Test thread\").*", text)
     return {
         "expected": [ep.rsplit(".", 1)[-1] for ep in expected_tests],
-        "startedInLog": [r.rsplit(".", 1)[-1] for r in ran],
+        "startedInLog": [name for event, name in events if event == "START"],
+        "completedInLog": [name for event, name in events if event == "DONE"],
+        "verified": bool(expected) and events == expected and not errors,
         "errorSnippets": errors[:5],
         "logBytes": log_path.stat().st_size if log_path.exists() else 0,
     }
 
 
+def stop_worker(proc: subprocess.Popen[Any]) -> None:
+    """Only direct JVM children launched by this run, never kill by image name."""
+    if proc.poll() is None:
+        proc.terminate()
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait(timeout=10)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--workers", "-w", type=int, default=2, help="Number of parallel Minecraft JVMs (default: 2)")
+    parser.add_argument("--workers", "-w", type=int, default=4, help="Number of parallel Minecraft JVMs (default: 4)")
     parser.add_argument("--preset", choices=["fast", "all"], help="Preset test set: fast (26 tests, excl. Natural/Autonomy) or all (28)")
     parser.add_argument("--cases", help="Regex matching test simple class names to include")
     parser.add_argument("--exclude", help="Regex matching test simple class names to exclude")
@@ -352,8 +380,11 @@ def main() -> int:
     parser.add_argument("--jvm-prop", action="append", default=[], help="Extra JVM property (e.g. mcaicore.flight=true)")
     args = parser.parse_args()
 
-    if args.workers < 1:
-        raise ValueError("--workers must be >= 1")
+    if not 1 <= args.workers <= 4 or args.timeout <= 0 or args.stagger < 0:
+        parser.error("Use 1..4 workers, positive timeout and nonnegative stagger")
+    args.spec = args.spec.resolve()
+    if args.preset is None and not args.tests and not args.cases:
+        args.preset = "fast"
 
     build_seconds = 0.0
     if not args.skip_build or not args.spec.exists():
@@ -373,13 +404,13 @@ def main() -> int:
     )
     shards = shard_lpt(selected, args.workers)
 
-    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    stamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
     out_dir = (
         args.out.resolve()
         if args.out
         else (REPO_ROOT / "fabric" / "build" / "parallel-gametest" / f"w{len(shards)}-{stamp}").resolve()
     )
-    out_dir.mkdir(parents=True, exist_ok=True)
+    out_dir.mkdir(parents=True, exist_ok=False)
 
     print(
         f"[plan] Selected {len(selected)} tests across {len(shards)} isolated worker(s) "
@@ -393,40 +424,43 @@ def main() -> int:
     workers_state: list[dict[str, Any]] = []
     wall_start = time.monotonic()
 
-    try:
-        for i, shard in enumerate(shards):
-            if i > 0 and args.stagger > 0:
-                time.sleep(args.stagger)
-            w_dir, run_dir, log_path, cmd = prepare_worker(
-                i, shard, spec, out_dir, args.xmx, args.jvm_prop
-            )
-            log_fh = log_path.open("w", encoding="utf-8", errors="replace")
-            t0 = time.monotonic()
-            proc = subprocess.Popen(
-                cmd,
-                cwd=run_dir,
-                stdout=log_fh,
-                stderr=subprocess.STDOUT,
-                creationflags=subprocess.CREATE_NEW_PROCESS_GROUP if os.name == "nt" else 0,
-            )
-            workers_state.append(
-                {
-                    "id": i,
-                    "tests": shard,
-                    "proc": proc,
-                    "log_fh": log_fh,
-                    "log_path": log_path,
-                    "start": t0,
-                    "end": None,
-                    "exit_code": None,
-                    "timed_out": False,
-                    "peak_rss_mb": 0.0,
-                    "cpu_seconds": 0.0,
-                }
-            )
-
+    with ExitStack() as cleanup:
         peak_total_rss_mb = 0.0
+        next_start = wall_start
         while True:
+            i = len(workers_state)
+            if i < len(shards) and time.monotonic() >= next_start:
+                shard = shards[i]
+                w_dir, run_dir, log_path, cmd = prepare_worker(
+                    i, shard, spec, out_dir, args.xmx, args.jvm_prop
+                )
+                log_fh = cleanup.enter_context(log_path.open("w", encoding="utf-8", errors="replace"))
+                t0 = time.monotonic()
+                proc = subprocess.Popen(
+                    cmd,
+                    cwd=run_dir,
+                    stdout=log_fh,
+                    stderr=subprocess.STDOUT,
+                    creationflags=subprocess.CREATE_NEW_PROCESS_GROUP if os.name == "nt" else 0,
+                )
+                cleanup.callback(stop_worker, proc)
+                workers_state.append(
+                    {
+                        "id": i,
+                        "tests": shard,
+                        "proc": proc,
+                        "log_fh": log_fh,
+                        "log_path": log_path,
+                        "start": t0,
+                        "end": None,
+                        "exit_code": None,
+                        "timed_out": False,
+                        "peak_rss_mb": 0.0,
+                        "cpu_seconds": 0.0,
+                    }
+                )
+    
+                next_start = t0 + args.stagger
             alive = 0
             cur_total_rss = 0.0
             now = time.monotonic()
@@ -442,12 +476,7 @@ def main() -> int:
                         st["cpu_seconds"] = max(st["cpu_seconds"], cpu)
                     if now - st["start"] > args.timeout:
                         st["timed_out"] = True
-                        proc.terminate()
-                        try:
-                            proc.wait(timeout=15)
-                        except subprocess.TimeoutExpired:
-                            proc.kill()
-                            proc.wait(timeout=10)
+                        stop_worker(proc)
                         st["end"] = time.monotonic()
                         st["exit_code"] = proc.returncode
                         st["log_fh"].close()
@@ -459,30 +488,24 @@ def main() -> int:
                     st["exit_code"] = rc
                     st["log_fh"].close()
                     dur = st["end"] - st["start"]
-                    status = "PASS" if rc == 0 else f"FAIL(exit={rc})"
+                    st["evidence"] = parse_worker_log(st["log_path"], st["tests"])
+                    status = "PASS" if rc == 0 and st["evidence"]["verified"] else f"FAIL(exit={rc}, see log)"
                     print(
                         f"[worker-{st['id']}] {status} in {dur:.1f}s "
                         f"(peakRSS={st['peak_rss_mb']:.0f} MB, cpu={st['cpu_seconds']:.1f}s)",
                         flush=True,
                     )
             peak_total_rss_mb = max(peak_total_rss_mb, cur_total_rss)
-            if alive == 0:
+            if alive == 0 and len(workers_state) == len(shards):
                 break
-            time.sleep(0.5)
-    finally:
-        for st in workers_state:
-            proc = st["proc"]
-            if proc.poll() is None:
-                proc.terminate()
-                try:
-                    proc.wait(timeout=10)
-                except subprocess.TimeoutExpired:
-                    proc.kill()
-            if not st["log_fh"].closed:
-                st["log_fh"].close()
+            time.sleep(0.2)
 
     wall_seconds = time.monotonic() - wall_start
-    all_passed = all(st["exit_code"] == 0 and not st["timed_out"] for st in workers_state)
+    for st in workers_state:
+        if "evidence" not in st:
+            st["evidence"] = parse_worker_log(st["log_path"], st["tests"])
+        st["passed"] = st["exit_code"] == 0 and not st["timed_out"] and st["evidence"]["verified"]
+    all_passed = all(st["passed"] for st in workers_state)
 
     summary = {
         "timestamp": stamp,
@@ -504,7 +527,8 @@ def main() -> int:
                 "peakRssMb": round(st["peak_rss_mb"], 1),
                 "cpuSeconds": round(st["cpu_seconds"], 2),
                 "logPath": str(st["log_path"]),
-                **parse_worker_log(st["log_path"], st["tests"]),
+                "passed": st["passed"],
+                **st["evidence"],
             }
             for st in workers_state
         ],
@@ -525,7 +549,7 @@ def main() -> int:
         "| --- | --- | ---: | ---: | ---: | --- |",
     ]
     for wr in summary["workerResults"]:
-        res = "TIMEOUT" if wr["timedOut"] else ("PASS" if wr["exitCode"] == 0 else f"FAIL({wr['exitCode']})")
+        res = "TIMEOUT" if wr["timedOut"] else ("PASS" if wr["passed"] else f"FAIL({wr['exitCode']})")
         md_lines.append(
             f"| worker-{wr['worker']} | {res} | {wr['durationSeconds']:.1f} | {wr['peakRssMb']:.0f} | {wr['cpuSeconds']:.1f} | {', '.join(wr['expected'])} |"
         )

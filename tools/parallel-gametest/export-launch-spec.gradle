@@ -10,7 +10,7 @@ allprojects {
         }
         tasks.register('exportClientGameTestSpec') {
             def runTask = tasks.named('runClientGameTest').get()
-            dependsOn(runTask.taskDependencies)
+            dependsOn(runTask.taskDependencies.getDependencies(runTask).findAll { it.name != 'deleteGameTestRunDir' })
             outputs.upToDateWhen { false }
             doLast {
                 def outFile = System.getProperty('mcaicore.specOut')
