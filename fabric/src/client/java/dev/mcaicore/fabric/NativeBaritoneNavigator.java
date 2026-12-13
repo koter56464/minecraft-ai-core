@@ -328,7 +328,7 @@ final class NativeBaritoneNavigator {
     }
 
     private static boolean isFlowThroughPurpose(String purpose) {
-        return "GOAL_ORE_APPROACH".equals(purpose) || "GOAL_APPROACH".equals(purpose)
+        return "GOAL_STEP_OVER".equals(purpose) || "GOAL_ORE_APPROACH".equals(purpose) || "GOAL_APPROACH".equals(purpose)
                 || "GOAL_PICKUP".equals(purpose) || "FOOD_PICKUP".equals(purpose)
                 || "GOAL_EXCAVATION_STEP".equals(purpose)
                 || "GOAL_SCAFFOLD_BASE".equals(purpose) || "GOAL_SCAFFOLD_EXIT".equals(purpose)

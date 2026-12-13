@@ -19,7 +19,7 @@ final class GatherDrops {
     static final class Pending {
         final BlockPos origin;
         int preexisting;
-        int attempts, excavations;
+        int attempts, retargets, excavations;
         long landingUntil, touchUntil;
         // Only a positively unsafe local descent may release the reservation.
         boolean abandonedUnsafe;

@@ -3,7 +3,10 @@ package dev.mcaicore.fabric;
 import dev.mcaicore.C4SegmentedRoute.Point;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Set;
+import java.util.UUID;
 import java.util.function.Predicate;
 import net.minecraft.client.Minecraft;
 import net.minecraft.core.BlockPos;
@@ -45,6 +48,116 @@ final class PickupTerrain {
         // Axis-aligned boxes: checking both extremes covers the full X/Z interval.
         return C4FabricExecution.canTouch(body.move(-.5, 0, -.5), drop)
                 && C4FabricExecution.canTouch(body.move(.5, 0, .5), drop);
+    }
+
+    record SharedClusterPlan(List<Point> goals, Set<UUID> coveredIds) {
+        static final SharedClusterPlan EMPTY = new SharedClusterPlan(List.of(), Set.of());
+    }
+
+    /**
+     * Selects the best first drop index from a small local cluster by minimizing the exact
+     * Euclidean sweep tour {@code player -> d[p0] -> ... -> d[pk-1] (-> home)}.
+     * Pure geometry helper (safe for unit tests without Minecraft client state).
+     */
+    static int selectNextDropIndex(double px, double pz, double hx, double hz,
+                                   double[] xs, double[] zs, boolean returnHomeAfter) {
+        int n = xs.length;
+        if (n <= 1) return 0;
+        int k = Math.min(n, 5);
+        int[] idx = new int[k];
+        boolean[] picked = new boolean[n];
+        for (int i = 0; i < k; i++) {
+            int best = -1;
+            double bestD = Double.POSITIVE_INFINITY;
+            for (int j = 0; j < n; j++) {
+                if (picked[j]) continue;
+                double d = (xs[j] - px) * (xs[j] - px) + (zs[j] - pz) * (zs[j] - pz);
+                if (d < bestD) { bestD = d; best = j; }
+            }
+            picked[best] = true;
+            idx[i] = best;
+        }
+        boolean[] used = new boolean[k];
+        double[] bestCost = {Double.POSITIVE_INFINITY};
+        int[] bestFirst = {idx[0]};
+        searchTour(0, -1, -1, 0.0, px, pz, hx, hz, xs, zs, idx, used, returnHomeAfter, bestCost, bestFirst);
+        return bestFirst[0];
+    }
+
+    private static void searchTour(int depth, int prev, int firstIdx, double cost,
+                                   double px, double pz, double hx, double hz,
+                                   double[] xs, double[] zs, int[] idx, boolean[] used,
+                                   boolean returnHomeAfter, double[] bestCost, int[] bestFirst) {
+        if (cost >= bestCost[0]) return;
+        int k = idx.length;
+        if (depth == k) {
+            double total = cost + (returnHomeAfter ? Math.hypot(xs[prev] - hx, zs[prev] - hz) : 0.0);
+            if (total + 1e-6 < bestCost[0]) {
+                bestCost[0] = total;
+                bestFirst[0] = firstIdx;
+            }
+            return;
+        }
+        double fx = depth == 0 ? px : xs[prev];
+        double fz = depth == 0 ? pz : zs[prev];
+        for (int i = 0; i < k; i++) {
+            if (used[i]) continue;
+            used[i] = true;
+            int nextFirst = depth == 0 ? idx[i] : firstIdx;
+            double step = Math.hypot(xs[idx[i]] - fx, zs[idx[i]] - fz);
+            searchTour(depth + 1, idx[i], nextFirst, cost + step, px, pz, hx, hz, xs, zs, idx, used,
+                    returnHomeAfter, bestCost, bestFirst);
+            used[i] = false;
+        }
+    }
+
+    /**
+     * Finds safe same-level cells that cover {@code primary} plus at least one additional
+     * nearby cluster drop in a single leg, preferring cells with full-cell contact.
+     */
+    static SharedClusterPlan sharedPickupGoals(Minecraft client, List<Point> baseGoals, Point playerCell,
+                                               int departureY, ItemEntity primary, List<ItemEntity> cluster,
+                                               Predicate<BlockPos> forbidden) {
+        if (cluster.isEmpty()) return SharedClusterPlan.EMPTY;
+        int bestScore = 0;
+        var shared = new ArrayList<Point>();
+        var bestCovered = new LinkedHashSet<UUID>();
+        for (var g : baseGoals) {
+            BlockPos bp = new BlockPos(g.x(), g.y(), g.z());
+            if (g.equals(playerCell) || g.y() != departureY || forbidden.test(bp)) continue;
+            int score = 0;
+            int coveredCount = 0;
+            boolean reliablePrimary = touchesThroughoutCell(client, g, primary);
+            var cellCovered = new LinkedHashSet<UUID>();
+            cellCovered.add(primary.getUUID());
+            var shiftedBox = client.player.getBoundingBox().move(
+                    g.x() + .5 - client.player.getX(),
+                    g.y() - client.player.getY(),
+                    g.z() + .5 - client.player.getZ());
+            for (var e : cluster) {
+                if (C4FabricExecution.canTouch(shiftedBox, e.getBoundingBox())) {
+                    coveredCount++;
+                    score += 4;
+                    cellCovered.add(e.getUUID());
+                    if (touchesThroughoutCell(client, g, e)) score++;
+                }
+            }
+            if (coveredCount == 0) continue;
+            if (reliablePrimary) score++;
+            if (score > bestScore) {
+                shared.clear();
+                bestCovered.clear();
+                bestScore = score;
+                bestCovered.addAll(cellCovered);
+            }
+            if (score == bestScore) {
+                shared.add(g);
+                bestCovered.addAll(cellCovered);
+            }
+        }
+        return shared.isEmpty()
+                ? SharedClusterPlan.EMPTY
+                : new SharedClusterPlan(List.copyOf(shared), Set.copyOf(bestCovered));
     }
 
     static boolean walkable(Minecraft client, Point cell) {

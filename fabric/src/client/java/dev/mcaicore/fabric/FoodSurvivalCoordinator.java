@@ -38,6 +38,9 @@ final class FoodSurvivalCoordinator {
         int cleanFoodScore();
         boolean hasCleanFood();
         void begin(long tick);
+        default void partialReserveFloor(int minimum) {}
+        default boolean away() { return false; }
+        default StepTickResult returnHome(long tick) { return StepTickResult.COMPLETED; }
         StepTickResult tick(long tick, int targetFoodUnits);
         void pause();
         void stop();
@@ -55,6 +58,7 @@ final class FoodSurvivalCoordinator {
     private final Logger log;
     private final FoodChainPolicy policy = new FoodChainPolicy();
 
+    private boolean standalone, returning;
     private Phase phase = Phase.IDLE;
     private String session;
     private String taskId;
@@ -244,6 +248,9 @@ final class FoodSurvivalCoordinator {
             return;
         }
         if (snapshot.owner() != ControlOwner.NONE || snapshot.activeTaskId() != null) return;
+        standalone = universalGoal == null || !universalGoal.active();
+        port.partialReserveFloor(standalone ? Math.max(1, minReserve) : Integer.MAX_VALUE);
+        returning = false;
         tryStartLease(snapshot, clientTick, decision.reason());
     }
 
@@ -254,7 +261,7 @@ final class FoodSurvivalCoordinator {
             cancel("CONTROL_REVOKED_WHILE_SUSPENDED");
             return;
         }
-        if (port.cleanFoodScore() >= targetReserve && !decision.needsFoodLatched()) {
+        if (port.cleanFoodScore() >= targetReserve && !decision.needsFoodLatched() && !(standalone && port.away())) {
             port.stop();
             phase = Phase.IDLE;
             taskId = null;
@@ -269,7 +276,7 @@ final class FoodSurvivalCoordinator {
         }
         if (snapshot.owner() != ControlOwner.NONE || snapshot.activeTaskId() != null
                 || snapshot.paused() || !snapshot.inputReady() || snapshot.threatPresent()
-                || !decision.shouldAcquire()) {
+                || (!decision.shouldAcquire() && !returning && !(standalone && port.away() && port.cleanFoodScore() >= targetReserve))) {
             clearSince = -1;
             return;
         }
@@ -297,10 +304,6 @@ final class FoodSurvivalCoordinator {
             finish(TaskOutcome.CANCELLED_BY_STOP, "CONTROL_UNAVAILABLE");
             return;
         }
-        if (!decision.needsFoodLatched() && port.cleanFoodScore() >= targetReserve) {
-            finish(TaskOutcome.COMPLETED_CONFIRMED, "FOOD_REPLENISHED");
-            return;
-        }
         long now = snapshot.activeWorldTick();
         if (now >= renewAt) {
             var renewed = engine.renewExternalTask(session, epoch, UUID.randomUUID().toString(), taskId);
@@ -312,7 +315,13 @@ final class FoodSurvivalCoordinator {
             renewAt = now + C4OakMission.RENEW_INTERVAL;
         }
 
-        StepTickResult res = port.tick(clientTick, Math.max(1, targetReserve));
+        boolean supplied = port.cleanFoodScore() >= targetReserve && !decision.needsFoodLatched();
+        StepTickResult res = returning || supplied ? StepTickResult.COMPLETED : port.tick(clientTick, Math.max(1, targetReserve));
+        if (standalone && res.outcome() == StepOutcome.STEP_COMPLETED && (returning || port.away())) {
+            if (!returning) port.pause();
+            returning = true;
+            res = port.returnHome(clientTick);
+        }
         if (res.outcome() == StepOutcome.STEP_COMPLETED) {
             finish(TaskOutcome.COMPLETED_CONFIRMED, "FOOD_REPLENISHED");
         } else if (res.outcome() == StepOutcome.FAILED) {
@@ -364,7 +373,7 @@ final class FoodSurvivalCoordinator {
                 policy.reset();
             }
             log.info("MCAICORE food_acquisition_finished outcome={} reason={} cleanScore={}",
-                    outcome, reason, port.cleanFoodScore());
+                    closed ? engine.statusSnapshot().lastTaskOutcome() : outcome, reason, port.cleanFoodScore());
         }
     }
 
@@ -384,6 +393,12 @@ final class FoodSurvivalCoordinator {
             @Override public boolean hasCleanFood() {
                 return cleanFoodScore() > 0;
             }
+            @Override public void partialReserveFloor(int minimum) { exec.partialReserveFloor(minimum); }
+            @Override public boolean away() {
+                return world.recordedHome() != null && client.player != null
+                        && (!world.recordedHome().equals(client.player.blockPosition()) || !client.player.onGround());
+            }
+            @Override public StepTickResult returnHome(long tick) { return exec.returnHome(tick); }
             @Override public void begin(long tick) { exec.begin(tick); }
             @Override public StepTickResult tick(long tick, int targetFoodUnits) {
                 return exec.tick(tick, targetFoodUnits);

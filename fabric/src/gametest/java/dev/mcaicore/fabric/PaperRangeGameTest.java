@@ -89,11 +89,12 @@ public final class PaperRangeGameTest implements FabricClientGameTest {
             ctx.waitFor(c -> c.player.getInventory().countItem(Items.BEEF) + c.player.getInventory().countItem(Items.COOKED_BEEF) > 0
                     || c.player.getFoodData().getFoodLevel() > 12, 680);
             ctx.waitFor(c -> c.player.getFoodData().getFoodLevel() > 8, 820);
-            System.out.println("P02_HUNT_IMPROVED food=" + ctx.computeOnClient(c -> c.player.getFoodData().getFoodLevel()));
-            ctx.getInput().pressKey(InputConstants.KEY_F8);
-            ctx.waitTicks(3);
-            ctx.getInput().pressKey(InputConstants.KEY_F9);
-            ctx.waitTicks(6);
+            ctx.waitFor(c -> !core.foodSurvival().active() && core.taskSnapshot().owner()==ControlOwner.NONE, 1100);
+            ctx.waitTicks(15);
+            ctx.runOnClient(c -> check(HOME.equals(c.player.blockPosition()) && c.player.onGround()
+                    && c.player.getFoodData().getFoodLevel()>12 && !core.taskSnapshot().baritone().issued()
+                    && "FOOD_REPLENISHED".equals(core.taskSnapshot().lastTaskReason()), "Hunt did not return " + core.taskSnapshot()));
+            System.out.println("P02_HUNT_HOME");
             return;
         }
         String goal = switch(n) {
@@ -115,6 +116,11 @@ public final class PaperRangeGameTest implements FabricClientGameTest {
         int amount = Integer.parseInt(goal.split(" ")[1]);
         GameplayTestSupport.command(ctx,"mcaicore goal " + goal);
         ctx.waitFor(c -> core.universalGoal().active() || !Objects.equals(prev, core.taskSnapshot().lastTaskId()), 100);
+        if (n == 11) {
+            ctx.waitFor(c -> c.player.getBlockX()==11 && c.player.getY()>=101
+                    && Math.abs(c.player.getBlockZ()-8)<=1, 120);
+            System.out.println("P02_SAFE_STEP_PASS");
+        }
         if (n == 8) {
             ctx.waitFor(c -> c.gameMode.isDestroying(), 240);
             ctx.getInput().pressKey(o -> o.keyInventory);

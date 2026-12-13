@@ -223,7 +223,32 @@ final class FoodSurvivalExecutor {
         if (nativeNav.isActive()) nativeNav.cancelHard(reason);
     }
 
+    private long returnDeadline;
+    private int partialFloor = Integer.MAX_VALUE;
+    void partialReserveFloor(int minimum) { partialFloor = minimum; }
+
+    StepTickResult returnHome(long tick) {
+        BlockPos home = world.recordedHome();
+        if (home == null || client.player == null || !world.hasVerifiedHome()
+                || !ExecutionBounds.contains(home, client.player.blockPosition()))
+            return StepTickResult.failed("FOOD_HOME_UNAVAILABLE");
+        if (returnDeadline == 0) returnDeadline = tick + 600;
+        if (tick >= returnDeadline) return StepTickResult.failed("FOOD_HOME_TIMEOUT");
+        hudActivity = "Returning";
+        hudTarget = "food";
+        if (!nativeNav.isActive() && home.equals(client.player.blockPosition()) && client.player.onGround()) return StepTickResult.COMPLETED;
+        Point goal = toPoint(home);
+        if (nativeNav.isActive()) {
+            if (nativeNav.tick(tick) == NativeBaritoneNavigator.Result.FAILED)
+                return StepTickResult.failed(nativeNav.lastFailure());
+        } else if (!nativeNav.startLeg("FOOD_RETURN_HOME", List.of(goal), goal::equals, tick, 100)) {
+            return StepTickResult.failed(nativeNav.lastFailure());
+        }
+        return StepTickResult.RUNNING;
+    }
+
     void begin(long tick) {
+        returnDeadline = 0;
         nativeNav.resetFailures();
         boolean recentResume = lastActiveTick > 0 && tick - lastActiveTick <= 200;
         stop();
@@ -455,6 +480,10 @@ final class FoodSurvivalExecutor {
         Flight.plan("food.berry", "found", berry != null, "potential", potential, "target", targetFoodUnits);
         if (berry != null) return forage(berry, tick);
 
+        // Once fed, carry a partial reserve back instead of leaving the area to top it up.
+        if (world.recordedHome() != null && foodDeficit < targetFoodUnits
+                && client.player.getFoodData().getFoodLevel() > configSupplier.get().autoEatFoodThreshold()
+                && cleanScore >= partialFloor) return StepTickResult.COMPLETED;
         // 9. Step B6: explore nearby loaded chunks for food sources.
         hudActivity = "Exploring";
         hudTarget = "food";
@@ -695,12 +724,20 @@ final class FoodSurvivalExecutor {
                 ? goals.stream().filter(g -> !g.equals(playerCell)).toList()
                 : goals;
         if (navGoals.isEmpty()) navGoals = goals;
+        if (dropPathFailures.getOrDefault(targetDropId, 0) == 0) {
+            int py = playerCell.y();
+            var reliable = navGoals.stream().filter(g -> g.y() == py
+                    && PickupTerrain.touchesThroughoutCell(client, g, drop)).toList();
+            if (!reliable.isEmpty()) navGoals = reliable;
+        }
         dropDestination = drop.position();
         boolean exceeded = retargeted
                 ? dropRetargets.merge(targetDropId, 1, Integer::sum) > 5
                 : dropPathFailures.merge(targetDropId, 1, Integer::sum) > 2;
-        if (exceeded || navGoals.isEmpty()
-                || !nativeNav.startLeg("FOOD_PICKUP", navGoals, navGoals::contains,
+        final List<Point> legGoals = navGoals;
+        if (exceeded || legGoals.isEmpty()
+                || !nativeNav.startLeg("FOOD_PICKUP", legGoals,
+                        cell -> legGoals.contains(cell) && (!drop.isAlive() || PickupTerrain.touching(client, drop)),
                         tick, C4SegmentedRoute.PLANNING_TIMEOUT)) {
             dropCooldowns.recordFailure(targetDropId, tick);
             targetDropId = null;
