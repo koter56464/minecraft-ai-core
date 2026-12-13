@@ -2177,8 +2177,17 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
             var inner = tightCluster ? goals.stream()
                     .filter(g -> g.y()==player.getY() && horizontalDistanceSq(blockPos(g),ores.getFirst())<=9
                             && horizontalDistanceSq(blockPos(g),ores.getFirst())>=2).toList() : List.<Point>of();
-            if (nativeNav.startLeg("GOAL_ORE_APPROACH", inner.isEmpty() ? List.copyOf(goals) : inner,
-                    cell -> (inner.isEmpty() || inner.contains(cell)) && ores.stream().anyMatch(pos -> isLoaded(pos)
+            // For an exposed vein, finish the existing approach beside the ore.
+            // Stopping at maximum reach can leave the drop below a ledge before pickup.
+            var first = ores.getFirst();
+            var contact = tightCluster && PickupDescentPolicy.isHighValueItem(source.itemId()) && exposedDropEdge(first)
+                    ? goals.stream().filter(g -> g.y() == first.getY()
+                            && horizontalDistanceSq(blockPos(g), first) == 1
+                            && PickupTerrain.walkable(client, g) && raycastBlock(first, eyeAt(g), 0.25) != null)
+                            .toList() : List.<Point>of();
+            var preferred = contact.isEmpty() ? inner : contact;
+            if (nativeNav.startLeg("GOAL_ORE_APPROACH", preferred.isEmpty() ? List.copyOf(goals) : preferred,
+                    cell -> (preferred.isEmpty() || preferred.contains(cell)) && ores.stream().anyMatch(pos -> isLoaded(pos)
                             && matchesGatherBlock(pos, source) && world.miningHit(pos) != null),
                     tick, C4SegmentedRoute.PLANNING_TIMEOUT)) {
                 oreApproaches = List.copyOf(ores);
@@ -2419,6 +2428,8 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
                         null, descentPlan.reason(),
                         "player=" + departure.toShortString() + ",drop=" + item.blockPosition().toShortString(),
                         List.of());
+                log.info("MCAICORE pickup_rejected reason={} origin={} drop={} player={}",
+                        descentPlan.reason(), pending.origin, item.blockPosition(), departure);
                 drops.abandon(pending, item.blockPosition());
                 return StepTickResult.RUNNING;
             }
