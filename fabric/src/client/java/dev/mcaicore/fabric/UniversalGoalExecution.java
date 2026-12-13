@@ -184,7 +184,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
     private C4HomeArrival homeArrival = new C4HomeArrival();
     private boolean directHomeRouteFailed;
     private boolean directHomeRoute;
-    private record HurdlePlan(BlockPos wall, BlockPos runway, BlockPos beyond, int dx, int dz,
+    private record HurdlePlan(CoreEngine.Token owner, BlockPos wall, BlockPos beyond, int dx, int dz,
                               long startedTick, boolean jumped, boolean approachActive) {}
 
     private final Set<BlockPos> triedSteps = new java.util.HashSet<>();
@@ -465,11 +465,15 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
     private boolean tickHurdle(long tick) {
         HurdlePlan plan = hurdlePlan;
         if (plan == null) return false;
-        if (client.player == null || client.level == null || tokenSupplier.get() == null
+        if (client.player == null || client.level == null || !plan.owner().equals(tokenSupplier.get())
                 || world.isGuiOpen()
                 || !ExecutionBounds.contains(world.recordedHome(), client.player.blockPosition())
                 || client.player.getFoodData().getFoodLevel() <= 6
+                || !hurdleCorridorSafe(plan.wall(), plan.dx(), plan.dz())
                 || tick - plan.startedTick() > 55) {
+            if (plan.approachActive() && nativeNav.isActive()
+                    && "GOAL_HURDLE_APPROACH".equals(nativeNav.activeLeg().purpose()))
+                nativeNav.cancelSafe("HURDLE_ABORTED");
             releaseHurdleKeys();
             hurdlePlan = null;
             return false;
@@ -486,7 +490,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
                     return false;
                 }
             }
-            plan = new HurdlePlan(plan.wall(), plan.runway(), plan.beyond(),
+            plan = new HurdlePlan(plan.owner(), plan.wall(), plan.beyond(),
                     plan.dx(), plan.dz(), tick, false, false);
             hurdlePlan = plan;
         }
@@ -520,10 +524,23 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
                 && distToFace <= 1.35 && distToFace >= 0.40 && hSpeed >= 0.14;
         client.options.keyJump.setDown(shouldJump);
         if (shouldJump) {
-            hurdlePlan = new HurdlePlan(plan.wall(), plan.runway(), plan.beyond(),
+            hurdlePlan = new HurdlePlan(plan.owner(), plan.wall(), plan.beyond(),
                     plan.dx(), plan.dz(), plan.startedTick(), true, false);
         }
         idleTracker.active(tick);
+        return true;
+    }
+
+    // The approach can take many ticks. A landing that was clear when selected can
+    // disappear before takeoff. Re-check the whole corridor before issuing input.
+    private boolean hurdleCorridorSafe(BlockPos wall, int dx, int dz) {
+        for (int i = -2; i <= 2; i++) {
+            BlockPos feet = i == 0 ? wall.above() : wall.offset(i * dx, 0, i * dz);
+            if (!isLoaded(feet) || !ExecutionBounds.contains(world.recordedHome(), feet)
+                    || protection.isProtectedForTravel(feet) || !PickupTerrain.walkable(client, toPoint(feet))
+                    || !clear(toPoint(feet)) || !clear(toPoint(feet.above()))
+                    || (Math.abs(i) < 2 && !clear(toPoint(feet.above(2))))) return false;
+        }
         return true;
     }
 
@@ -541,6 +558,8 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
     // Evaluates cost-based obstacle traversal across a blocking 1-block-tall solid barrier:
     // prefers a clean single-jump direct hurdle over stepping onto the barrier or wide detouring.
     private boolean tryObstacleTraversal(BlockPos destination, long tick) {
+        var owner = tokenSupplier.get();
+        if (owner == null || owner.taskId() == null) return false;
         BlockPos from = client.player.blockPosition();
         int dx = destination.getX() - from.getX(), dz = destination.getZ() - from.getZ();
         int length = Math.max(Math.abs(dx), Math.abs(dz));
@@ -553,7 +572,6 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
             BlockPos before = wall.offset(-x, 0, -z);
             BlockPos runway = wall.offset(-2 * x, 0, -2 * z);
             BlockPos beyond = wall.offset(x, 0, z);
-            BlockPos beyond2 = wall.offset(2 * x, 0, 2 * z);
             if (!isLoaded(wall) || !isLoaded(beyond)) return false;
             if (standable(toPoint(wall))) continue;
             // A protected ore cannot be harvested; crossing over it under no-break/no-place is safe.
@@ -572,14 +590,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
                     && ExecutionBounds.contains(world.recordedHome(), wall) && !triedSteps.contains(before);
             boolean canDirectHurdle = landingSafe
                     && client.player.getFoodData().getFoodLevel() > 6 && !world.isGuiOpen()
-                    && isLoaded(before) && isLoaded(runway) && isLoaded(beyond2)
-                    && clear(top) && clear(top.offset(0, 1, 0)) && clear(top.offset(0, 2, 0))
-                    && clear(toPoint(before.above(2))) && clear(toPoint(beyond.above(2)))
-                    && PickupTerrain.walkable(client, toPoint(before)) && !protection.isProtectedForTravel(before)
-                    && PickupTerrain.walkable(client, toPoint(runway)) && !protection.isProtectedForTravel(runway)
-                    && ExecutionBounds.contains(world.recordedHome(), runway)
-                    && PickupTerrain.walkable(client, toPoint(beyond2)) && !protection.isProtectedForTravel(beyond2)
-                    && ExecutionBounds.contains(world.recordedHome(), beyond2);
+                    && hurdleCorridorSafe(wall, x, z);
             var strategy = ObstacleTraversal.chooseStrategy(
                     detourHalfWidth, canDirectHurdle, canStepOver, triedHurdles.contains(before));
             if (strategy == ObstacleTraversal.Strategy.DIRECT_HURDLE) {
@@ -595,7 +606,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
                         return false;
                     }
                 }
-                hurdlePlan = new HurdlePlan(wall.immutable(), runway.immutable(), beyond.immutable(),
+                hurdlePlan = new HurdlePlan(owner, wall.immutable(), beyond.immutable(),
                         x, z, tick, false, needsApproach);
                 return true;
             }
