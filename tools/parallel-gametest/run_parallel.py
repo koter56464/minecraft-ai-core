@@ -14,6 +14,7 @@ import ctypes
 from ctypes import wintypes
 from datetime import datetime
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -380,7 +381,7 @@ def main() -> int:
     parser.add_argument("--jvm-prop", action="append", default=[], help="Extra JVM property (e.g. mcaicore.flight=true)")
     args = parser.parse_args()
 
-    if not 1 <= args.workers <= 4 or args.timeout <= 0 or args.stagger < 0:
+    if not 1 <= args.workers <= 4 or args.timeout <= 0 or args.stagger < 0 or not math.isfinite(args.stagger):
         parser.error("Use 1..4 workers, positive timeout and nonnegative stagger")
     args.spec = args.spec.resolve()
     if args.preset is None and not args.tests and not args.cases:
@@ -439,6 +440,7 @@ def main() -> int:
                 proc = subprocess.Popen(
                     cmd,
                     cwd=run_dir,
+                    env={**os.environ, **dict.fromkeys(("TMP", "TEMP", "TMPDIR"), str(w_dir / "tmp"))},
                     stdout=log_fh,
                     stderr=subprocess.STDOUT,
                     creationflags=subprocess.CREATE_NEW_PROCESS_GROUP if os.name == "nt" else 0,
@@ -459,13 +461,24 @@ def main() -> int:
                         "cpu_seconds": 0.0,
                     }
                 )
-    
+
                 next_start = t0 + args.stagger
             alive = 0
             cur_total_rss = 0.0
-            now = time.monotonic()
             for st in workers_state:
                 proc: subprocess.Popen[Any] = st["proc"]
+                if st["end"] is not None:
+                    continue
+                # A late zero exit is not evidence that the deadline was met.
+                now = time.monotonic()
+                if now - st["start"] >= args.timeout:
+                    st["timed_out"] = True
+                    stop_worker(proc)
+                    st["end"] = time.monotonic()
+                    st["exit_code"] = proc.returncode
+                    st["log_fh"].close()
+                    print(f"[worker-{st['id']}] TIMEOUT after {args.timeout}s", flush=True)
+                    continue
                 rc = proc.poll()
                 if rc is None:
                     rss, cpu = _sample_windows_process(proc.pid)
@@ -474,16 +487,8 @@ def main() -> int:
                         cur_total_rss += rss
                     if cpu is not None:
                         st["cpu_seconds"] = max(st["cpu_seconds"], cpu)
-                    if now - st["start"] > args.timeout:
-                        st["timed_out"] = True
-                        stop_worker(proc)
-                        st["end"] = time.monotonic()
-                        st["exit_code"] = proc.returncode
-                        st["log_fh"].close()
-                        print(f"[worker-{st['id']}] TIMEOUT after {args.timeout}s", flush=True)
-                    else:
-                        alive += 1
-                elif st["end"] is None:
+                    alive += 1
+                else:
                     st["end"] = now
                     st["exit_code"] = rc
                     st["log_fh"].close()
@@ -521,6 +526,7 @@ def main() -> int:
         "workerResults": [
             {
                 "worker": st["id"],
+                "pid": st["proc"].pid,
                 "exitCode": st["exit_code"],
                 "timedOut": st["timed_out"],
                 "durationSeconds": round((st["end"] or time.monotonic()) - st["start"], 2),
