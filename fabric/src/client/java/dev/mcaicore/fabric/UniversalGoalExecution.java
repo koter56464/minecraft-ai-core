@@ -1127,6 +1127,11 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
                 }
             }
 
+            // Finish already linked pickups first, including on the last allowed replacement.
+            // Neither a failed pickup nor a lease change replenishes the step's mining budget.
+            if (drops.replacementsExhausted()) return StepTickResult.failed("PICKUP_REPLACEMENT_LIMIT");
+            if (!breaking && targetBlock != null && drops.nearUnsafeDrop(targetBlock)) targetBlock = null;
+
             // 3. Validate current target block or discover best-cost matching block.
             if (targetBlock != null && (!isLoaded(targetBlock) || !matchesGatherBlock(targetBlock, step.gatherSource())
                     || travelledFloors.contains(targetBlock)
@@ -1366,6 +1371,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
     }
 
     private boolean withinPickupEnvelope(BlockPos pos) {
+        if (drops.nearUnsafeDrop(pos)) return false;
         if (ExecutionBounds.possibleContact(world.recordedHome(), pos)) return true;
         rejectedBoundary = pos.immutable();
         return false;
@@ -1390,7 +1396,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
     }
 
     private int remainingBeforePickup(PlanStep step, int gained, BlockPos justBroken) {
-        if (routedDrop != null) return 0;
+        if (routedDrop != null || drops.replacementsExhausted()) return 0;
         // Reserve one expected item until the spawn packet arrives. Never credit this projection.
         int projected = gained;
         boolean awaitingSpawn = justBroken != null && !justBroken.equals(confirmedOrigin);
@@ -1430,7 +1436,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
 
     private boolean isValidImmediateTarget(BlockPos pos, ItemRecipe.GatherSource source, long tick) {
         return pos != null && isLoaded(pos) && matchesGatherBlock(pos, source)
-                && ExecutionBounds.possibleContact(world.recordedHome(), pos)
+                && !drops.nearUnsafeDrop(pos) && ExecutionBounds.possibleContact(world.recordedHome(), pos)
                 && withinHorizontalRadius(pos, searchRadius) && !travelledFloors.contains(pos)
                 && !blockCooldowns.isOnCooldown(pos, tick) && world.miningHit(pos) != null
                 && ((!source.isTreeLog() && source.requiredPickaxeTier() == ItemRecipe.ToolTier.NONE) || hasDryExposure(pos))
@@ -1483,7 +1489,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         if (excavationLegs >= MAX_EXCAVATION_LEGS || tokenSupplier.get() == null) return false;
         BlockPos player = client.player.blockPosition();
         BlockPos home = world.recordedHome();
-        veinHints.removeIf(pos -> !isLoaded(pos) || !matchesGatherBlock(pos, source)
+        veinHints.removeIf(pos -> drops.nearUnsafeDrop(pos) || !isLoaded(pos) || !matchesGatherBlock(pos, source)
                 || (home != null && horizontalDistanceSq(pos, home) > MAX_HOME_DISTANCE * MAX_HOME_DISTANCE));
         if (veinHints.isEmpty() && pickupTarget == null) {
             log.info("MCAICORE autonomy_excavation_no_loaded_vein resource={} player={}",
@@ -2306,7 +2312,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
                         null, descentPlan.reason(),
                         "player=" + departure.toShortString() + ",drop=" + item.blockPosition().toShortString(),
                         List.of());
-                pending.abandonedUnsafe = true;
+                drops.abandon(pending, item.blockPosition());
                 return StepTickResult.RUNNING;
             }
             // A descent proof applies only to its landing, never to an unrelated deeper cell.
@@ -2369,7 +2375,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
             pending.excavations++;
         } else if (pending.exhaustedLocalPath()) {
             Flight.event("Rejected", "goal.pickup", "origin", pending.origin, "reason", "LOCAL_CALC_FAILED");
-            pending.abandonedUnsafe = true;
+            drops.abandon(pending, item.blockPosition());
         } else {
             return StepTickResult.failed("PICKUP_RETRY_EXHAUSTED");
         }

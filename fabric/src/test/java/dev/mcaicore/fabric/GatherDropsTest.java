@@ -9,6 +9,37 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 final class GatherDropsTest {
+    @Test void unsafePocketBlocksNewCutsButPreservesSeparateTargetsAndPendingReceipts() {
+        var id = UUID.randomUUID();
+        queue.mining(block, 0);
+        queue.observe(id, center, 1, 0, true);
+        var landing = block.east(3).below(4);
+        queue.abandon(queue.pendingDrops.get(id), landing);
+        queue.clearInterval(); // guard preemption must not invite another break here
+        assertTrue(queue.nearUnsafeDrop(block.north().below()));
+        assertTrue(queue.nearUnsafeDrop(landing.east().above()));
+        assertFalse(queue.nearUnsafeDrop(block.west(4)));
+        assertFalse(queue.nearUnsafeDrop(block.above(4)));
+        assertEquals(new GatherDrops.Receipt(block, 1), queue.take(id, 1, 1));
+        assertTrue(queue.nearUnsafeDrop(block));
+        queue.clear();
+        assertFalse(queue.nearUnsafeDrop(block));
+    }
+
+    @Test void countDistinctLostOriginsAndBoundReplacementBreaksPerStep() {
+        for (int i = 0; i < 3; i++) {
+            var origin = block.east(i * 6);
+            var pending = new GatherDrops.Pending(origin, 0, i);
+            queue.abandon(pending, origin.below(4));
+            queue.abandon(pending, origin.below(4));
+            assertEquals(i == 2, queue.replacementsExhausted());
+        }
+        queue.clearInterval();
+        assertTrue(queue.replacementsExhausted());
+        queue.clear();
+        assertFalse(queue.replacementsExhausted());
+    }
+
     @Test void partialTakeConsumesForeignBaselineOnlyOnce() {
         var id = UUID.randomUUID();
         queue.beforeBreak(id, 4);

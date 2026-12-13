@@ -16,6 +16,7 @@ import net.minecraft.world.phys.Vec3;
 /** Step-local client evidence, never a server provenance proof. No actuator, token or entity survives here. */
 final class GatherDrops {
     static final int SPAWN_GRACE = 8;
+    private static final int MAX_REPLACEMENTS = 2;
     static final class Pending {
         final BlockPos origin;
         int preexisting;
@@ -52,6 +53,33 @@ final class GatherDrops {
 
     final Map<UUID, Pending> pendingDrops = new LinkedHashMap<>();
     private final Map<BlockPos, Long> attempts = new HashMap<>();
+    // Step-local, including across pauses. A lost item is neither a receipt nor permission
+    // to mine every adjacent block into the same unreachable pocket.
+    private final Map<BlockPos, BlockPos> unsafeDrops = new HashMap<>();
+
+    void abandon(Pending pending, BlockPos landing) {
+        pending.abandonedUnsafe = true;
+        unsafeDrops.put(pending.origin.immutable(), landing.immutable());
+    }
+
+    boolean replacementsExhausted() {
+        return unsafeDrops.size() > MAX_REPLACEMENTS;
+    }
+
+    boolean nearUnsafeDrop(BlockPos candidate) {
+        if (unsafeDrops.isEmpty()) return false;
+        for (var rejected : unsafeDrops.entrySet()) {
+            if (samePocket(candidate, rejected.getKey()) || samePocket(candidate, rejected.getValue())) return true;
+        }
+        return false;
+    }
+
+    private static boolean samePocket(BlockPos a, BlockPos b) {
+        // The +/-1 horizontal contact neighbourhoods in PickupTerrain can overlap.
+        return Math.abs(a.getX() - b.getX()) <= 2 && Math.abs(a.getZ() - b.getZ()) <= 2
+                && Math.abs(a.getY() - b.getY()) <= 2;
+    }
+
     private final Map<UUID, Integer> baseline = new HashMap<>();
     private final java.util.Set<UUID> taken = new java.util.HashSet<>();
 
@@ -69,6 +97,7 @@ final class GatherDrops {
 
     void clear() {
         attempts.clear();
+        unsafeDrops.clear();
         pendingDrops.clear();
         baseline.clear();
         taken.clear();

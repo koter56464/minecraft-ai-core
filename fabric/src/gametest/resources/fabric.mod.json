@@ -10,6 +10,7 @@
       "dev.mcaicore.fabric.StationaryOakGameTest",
       "dev.mcaicore.fabric.PreviewLifecycleGameTest",
       "dev.mcaicore.fabric.GatherMergeGameTest",
+      "dev.mcaicore.fabric.PickupReplacementGameTest",
       "dev.mcaicore.fabric.AutonomyCapabilitiesGameTest",
       "dev.mcaicore.fabric.NaturalDiamondPickaxeGameTest",
       "dev.mcaicore.fabric.UniversalGoalRecoveryGameTest",
