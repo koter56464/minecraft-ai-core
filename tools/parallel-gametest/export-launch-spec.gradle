@@ -1,0 +1,55 @@
+// Exports the exact JavaExec launch specification of Fabric Loom's `runClientGameTest`
+// so multiple isolated Minecraft Client GameTest JVMs can run in parallel without
+// Gradle daemon contention or shared run/resource directories.
+import groovy.json.JsonOutput
+
+allprojects {
+    afterEvaluate {
+        if (tasks.findByName('runClientGameTest') == null) {
+            return
+        }
+        tasks.register('exportClientGameTestSpec') {
+            def runTask = tasks.named('runClientGameTest').get()
+            dependsOn(runTask.taskDependencies)
+            outputs.upToDateWhen { false }
+            doLast {
+                def outFile = System.getProperty('mcaicore.specOut')
+                    ? file(System.getProperty('mcaicore.specOut'))
+                    : file("${buildDir}/tmp/client-gametest-spec.json")
+                outFile.parentFile.mkdirs()
+
+                def javaExe = runTask.javaLauncher.orNull?.executablePath?.asFile?.absolutePath
+                    ?: new File(System.getProperty('java.home'), System.getProperty('os.name').toLowerCase().contains('win') ? 'bin/java.exe' : 'bin/java').absolutePath
+
+                def jvmArgsList = []
+                runTask.allJvmArgs.each { a -> jvmArgsList.add(a.toString()) }
+                def cleanJvmArgs = []
+                for (int i = 0; i < jvmArgsList.size(); i++) {
+                    def cur = jvmArgsList[i]
+                    if (cur == '-cp' || cur == '-classpath') {
+                        i++
+                        continue
+                    }
+                    if (cur.startsWith('@') && cur.contains('argFiles')) {
+                        continue
+                    }
+                    cleanJvmArgs.add(cur)
+                }
+
+                def spec = [
+                    javaExecutable      : javaExe,
+                    mainClass           : runTask.mainClass.get().toString(),
+                    classpath           : runTask.classpath.files.collect { it.absolutePath },
+                    jvmArgs             : cleanJvmArgs,
+                    args                : (runTask.args ?: []).collect { it.toString() },
+                    workingDir          : runTask.workingDir.absolutePath,
+                    gametestResourcesDir: sourceSets.gametest.output.resourcesDir.absolutePath,
+                    gametestClassesDirs : sourceSets.gametest.output.classesDirs.files.collect { it.absolutePath },
+                    sourceModJson       : file('src/gametest/resources/fabric.mod.json').absolutePath
+                ]
+                outFile.setText(JsonOutput.prettyPrint(JsonOutput.toJson(spec)), 'UTF-8')
+                println("EXPORTED_CLIENT_GAMETEST_SPEC=${outFile.absolutePath}")
+            }
+        }
+    }
+}

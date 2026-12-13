@@ -1,0 +1,79 @@
+# Parallel Isolated Fabric Client GameTest Runner
+
+Minimal, zero-invasive parallel runner for Minecraft 26.3 Fabric Client GameTests.
+Compiles `gametestClasses` **once** via Gradle, exports Fabric Loom's exact launch specification (`export-launch-spec.gradle`), and launches **1–4 fully isolated Minecraft Client GameTest JVMs** directly via Java `@argfile` without Gradle daemon contention, repo cloning, or edits to `fabric/build.gradle` / production bot code.
+
+## Isolation Model (Per Worker `worker-<i>`)
+
+Each worker runs with completely separate runtime state under `<out>/worker-<i>/`:
+- `run/` — isolated `cwd` (`saves/`, `config/`, `logs/`, `baritone/`, `mcaicore-flight/`, `options.txt`)
+- `gametest-resources/` — isolated copy of gametest resources with a filtered `fabric.mod.json` containing only that worker's assigned `fabric-client-gametest` entrypoints
+- `launch.cfg` — rewritten copy of Loom's `launch.cfg` pointing `fabric.classPathGroups` to `worker-<i>/gametest-resources`
+- `tmp/` — isolated `-Djava.io.tmpdir`
+- `jvm.args` — Java `@argfile` (avoids Windows 32 KB command-line limits)
+- `client.log` — per-worker combined stdout/stderr
+
+After completion, `<out>/summary.json` and `<out>/summary.md` record pass/fail, wall-clock duration, peak RSS (MB), and CPU seconds per worker.
+
+---
+
+## Ready-to-Use Commands for Astra (Windows PowerShell)
+
+Run from the repository root:
+
+```powershell
+# 1. Full fast SP regression matrix (26 tests, excl. NaturalDiamondPickaxe & AutonomyCapabilities) on 4 JVMs
+python tools\parallel-gametest\run_parallel.py --workers 4 --preset fast --offline
+
+# 2. Fast re-run after inspecting logs (no code changes -> skip 5s Gradle spec export)
+python tools\parallel-gametest\run_parallel.py --workers 4 --preset fast --skip-build
+
+# 3. Targeted P0.3 subset across 4 JVMs (explicit comma-separated list; also supports unregistered compiled GameTests)
+python tools\parallel-gametest\run_parallel.py --workers 4 --offline --tests StationaryMiningGameTest,SurvivalBlockersGameTest,UniversalGoalRecoveryGameTest,FoodAcquisitionGameTest,GatherMergeGameTest,TerracePickupGameTest,HomeBoundaryGameTest,GuardTraversalGameTest
+
+# 4. Regex filter (e.g. all Pickup / Mining / Food tests) on 4 JVMs
+python tools\parallel-gametest\run_parallel.py --workers 4 --offline --cases "Pickup|Mining|Food"
+
+# 5. Run with FlightJournal v2 enabled and custom output directory
+python tools\parallel-gametest\run_parallel.py --workers 4 --preset fast --offline --jvm-prop mcaicore.flight=true --out fabric\build\parallel-gametest\p03-check
+
+# 6. Full 28-test matrix including NaturalDiamondPickaxeGameTest (note: Natural runs ~20 min on worker-0 while workers 1-3 finish all other 27 tests)
+python tools\parallel-gametest\run_parallel.py --workers 4 --preset all --offline --timeout 1800
+```
+
+> **Note on Java 25:** `run_parallel.py` automatically uses `JAVA_HOME` if it points to JDK 25, or falls back to the local JDK 25 installation before invoking Gradle. The exported spec pins the exact JDK 25 `java.exe` for all workers.
+
+---
+
+## Comparative Benchmark Results (1 vs 2 vs 4 Instances)
+
+**Test host:** Intel Core i5-14600KF (14 cores / 20 threads), 31.8 GB RAM, Windows, JDK 25.0.5.1, `-Xmx2G`, `--stagger 1.5`, `--skip-build` (one-time incremental Gradle spec export: `5.0s`).
+
+### A. 8-Test Diverse Subset (Apples-to-Apples Scaling)
+Tests: `StationaryMiningGameTest`, `SurvivalBlockersGameTest`, `UniversalGoalRecoveryGameTest`, `FoodAcquisitionGameTest`, `GatherMergeGameTest`, `TerracePickupGameTest`, `HumanControlGameTest`, `PreviewLifecycleGameTest`.
+
+| Workers | Result | Wall Time | Speedup vs 1w | Peak Combined RSS | Total CPU Time | Slowest Worker (Critical Path) |
+| --- | --- | ---: | ---: | ---: | ---: | --- |
+| **1 JVM** | **PASS (8/8)** | **241.4 s** | **1.00×** | 1,829 MB | 186.1 s | `worker-0`: 241.4 s (all 8 tests) |
+| **2 JVMs** | **PASS (8/8)** | **171.7 s** | **1.41×** | 3,451 MB | 299.4 s | `worker-0`: 171.7 s (`StationaryMining` + 2 tests) |
+| **4 JVMs** | **PASS (8/8)** | **106.4 s** | **2.27×** | 6,029 MB | 518.7 s | `worker-0`: 105.4 s (`StationaryMining` alone — Amdahl floor) |
+
+### B. Full Fast Matrix Validation (`--preset fast`, 26 Tests, 4 JVMs)
+
+| Workers | Result | Wall Time | Sum of Worker Times | Peak Combined RSS | Per-Worker Durations |
+| --- | --- | ---: | ---: | ---: | --- |
+| **4 JVMs** | **PASS (26/26)** | **334.7 s (5m 35s)** | 899.1 s (~15 min seq.) | 6,178 MB | `w0`: 151.5 s, `w1`: 207.6 s, `w3`: 209.1 s, `w2`: 330.9 s |
+
+All 26 fast Single-Player Client GameTests — including `AiCoreGuiGameTest`, `OpenScreenAutonomyGameTest`, and `HumanControlGameTest` — passed concurrently with zero flakes or window-focus conflicts.
+
+---
+
+## Known Limitations & Operational Guardrails
+
+1. **Single-Player Client GameTests only:**
+   - `PaperRangeGameTest` connects to hardcoded `127.0.0.1:25773` (single shared Paper instance) and must NOT be sharded across workers sharing one server.
+   - `BackgroundSprintProbe` checks real OS foreground window focus (`User32.FindWindow`) and must run standalone.
+2. **Do not overlap two heavy matrices:** Never run two parallel GameTest matrices (or a 4-worker SP matrix + a live Paper benchmark) simultaneously when measuring performance or tick timings.
+3. **Amdahl's Law floor:** Parallelism is bounded by the single longest test class in the selection (`StationaryMiningGameTest` ≈ 105 s; `NaturalDiamondPickaxeGameTest` ≈ 1,200 s). For fast iteration during P0.3, use `--preset fast` (26 tests) and run `NaturalDiamondPickaxeGameTest` separately or with `--timeout 1800`.
+4. **Memory & GPU init budget:** Each Minecraft 26.3 Client GameTest JVM uses ~1.4–1.9 GB peak RSS (`~6.2 GB` combined at 4 workers with `-Xmx2G`). Keep `--stagger 1.5` (seconds) so 4 GLFW/OpenGL contexts do not initialize in the exact same millisecond. Going above 4 workers on this machine is not recommended due to OpenGL context contention and diminishing returns.
+5. **Disk space:** Worker `run/` directories remain under `<out>` for post-mortem log/journal inspection; remove old `fabric/build/parallel-gametest/*` folders periodically.
