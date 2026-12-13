@@ -1,6 +1,6 @@
 # Acceptance & Local Branch Status
 
-**Snapshot Date:** 2026-12-10  
+**Snapshot Date:** 2026-12-13  
 **Source of Truth:** Verified local Git commits, build outputs, test reports, Fabric Client GameTest logs, and Modrinth profile artifacts.
 
 This ledger tracks current local branches, verified artifacts, automated test results, and open physical acceptance items. Historical early-prototype records are preserved in [`docs/archive/`](archive/README.md) (including [`docs/archive/C3_J7_RELEASE_GATES.md`](archive/C3_J7_RELEASE_GATES.md) and [`docs/archive/OVERNIGHT_REPORT.md`](archive/OVERNIGHT_REPORT.md)).
@@ -12,7 +12,8 @@ This ledger tracks current local branches, verified artifacts, automated test re
 | `main` | `66888ba` | *(baseline release)* | Domain + Fabric unit tests & baseline GameTests passed. | **VERIFIED_BASELINE** *(unchanged; do not merge unaccepted changes)* |
 | `fix/c4-survival-regressions` | `12d9b8e` | *(C4 survival baseline)* | Clean build, domain & Fabric tests, C4 background/open-screen/sprint GameTests passed. | **VERIFIED_INTEGRATION_TARGET** *(pending physical acceptance)* |
 | `dev/integrated-local` | `21dd256` | `d1c132eaa989df3c3fc0bdf55e35e828ee8fa667f41a393d8120b0d61bfcba76` | Clean domain (189 tests: 0 failed, 1 skipped) + Fabric (115 tests: 0 failed) + all 10/10 Client GameTests passed on Dec 10. | **AUTOMATED_VERIFIED_LOCAL_INTEGRATION** |
-| `develop` (`fix/hydrogen-natural-survival`) | `dc29e3b` *(+ docs sync)* | `d449f7e89f6749dcdb2b0ff9001f2295f3df6253ecbf7dad70d2252ca8dba297` | Fabric `build` + focused Fabric unit tests (`FoodSurvivalTest`, `NativeBaritoneNavTest`, `AutonomyCapabilitiesTest`, `AiCoreConfigAndGuiTest` — 40 tests) passed after `dc29e3b`; earlier controlled GameTests (`UniversalGoalRecoveryGameTest`, `BuriedResourceReturnGameTest`) passed on `4c926d6`. Natural-world `diamond_pickaxe` + `HOME` return remains **unaccepted**. | **EXPERIMENTAL_PUBLIC_DEVELOP** *(published to `origin/develop`; `main` unchanged)* |
+| `develop` (`fix/hydrogen-natural-survival`) | `8a4e891` *(+ docs sync)* | `d449f7e89f6749dcdb2b0ff9001f2295f3df6253ecbf7dad70d2252ca8dba297` | Fabric `build` + focused Fabric unit tests (`FoodSurvivalTest`, `NativeBaritoneNavTest`, `AutonomyCapabilitiesTest`, `AiCoreConfigAndGuiTest` — 40 tests) passed after `dc29e3b`; earlier controlled GameTests (`UniversalGoalRecoveryGameTest`, `BuriedResourceReturnGameTest`) passed on `4c926d6`. Natural-world `diamond_pickaxe` + `HOME` return remains **unaccepted**. | **EXPERIMENTAL_PUBLIC_DEVELOP** *(published to `origin/develop`; `main` unchanged)* |
+| `p0.2/execution-contracts` | `c0bfe8a` *(+ docs sync)* | `321b968fd59007506624763aa1875b716773ae339154f5049647cc1c72ebed70` | Java 21 domain suite (206 tests: 0 failed, 1 skipped) + Java 25 Fabric unit suite (164 tests: 0 failed, incl. `PickupTerrainTourTest`) + focused loopback Paper `PaperRangeGameTest` (`x4`: 10/10 PASS, 23,492 `FlightJournal v2` events) + full loopback Paper `PaperRangeGameTest` (`x5`: 19/19 PASS, 50,603 `FlightJournal v2` events, `0` ABORT, `0` routeLoop). `MANUAL_ACCEPTANCE` and `RELEASE_ACCEPTANCE` remain **OPEN**. | **P0.2_AUTOMATED_VERIFIED** *(published to `origin/p0.2/execution-contracts`; `develop` and `main` unchanged)* |
 
 ## 2. Installed Modrinth Profile State
 
@@ -29,6 +30,10 @@ This ledger tracks current local branches, verified artifacts, automated test re
 ### Controlled & Automated Verification Completed
 - **Integration Baseline (`dev/integrated-local` `21dd256`):**
   - Java 21 domain suite (189 tests: 0 failed, 1 skipped) + Java 25 Fabric unit suite (115 tests: 0 failed) + 10/10 Client GameTests (`AutonomyCapabilitiesGameTest`, `AiCoreGuiGameTest`, and all 8 baseline C3/C4/Human GameTests).
+- **P0.2 Execution Contracts & Efficiency (`p0.2/execution-contracts`, code baseline `c0bfe8a`):**
+  - Java 21 domain suite (`206` tests: `0` failed, `1` skipped) + Java 25 Fabric unit suite (`164` tests: `0` failed, including `PickupTerrainTourTest`).
+  - Loopback Paper 26.3 `PaperRangeGameTest`: focused `x4` (`10/10` PASS, `23,492` `FlightJournal v2` events) and full `x5` (`19/19` PASS, `50,603` `FlightJournal v2` events, `0` ABORT, `0` `routeLoop`, `0` unclosed control periods), covering `ExecutionBounds` (`HOME=96`), guarded `BaritoneSettingsScope` traversal, `STRICT_INTEGRATED` vs `HEURISTIC_MULTIPLAYER` provenance, `PickupDescentPolicy` scaffold exit, `GatherDrops` merge/quota reconciliation, resumable smelting, `T06` return `HOME` after hunting, `T07` batch drop expiry, `T11` safe `GOAL_STEP_OVER`, and `T12` cluster pickup sweep tour.
+  - **Open Gates:** `MANUAL_ACCEPTANCE` (hands-on verification on `Minecraft AI Core - P02 Paper`), `RELEASE_ACCEPTANCE`, remote high-RTT Paper testing, and natural-world `diamond_pickaxe` + `HOME` re-test remain **OPEN**.
 - **Natural-Survival & Food Branch (`4c926d6` → `dc29e3b`):**
   - On `4c926d6`: `AutonomyCapabilitiesTest` + `NativeBaritoneNavTest` (24 Fabric unit tests), `StageC2SurvivalGuardTest` (8 domain tests), and focused live GameTests (`UniversalGoalRecoveryGameTest`, `BuriedResourceReturnGameTest`) passed.
   - On `dc29e3b`: Fabric `build` (full Fabric unit test suite) and 40 targeted unit tests (`FoodSurvivalTest`, `NativeBaritoneNavTest`, `AutonomyCapabilitiesTest`, `AiCoreConfigAndGuiTest`) passed, covering food HUD summary, `UniversalGoalMission` suspension/resume persistence, and `HUMAN_MANUAL_INPUT` → explicit goal release without weakening `F8` emergency stop.
@@ -38,7 +43,7 @@ This ledger tracks current local branches, verified artifacts, automated test re
 2. **Physical Human Priority & Rebinds:** Physical keyboard/mouse Attack, Use, and Sneak (including rebound keys) revoking active `AGENT` and `GUARD` control.
 3. **Physical Shield Block Across F8 & OS Focus / Alt-Tab:** Real-device shield blocking across `F8` and genuine OS window focus transitions.
 4. **Physical GUI Acceptance:** Real mouse/keyboard interaction with `AiCoreGuiScreen` (`K` / `/mcaicore gui`) during an active mission.
-5. **Live Paper Multiplayer Verification:** Testing client-only mode, paced crafting, structure protection, and SurvivalGuard against an actual Paper 26.3 server.
+5. **Remote / High-RTT Paper Multiplayer Verification:** Loopback Paper 26.3 (`127.0.0.1`) is verified by `PaperRangeGameTest` (`19/19` PASS); testing against remote Paper 26.3 servers with real network RTT (>100 ms) and third-party anti-cheat plugins remains open.
 
 ## 4. Merge & Release Authorization Policy
 
