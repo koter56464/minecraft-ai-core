@@ -1,5 +1,6 @@
 package dev.mcaicore;
 
+import dev.mcaicore.autonomy.FoodChainPolicy;
 import dev.mcaicore.autonomy.ResourceDependencyPlanner.PlanStep;
 import dev.mcaicore.autonomy.UniversalGoalMission;
 import dev.mcaicore.autonomy.UniversalGoalMission.Phase;
@@ -175,6 +176,45 @@ final class GoalProofContractTest {
         assertEquals("ENVIRONMENTAL_RECOVERY_TIMEOUT", f.mission.state().reason());
         assertNull(f.proofId);
         assertEquals("food", f.snapshot().activeTaskId());
+    }
+
+    @Test void exhaustedSearchDoesNotPermitAFalseRecoveryOrResetTheOriginalDeadline() {
+        var f = new Fixture(true);
+        var food = new FoodChainPolicy();
+        f.start(COAL, 1);
+        f.mission.setSurvivalBusySupplier(food::needsFood);
+        f.preempt();
+        for (int tick = 0; tick <= 2400; tick++) {
+            if (tick % 200 == 0) food.noteExhausted(tick, 200);
+            var decision = food.evaluate(new FoodChainPolicy.Observation(
+                    true, true, false, false, 8, 20, 12, 6, 0, false, 0, 16, tick));
+            assertFalse(decision.shouldAcquire());
+            f.tick(1);
+            if (tick < 2400) assertEquals(Phase.SUSPENDED, f.phase());
+        }
+        assertEquals(1, f.bindings);
+        assertEquals(Phase.CANCELLED, f.phase());
+        assertEquals("ENVIRONMENTAL_RECOVERY_TIMEOUT", f.mission.state().reason());
+        assertNull(f.proofId);
+    }
+
+    @Test void restoredHungerAllowsRecoveryDuringSearchCooldown() {
+        var f = new Fixture(true);
+        var food = new FoodChainPolicy();
+        f.start(COAL, 1);
+        f.mission.setSurvivalBusySupplier(food::needsFood);
+        f.preempt();
+        food.noteExhausted(0, 200);
+        for (int tick = 0; tick < 70; tick++) {
+            var decision = food.evaluate(new FoodChainPolicy.Observation(
+                    true, true, false, false, tick < 40 ? 8 : 18, 20, 12, 6, 0, false, 0, 16, tick));
+            assertFalse(decision.shouldAcquire());
+            f.tick(1);
+            if (tick < 40) assertEquals(Phase.SUSPENDED, f.phase());
+        }
+        assertTrue(f.mission.owns(f.snapshot()));
+        assertEquals(2, f.bindings);
+        assertEquals(Phase.EXECUTING, f.phase());
     }
 
     @Test void nonOakDropsDoNotFundSequencedOakTargets() {

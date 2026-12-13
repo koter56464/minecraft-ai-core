@@ -42,7 +42,7 @@ public final class FoodChainPolicy {
     }
 
     public void noteExhausted(long tick, int cooldownTicks) {
-        needsFood = false;
+        // Back off the search without signalling recovery to a suspended mission.
         cooldownUntilTick = tick + Math.max(1, cooldownTicks);
     }
 
@@ -74,6 +74,9 @@ public final class FoodChainPolicy {
             return new Decision(false, false, false, "RESERVE_SATISFIED");
         }
         if (isInCooldown(obs.tick())) {
+            // Exhaustion may waive topping up a reserve, never unresolved hunger.
+            // Keep the original suspension deadline until a safe observation arrives.
+            needsFood = hungryWithoutCleanFood;
             return new Decision(false, needsFood, true, "ACQUISITION_COOLDOWN");
         }
         if (obs.inDanger() || obs.eatingActive()) {
