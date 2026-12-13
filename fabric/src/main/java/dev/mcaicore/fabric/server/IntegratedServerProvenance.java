@@ -19,6 +19,9 @@ import org.slf4j.LoggerFactory;
 
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
+import java.util.Set;
+import java.util.function.Supplier;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -32,7 +35,7 @@ import java.util.concurrent.atomic.AtomicInteger;
  * run on the LOGICAL SERVER thread; client reads immutable receipts via a queue.
  * No client item sighting is treated as authoritative.
  *
- * Important: this is UNCOMPILED 26.3 adapter code. A missing mixin injection
+ * A missing mixin injection
  * produces ZERO credits (never inferred provenance). The captured loot quantities
  * are actual server-spawned results of the loot pipeline, not a guessed reroll.
  */
@@ -53,6 +56,63 @@ public final class IntegratedServerProvenance implements ModInitializer {
     private static volatile UUID activePlayerId;
     private static final AtomicInteger receiptCount = new AtomicInteger();
     private static long sessionGeneration = 1L;
+
+    // A mission may have several short-lived leases. Only already-linked drop entities
+    // survive a handoff. No new break or click can use a revoked token.
+    private static GoalOutput goal;
+    private static final class GoalOutput {
+        final UUID id, player;
+        final String item;
+        final Set<CoreEngine.Token> leases = new HashSet<>();
+        int count;
+
+        GoalOutput(UUID id, UUID player, String item) {
+            this.id = id;
+            this.player = player;
+            this.item = item;
+        }
+
+        boolean accepts(CoreEngine.Token token, UUID owner) {
+            return player.equals(owner) && leases.contains(token);
+        }
+    }
+
+    public static CoreEngine.GoalProofs goalProofs(Supplier<UUID> localPlayer) {
+        return new CoreEngine.GoalProofs() {
+            @Override public void bind(UUID id, CoreEngine.Token token, String item) {
+                UUID owner = localPlayer.get();
+                synchronized (IntegratedServerProvenance.class) {
+                    if (goal == null || !goal.id.equals(id)) goal = new GoalOutput(id, owner, item);
+                    if (goal.player.equals(owner) && goal.item.equals(item)) goal.leases.add(token);
+                }
+            }
+
+            @Override public int verified(UUID id) {
+                synchronized (IntegratedServerProvenance.class) {
+                    return goal != null && goal.id.equals(id) ? goal.count : 0;
+                }
+            }
+
+            @Override public void close(UUID id) {
+                synchronized (IntegratedServerProvenance.class) {
+                    if (goal != null && goal.id.equals(id)) goal = null;
+                }
+            }
+        };
+    }
+
+    /** Send-time identity for scoped, automated result transfers only. */
+    static synchronized CoreEngine.Token menuLease(UUID player) {
+        return activeTask != null && goal != null && goal.accepts(activeTask, player)
+                && player.equals(activePlayerId) ? activeTask : null;
+    }
+
+    static synchronized void resultTransferred(CoreEngine.Token token, UUID player, String item, int amount) {
+        if (token == null || !token.equals(menuLease(player)) || !goal.item.equals(item) || amount <= 0) return;
+        goal.count += amount;
+        LOG.info("MCAICORE integrated_result_transfer item={} count={} missionOutput={} epoch={}",
+                item, amount, goal.count, token.controlEpoch());
+    }
     private static LinkedOakBreak latestOakBreak;
     private static final List<LinkedOakBreak> ACTIVE_OAK_BREAKS = new ArrayList<>();
 
@@ -120,6 +180,8 @@ public final class IntegratedServerProvenance implements ModInitializer {
         localPlayerId = null;
         activeTask = null;
         activePlayerId = null;
+        goal = null;
+        MenuOrigin.disconnect();
         invalidateCurrentBreak();
     }
 
@@ -135,6 +197,8 @@ public final class IntegratedServerProvenance implements ModInitializer {
         localPlayerId = null;
         activeTask = null;
         activePlayerId = null;
+        goal = null;
+        MenuOrigin.disconnect();
         invalidateCurrentBreak();
     }
 
@@ -200,9 +264,11 @@ public final class IntegratedServerProvenance implements ModInitializer {
 
     private static synchronized BreakSpan openBreak(ServerPlayer player, BlockPos pos) {
         if (BREAK.isBound() || player == null || player.level().isClientSide()
-                || armedTask == null || !player.getUUID().equals(localPlayerId)) return null;
-        if (!BreakOrigin.permits(pos, armedTask)) return null;
-        return new BreakSpan(player, pos, armedTask);
+                || activeTask == null || !player.getUUID().equals(activePlayerId)) return null;
+        // STOP may reach the integrated server after client prediction disarmed the next START.
+        // Require the original packet binding and the still-live lease, including its epoch.
+        if (!BreakOrigin.permits(pos, activeTask)) return null;
+        return new BreakSpan(player, pos, activeTask);
     }
 
     public static boolean duringBreak(ServerPlayer player, BlockPos pos, java.util.function.BooleanSupplier destroy) {
@@ -232,7 +298,7 @@ public final class IntegratedServerProvenance implements ModInitializer {
     private static synchronized void finishBreak(BreakSpan span) {
         if (span.invalidated || !span.afterEvent
                 || span.brokenState == null || span.generation != sessionGeneration
-                || !Objects.equals(span.token, armedTask)) return;
+                || !Objects.equals(span.token, activeTask)) return;
         if (span.drops.isEmpty()) {
             String blockId = BuiltInRegistries.BLOCK.getKey(span.brokenState.getBlock()).toString();
             LOG.warn("MCAICORE integrated_break_empty_drops blockId={} breakId={}", blockId, span.breakId);
@@ -293,7 +359,8 @@ public final class IntegratedServerProvenance implements ModInitializer {
     public static synchronized void merged(UUID survivor, UUID absorbed) {
         CoreEngine.Token a = ENTITY_TASK.get(survivor), b = ENTITY_TASK.get(absorbed);
         if (a == null && b == null) return; // unrelated vanilla ItemEntities
-        if (!Objects.equals(a,b) || a == null) {
+        boolean sharedGoal = a != null && b != null && goal != null && goal.leases.contains(a) && goal.leases.contains(b);
+        if (!Objects.equals(a,b) && !sharedGoal) {
             LEDGER.quarantineEntity(survivor);
             LEDGER.quarantineEntity(absorbed);
             ENTITY_TASK.remove(survivor);
@@ -302,6 +369,12 @@ public final class IntegratedServerProvenance implements ModInitializer {
         }
         if (LEDGER.mergeDropEntities(survivor,absorbed)) {
             ENTITY_TASK.remove(absorbed);
+            if (!a.equals(b)) {
+                // Both belong to this goal, but attributing the entire merge to the current
+                // task would corrupt its C3 receipt ledger. Keep it mission-only.
+                ENTITY_TASK.put(survivor, a.equals(activeTask) ? b : a);
+                return;
+            }
             var latest = latestOakBreak;
             if (latest != null && latest.token().equals(a) && latest.drop().entities().contains(absorbed)) {
                 var drop = latest.drop();
@@ -338,16 +411,33 @@ public final class IntegratedServerProvenance implements ModInitializer {
     }
 
     /** Authoritative exact playerTouch pickup evidence; no client visibility heuristics. */
-    public static synchronized void pickedUp(ServerPlayer player, UUID entityId, Item item,
+    public static void pickedUp(ServerPlayer player, UUID entityId, Item item, int stackBefore,
                                 int quantity, int countBefore, int countAfter) {
+        commitPickup(player.getUUID(), entityId, BuiltInRegistries.ITEM.getKey(item).toString(),
+                stackBefore, quantity, countBefore, countAfter);
+    }
+
+    static synchronized void commitPickup(UUID player, UUID entityId, String itemId, int stackBefore,
+                                          int quantity, int countBefore, int countAfter) {
         CoreEngine.Token token = ENTITY_TASK.get(entityId);
-        if (token == null || !token.equals(activeTask) || !player.getUUID().equals(activePlayerId)) return;
-        if (quantity <= 0 || countAfter - countBefore != quantity) {
+        if (token == null) return;
+        boolean live = token.equals(activeTask) && player.equals(activePlayerId);
+        boolean mission = goal != null && goal.accepts(token, player);
+        if (!live && !mission) return;
+        // A server-side replacement or a missed merge must also fail on partial pickups.
+        if (LEDGER.remaining(entityId) != stackBefore) {
+            LEDGER.quarantineEntity(entityId);
+            ENTITY_TASK.remove(entityId);
+            return;
+        }
+        if (quantity <= 0 || countBefore < 0 || (long) countAfter - countBefore != quantity) {
             LEDGER.flagInventoryMismatch(); return;
         }
-        String itemId = BuiltInRegistries.ITEM.getKey(item).toString();
         if (LEDGER.confirmPickup(entityId,itemId,quantity,true) != DropProvenanceLedger.Receipt.VERIFIED_MINING) return;
         if (LEDGER.remaining(entityId) == 0) ENTITY_TASK.remove(entityId);
+        if (mission && goal.item.equals(itemId)) goal.count += quantity;
+        // Passive pickups from a previous lease never enter the C3 queue of a new owner.
+        if (!live) return;
         // Bound queue to avoid unlimited growth when client is paused/unresponsive.
         if (receiptCount.get() >= 4096) {
             RECEIPTS.clear();
@@ -355,7 +445,7 @@ public final class IntegratedServerProvenance implements ModInitializer {
             LOG.warn("MCAICORE proof_queue_overflow dropped_all=true");
             return;
         }
-        RECEIPTS.add(new PickupProof(token,player.getUUID(),entityId,itemId,quantity,countBefore,countAfter));
+        RECEIPTS.add(new PickupProof(token,player,entityId,itemId,quantity,countBefore,countAfter));
         receiptCount.incrementAndGet();
     }
 

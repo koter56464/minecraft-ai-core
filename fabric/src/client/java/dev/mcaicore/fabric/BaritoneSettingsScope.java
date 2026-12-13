@@ -352,7 +352,7 @@ final class BaritoneSettingsScope {
         }
     }
 
-    boolean acquireForHostileRetreat() {
+    boolean acquireForGuardTraversal() {
         if (owner == Owner.C4_NATIVE) return false;
         if (snapshot == null) snapshot = Snapshot.capture(settings);
         owner = Owner.GUARD;

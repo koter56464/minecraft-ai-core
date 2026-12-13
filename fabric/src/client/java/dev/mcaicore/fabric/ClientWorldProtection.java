@@ -56,7 +56,7 @@ final class ClientWorldProtection {
 
     private final Minecraft client;
     private final WorldKnowledgeStore knowledge;
-    private final Set<BlockPos> botPlacedStations = new HashSet<>();
+    private final java.util.Map<BlockPos, java.lang.ref.WeakReference<BlockEntity>> botPlacedStations = new java.util.LinkedHashMap<>();
     private BlockPos cachedHarvestPos;
     private boolean cachedHarvestEnabled;
     private long cachedHarvestTick = Long.MIN_VALUE;
@@ -69,7 +69,18 @@ final class ClientWorldProtection {
 
     /** Records a temporary workstation placed by the bot so it does not trigger self-protection. */
     void rememberBotStation(BlockPos pos) {
-        if (pos != null) botPlacedStations.add(pos.immutable());
+        if (pos == null || client.level == null) return;
+        var station = client.level.getBlockEntity(pos);
+        if (!(station instanceof AbstractFurnaceBlockEntity)) return;
+        botPlacedStations.put(pos.immutable(), new java.lang.ref.WeakReference<>(station));
+        if (botPlacedStations.size() > 64) botPlacedStations.remove(botPlacedStations.keySet().iterator().next());
+    }
+
+    boolean ownsFurnace(BlockPos pos) {
+        var ref = botPlacedStations.get(pos);
+        BlockEntity known = ref == null ? null : ref.get();
+        return known != null && !known.isRemoved() && client.level != null && client.level.hasChunkAt(pos)
+                && client.level.getBlockEntity(pos) == known;
     }
 
     /** Cached harvest check for active per-tick breaking (re-evaluates every 10 ticks). */
@@ -226,7 +237,7 @@ final class ClientWorldProtection {
                 if (chunk == null) continue;
                 for (var entry : chunk.getBlockEntities().entrySet()) {
                     BlockPos bePos = entry.getKey();
-                    if (botPlacedStations.contains(bePos)) continue;
+                    if (ownsFurnace(bePos)) continue;
                     double distSq = bePos.distSqr(target);
                     if (distSq > UTILITY_PROTECT_RADIUS_SQ) continue;
                     BlockEntity be = entry.getValue();

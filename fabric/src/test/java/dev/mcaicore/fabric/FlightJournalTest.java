@@ -136,7 +136,13 @@ class FlightJournalTest {
             Flight.attempt("UniversalGoalExecution.clickBlock", "block", first);
             Flight.attempt("UniversalGoalExecution.onPlayerDamageBlock", "block", first);
             Flight.attempt("UniversalGoalExecution.clickBlock", "block", first);
+            Flight.event("Prediction", "outgoing", "packet", "STOP_DESTROY_BLOCK");
             Flight.attempt("UniversalGoalExecution.clickBlock", "block", next);
+            Flight.event("Prediction", "outgoing", "packet", "STOP_DESTROY_BLOCK");
+            for (int i=0; i<5; i++) {
+                Flight.event("RouteCancelled", "native", "reason", "PICKUP_TOUCHED");
+                Flight.event("Receipt", "test", "count", 1);
+            }
             Flight.event("LeaseEnded", "engine", "executor", "DONE");
             Flight.event("LeaseBound", "GOAL", "task", "second", "token", new CoreEngine.Token(UUID.randomUUID(), 2));
             Flight.attempt("UniversalGoalExecution.clickBlock", "block", first);
@@ -145,6 +151,9 @@ class FlightJournalTest {
         }
         var events = read().lines().map(line -> JsonParser.parseString(line).getAsJsonObject()).toList();
         assertEquals(2, events.stream().filter(e -> e.get("kind").getAsString().equals("ActionSpan")).count());
+        assertTrue(events.stream().anyMatch(e -> e.getAsJsonObject("payload").has("breakToClickTicks")));
+        assertTrue(events.stream().anyMatch(e -> e.getAsJsonObject("payload").has("stopToStopTicks")));
+        assertFalse(events.stream().anyMatch(e -> e.get("source").getAsString().equals("routeLoop")));
         var switches = events.stream().filter(e -> e.get("kind").getAsString().equals("TargetSwitch")).toList();
         assertEquals(1, switches.size());
         assertEquals(1, switches.getFirst().getAsJsonObject("payload").get("count").getAsInt());

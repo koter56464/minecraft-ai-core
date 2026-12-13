@@ -16,7 +16,7 @@ import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
 import org.slf4j.LoggerFactory;
 
-/** Two real ore drops merge and are taken before vanilla can send the new stack metadata. */
+/** Three real ore drops merge and are taken before vanilla can send the new stack metadata. */
 public final class GatherMergeGameTest implements FabricClientGameTest {
     private static final AABB AREA = new AABB(-4, 99, -4, 6, 105, 4);
     private static final BlockPos SPARE = new BlockPos(10, 100, 0);
@@ -41,15 +41,16 @@ public final class GatherMergeGameTest implements FabricClientGameTest {
             server.runCommand("fill -4 100 -4 14 105 4 air");
             server.runCommand("setblock 2 100 -1 coal_ore");
             server.runCommand("setblock 2 100 1 coal_ore");
+            server.runCommand("setblock 2 101 0 coal_ore");
             server.runCommand("setblock 10 100 0 coal_ore");
             server.runCommand("tp @p 0.5 100 0.5");
             server.runCommand("clear @p");
             server.runCommand("item replace entity @p hotbar.0 with diamond_pickaxe");
             ctx.waitFor(c -> c.player.onGround() && c.player.getMainHandItem().is(Items.DIAMOND_PICKAXE)
                     && c.level.getBlockState(SPARE).is(Blocks.COAL_ORE), 100);
-            GameplayTestSupport.command(ctx, "mcaicore goal coal 2 16");
+            GameplayTestSupport.command(ctx, "mcaicore goal coal 3 16");
             ctx.waitFor(c -> core.universalGoal().active(), 40);
-            for (int count : List.of(1, 2)) {
+            for (int count : List.of(1, 2, 3)) {
                 server.waitFor(s -> coal(s).size() == count, 60);
                 server.runOnServer(s -> {
                     for (var item : coal(s)) {
@@ -60,30 +61,37 @@ public final class GatherMergeGameTest implements FabricClientGameTest {
                 });
             }
             ctx.waitFor(c -> c.level.getEntitiesOfClass(ItemEntity.class, AREA, e -> e.getItem().is(Items.COAL)
-                    && e.getItem().getCount() == 1 && e.distanceToSqr(c.player) < 1).size() == 2, 20);
+                    && e.getItem().getCount() == 1 && e.distanceToSqr(c.player) < 1).size() == 3, 20);
             server.runOnServer(s -> {
-                var pair = coal(s);
-                var a = pair.getFirst();
-                var b = pair.getLast();
-                // Force the packet ordering using the same vanilla merge and pickup operations.
-                a.setItem(ItemEntity.merge(a.getItem(), b.getItem(), a.getItem().getMaxStackSize()));
-                b.discard();
+                // Use the real server merge path so the ledger sees both absorptions.
+                try {
+                    var merge = ItemEntity.class.getDeclaredMethod("tryToMerge", ItemEntity.class);
+                    merge.setAccessible(true);
+                    for (int size = 3; size > 1; size--) {
+                        var items = coal(s);
+                        if (items.size() != size) throw new AssertionError("Unexpected group size " + items.size());
+                        for (var item : items) item.setNoPickUpDelay();
+                        merge.invoke(items.getFirst(), items.getLast());
+                    }
+                } catch (ReflectiveOperationException ex) { throw new AssertionError(ex); }
+                var a = coal(s).getFirst();
+                if (a.getItem().getCount() != 3) throw new AssertionError("Incomplete merge");
                 a.setNoPickUpDelay();
                 a.playerTouch(s.getPlayerList().getPlayers().getFirst());
             });
-            ctx.waitFor(c -> c.player.getInventory().countItem(Items.COAL) == 2, 30);
+            ctx.waitFor(c -> c.player.getInventory().countItem(Items.COAL) == 3, 30);
             ctx.waitFor(c -> !core.universalGoal().active() || c.player.getX() > 2, 80);
             ctx.runOnClient(c -> {
                 var state = core.universalGoal().state();
                 LoggerFactory.getLogger(getClass()).info("P01_MERGE phase={} owned={} x={} spare={}", state.phase(),
                         state.currentCount(), c.player.getX(), c.level.getBlockState(SPARE));
-                if (state.phase() != Phase.SUCCEEDED || state.currentCount() != 2 || !c.player.onGround()
+                if (state.phase() != Phase.SUCCEEDED || state.currentCount() != 3 || !Integer.valueOf(3).equals(core.taskSnapshot().lastTaskConfirmedDelta()) || !c.player.onGround()
                         || !c.player.blockPosition().equals(core.recordedMissionHome())
                         || core.taskSnapshot().activeTaskId() != null) throw new AssertionError("Extra mining after merge " + state);
             });
             world.getConnection().waitForServerboundPackets();
             server.waitFor(s -> s.overworld().getBlockState(SPARE).is(Blocks.COAL_ORE)
-                    && s.getPlayerList().getPlayers().getFirst().getInventory().countItem(Items.COAL) == 2, 20);
+                    && s.getPlayerList().getPlayers().getFirst().getInventory().countItem(Items.COAL) == 3, 20);
         } finally {
             ctx.restoreDefaultGameOptions();
         }

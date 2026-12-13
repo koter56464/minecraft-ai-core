@@ -16,9 +16,22 @@ abstract class GoalPickupMixin {
         dev.mcaicore.Flight.event("ServerFact", "ack", "protocolSequence", packet.sequence());
     }
 
+    @org.spongepowered.asm.mixin.Unique
+    private net.minecraft.world.phys.Vec3 mcaicore$beforeCorrection;
+
+    @Inject(method = "handleMovePlayer", at = @At("HEAD"))
+    private void mcaicore$beforeMove(CallbackInfo callback) {
+        var client = net.minecraft.client.Minecraft.getInstance();
+        if (client.isSameThread()) {
+            mcaicore$beforeCorrection = client.player == null ? null : client.player.position();
+        }
+    }
+
     @Inject(method = "handleMovePlayer", at = @At("RETURN"))
     private void mcaicore$move(CallbackInfo callback) {
-        dev.mcaicore.Flight.event("Correction", "position");
+        var from = mcaicore$beforeCorrection;
+        mcaicore$beforeCorrection = null;
+        MinecraftAiCoreClient.observeCorrection(from);
     }
 
     @Inject(method = "handleContainerSetSlot", at = @At("RETURN"))

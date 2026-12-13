@@ -4,7 +4,9 @@ import dev.mcaicore.Flight;
 
 import java.io.IOException;
 import java.io.Reader;
+import java.io.StringReader;
 import java.io.Writer;
+import java.lang.ref.WeakReference;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
@@ -19,12 +21,12 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
-import java.util.concurrent.atomic.AtomicBoolean;
-import net.minecraft.util.Util;
 import java.util.Properties;
 import java.util.Set;
+import java.util.WeakHashMap;
 import java.util.function.Predicate;
 import net.minecraft.core.BlockPos;
+import net.minecraft.util.Util;
 import org.slf4j.Logger;
 
 /**
@@ -32,7 +34,7 @@ import org.slf4j.Logger;
  * storage containers, and user/discovered protected zones.
  *
  * <p>Uses atomic single-file persistence under {@code config/mcaicore-knowledge/<worldKey>.properties}
- * with bounded capacity and zero background threads. Every remembered coordinate is revalidated
+ * with bounded capacity and the vanilla IO pool. Every remembered coordinate is revalidated
  * against live loaded chunks before use.
  */
 public final class WorldKnowledgeStore {
@@ -48,10 +50,19 @@ public final class WorldKnowledgeStore {
 
         public boolean contains(String dim, BlockPos pos) {
             if (!dimension.equals(dim) || pos == null) return false;
-            int dx = pos.getX() - center.getX();
-            int dy = pos.getY() - center.getY();
-            int dz = pos.getZ() - center.getZ();
+            long dx = (long) pos.getX() - center.getX();
+            long dy = (long) pos.getY() - center.getY();
+            long dz = (long) pos.getZ() - center.getZ();
             return Math.abs(dy) <= radius && (dx * dx + dz * dz) <= radius * radius;
+        }
+
+        private boolean covers(ProtectedZone other) {
+            int margin = radius - other.radius;
+            if (margin < 0 || !dimension.equals(other.dimension)) return false;
+            long dx = (long) other.center.getX() - center.getX();
+            long dy = (long) other.center.getY() - center.getY();
+            long dz = (long) other.center.getZ() - center.getZ();
+            return Math.abs(dy) <= margin && dx * dx + dz * dz <= margin * margin;
         }
     }
 
@@ -64,7 +75,36 @@ public final class WorldKnowledgeStore {
 
     public record Summary(int craftingTables, int furnaces, int storages, int protectedZones, String worldKey) { }
 
-    private final Path filePath;
+    // The path and queued write belong to the world, not to one connection. A queued
+    // worker holds its lane live until it runs. The registry does not pin old worlds.
+    private static final Map<Path, WeakReference<FileState>> FILES = new WeakHashMap<>();
+
+    private static final class FileState {
+        final Path path;
+        String pending;
+        boolean scheduled;
+
+        FileState(Path path) { this.path = path; }
+    }
+
+    private static synchronized FileState fileState(Path path) {
+        Path canonical;
+        try {
+            canonical = path.toFile().getCanonicalFile().toPath();
+        } catch (IOException | UnsupportedOperationException ignored) {
+            canonical = path.toAbsolutePath().normalize();
+        }
+        var ref = FILES.get(canonical);
+        FileState state = ref == null ? null : ref.get();
+        if (state == null) {
+            state = new FileState(canonical);
+            FILES.remove(canonical); // Keep the new state's own path as the weak key.
+            FILES.put(canonical, new WeakReference<>(state));
+        }
+        return state;
+    }
+
+    private final FileState file;
     private final String worldKey;
     private final Logger log;
     private final Set<DimPos> craftingTables = new LinkedHashSet<>();
@@ -75,9 +115,13 @@ public final class WorldKnowledgeStore {
 
     WorldKnowledgeStore(Path configDir, String rawWorldKey, Logger log) {
         this.worldKey = sanitizeWorldKey(rawWorldKey);
-        this.filePath = configDir == null ? null : configDir.resolve("mcaicore-knowledge").resolve(this.worldKey + ".properties");
+        this.file = configDir == null ? null
+                : fileState(configDir.resolve("mcaicore-knowledge").resolve(this.worldKey + ".properties"));
         this.log = log;
-        load();
+        if (file != null) synchronized (file) {
+            writePending();
+            load(file.path);
+        }
     }
 
     static String sanitizeWorldKey(String raw) {
@@ -103,20 +147,17 @@ public final class WorldKnowledgeStore {
         if (addBounded(storages, new DimPos(dimension, pos))) dirty = true;
     }
 
-    public void addProtectedZone(ProtectedZone zone) {
+    /** Never trade an existing protection for a new one. */
+    public boolean addProtectedZone(ProtectedZone zone) {
         Objects.requireNonNull(zone, "zone");
         for (ProtectedZone existing : protectedZones) {
-            if (existing.dimension().equals(zone.dimension())
-                    && existing.center().distSqr(zone.center()) <= 16
-                    && existing.radius() >= zone.radius()) {
-                return;
-            }
+            if (existing.covers(zone)) return true;
         }
-        if (protectedZones.size() >= MAX_ENTRIES_PER_CATEGORY) {
-            protectedZones.removeFirst();
-        }
+        protectedZones.removeIf(zone::covers);
+        if (protectedZones.size() >= MAX_ENTRIES_PER_CATEGORY) return false;
         protectedZones.add(zone);
         dirty = true;
+        return true;
     }
 
     public boolean isInsideProtectedZone(String dimension, BlockPos pos) {
@@ -132,29 +173,41 @@ public final class WorldKnowledgeStore {
      */
     public BlockPos findNearestValidCraftingTable(String dimension, BlockPos origin, int maxRadius,
                                                   Predicate<BlockPos> isLoaded, Predicate<BlockPos> isStillTable) {
+        return findStation(craftingTables, dimension, origin, maxRadius, isLoaded, isStillTable, pos -> true);
+    }
+
+    /** Stored coordinates convey no ownership. The caller must validate the live furnace instance. */
+    public BlockPos findNearestValidFurnace(String dimension, BlockPos origin, int maxRadius,
+                                           Predicate<BlockPos> isLoaded, Predicate<BlockPos> isStillFurnace,
+                                           Predicate<BlockPos> canUse) {
+        return findStation(furnaces, dimension, origin, maxRadius, isLoaded, isStillFurnace, canUse);
+    }
+
+    private BlockPos findStation(Set<DimPos> stations, String dimension, BlockPos origin, int maxRadius,
+                                 Predicate<BlockPos> isLoaded, Predicate<BlockPos> valid, Predicate<BlockPos> canUse) {
         double maxDistSq = (double) maxRadius * maxRadius;
         List<DimPos> stale = new ArrayList<>();
         BlockPos best = null;
         double bestDistSq = Double.POSITIVE_INFINITY;
-        for (DimPos entry : craftingTables) {
+        for (DimPos entry : stations) {
             if (!entry.dimension().equals(dimension)) continue;
             double d = entry.pos().distSqr(origin);
             if (d > maxDistSq) continue;
             if (!isLoaded.test(entry.pos())) continue;
-            if (!isStillTable.test(entry.pos())) {
+            if (!valid.test(entry.pos())) {
                 stale.add(entry);
                 continue;
             }
-            if (d < bestDistSq) {
+            if (d < bestDistSq && canUse.test(entry.pos())) {
                 bestDistSq = d;
                 best = entry.pos();
             }
         }
         if (!stale.isEmpty()) {
-            craftingTables.removeAll(stale);
+            stations.removeAll(stale);
             dirty = true;
         }
-        Flight.event("Perceived", "station", "known", craftingTables.size(), "stale", stale.size(),
+        Flight.event("Perceived", "station", "known", stations.size(), "stale", stale.size(),
                 "revalidated", best);
         return best;
     }
@@ -179,10 +232,14 @@ public final class WorldKnowledgeStore {
         storages.clear();
         protectedZones.clear();
         dirty = false;
-        if (filePath != null) {
+        if (file != null) synchronized (file) {
+            file.pending = null;
             try {
-                Files.deleteIfExists(filePath);
-            } catch (IOException ignored) { }
+                Files.deleteIfExists(file.path);
+            } catch (IOException ex) {
+                dirty = true;
+                if (log != null) log.warn("MCAICORE failed to clear world knowledge at {}", file.path, ex);
+            }
         }
     }
 
@@ -194,42 +251,40 @@ public final class WorldKnowledgeStore {
         }
     }
 
-    private final Object ioLock = new Object();
-    private final AtomicBoolean saveScheduled = new AtomicBoolean(false);
-    private volatile String pendingPayload;
-
     public void saveIfDirty() {
-        if (!dirty || filePath == null) return;
-        pendingPayload = serializeSnapshot();
-        dirty = false;
-        if (saveScheduled.compareAndSet(false, true)) {
-            Util.nonCriticalIoPool().execute(this::drainAsyncSave);
+        if (!dirty || file == null) return;
+        synchronized (file) {
+            file.pending = serializeSnapshot();
+            dirty = false;
+            if (file.scheduled) return;
+            file.scheduled = true;
+            try {
+                Util.nonCriticalIoPool().execute(() -> {
+                    synchronized (file) {
+                        file.scheduled = false;
+                        writePending();
+                    }
+                });
+            } catch (java.util.concurrent.RejectedExecutionException shutdown) {
+                file.scheduled = false;
+                writePending();
+            }
         }
     }
 
-    private void drainAsyncSave() {
-        try {
-            while (true) {
-                String payload = pendingPayload;
-                pendingPayload = null;
-                if (payload != null) {
-                    writePayload(payload);
-                }
-                saveScheduled.set(false);
-                if (pendingPayload == null || !saveScheduled.compareAndSet(false, true)) {
-                    break;
-                }
-            }
-        } catch (RuntimeException ex) {
-            saveScheduled.set(false);
-            if (log != null) log.warn("MCAICORE async world knowledge save failed", ex);
+    /** Disconnect barrier. Drain queued work even when the last snapshot cleared dirty. */
+    public void flush() {
+        if (file == null) return;
+        synchronized (file) {
+            if (dirty) file.pending = serializeSnapshot();
+            dirty = false;
+            writePending();
         }
     }
 
     public void save() {
-        if (filePath == null) return;
-        writePayload(serializeSnapshot());
-        dirty = false;
+        dirty = true;
+        flush();
     }
 
     private String serializeSnapshot() {
@@ -252,29 +307,32 @@ public final class WorldKnowledgeStore {
         return out.toString();
     }
 
-    private void writePayload(String payload) {
-        synchronized (ioLock) {
+    private void writePending() {
+        if (file.pending != null) {
+            Path filePath = file.path;
             try {
                 Files.createDirectories(filePath.getParent());
                 Path temp = filePath.resolveSibling(filePath.getFileName() + ".tmp");
                 try (Writer writer = Files.newBufferedWriter(temp, StandardCharsets.UTF_8)) {
-                    writer.write(payload);
+                    writer.write(file.pending);
                 }
                 try {
                     Files.move(temp, filePath, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
                 } catch (AtomicMoveNotSupportedException fallback) {
                     Files.move(temp, filePath, StandardCopyOption.REPLACE_EXISTING);
                 }
+                file.pending = null;
             } catch (IOException ex) {
                 if (log != null) log.warn("MCAICORE failed to save world knowledge to {}", filePath, ex);
             }
         }
     }
 
-    private void load() {
-        if (filePath == null) return;
+    private void load(Path filePath) {
         Properties props = new Properties();
-        try (Reader reader = Files.newBufferedReader(filePath, StandardCharsets.UTF_8)) {
+        // A transient sharing violation must not discard newer zones on an immediate reconnect.
+        try (Reader reader = file.pending != null ? new StringReader(file.pending)
+                : Files.newBufferedReader(filePath, StandardCharsets.UTF_8)) {
             props.load(reader);
         } catch (NoSuchFileException absent) {
             return;

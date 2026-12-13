@@ -9,6 +9,16 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 final class GatherDropsTest {
+    @Test void partialTakeConsumesForeignBaselineOnlyOnce() {
+        var id = UUID.randomUUID();
+        queue.beforeBreak(id, 4);
+        queue.observe(id, center, 7, 0, true);
+        queue.mining(block, 1);
+        queue.observe(id, center, 7, 1, false);
+        assertNull(queue.take(id, 7, 3));
+        assertEquals(new GatherDrops.Receipt(block, 3), queue.take(id, 4, 4));
+    }
+
     private final GatherDrops queue = new GatherDrops();
     private final BlockPos block = new BlockPos(-5, 40, 2);
     private final Vec3 center = Vec3.atCenterOf(block);
@@ -54,12 +64,12 @@ final class GatherDropsTest {
         var second = UUID.randomUUID();
         queue.mining(block, 1);
         queue.observe(first, center, 1, 1, true);
-        queue.pendingDrops.get(first).excluded = true;
+        queue.pendingDrops.get(first).abandonedUnsafe = true;
         queue.mining(block.east(2), 2);
         queue.observe(second, center.add(1.8, 0, 0), 1, 2, true);
         queue.observe(UUID.randomUUID(), center.add(1, 0, 0), 1, 2, true);
         assertEquals(2, queue.pendingDrops.size());
-        assertFalse(queue.pendingDrops.get(second).excluded);
+        assertFalse(queue.pendingDrops.get(second).abandonedUnsafe);
         assertEquals(block.east(2), queue.take(second, 1, 1).origin());
         assertEquals(block, queue.take(first, 1, 1).origin());
     }

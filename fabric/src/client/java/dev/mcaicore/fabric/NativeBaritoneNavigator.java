@@ -102,6 +102,30 @@ final class NativeBaritoneNavigator {
     private int settledTicks;
     private int planningLimit = C4SegmentedRoute.PLANNING_TIMEOUT;
     private String lastFailure;
+    private String firstFailure;
+    private String globalRejection;
+    private String lastReportedReason;
+    private long lastReportedTick = Long.MIN_VALUE;
+    private long requestTick;
+    private int rejectedBounds, rejectedProtection, rejectedUnloaded;
+
+    void resetFailures() {
+        firstFailure = globalRejection = lastReportedReason = null;
+    }
+
+    String fatalFailure() { return globalRejection; }
+
+    String failureOr(String fallback) {
+        String primary = globalRejection != null ? globalRejection : firstFailure;
+        if (primary == null) return fallback;
+        Flight.event("Failure", "native", "primaryFailure", primary, "fallbackFailure", fallback);
+        return primary;
+    }
+
+    private void noteFailure(String reason) {
+        if (firstFailure == null) firstFailure = reason;
+        if (globalFailure(reason)) globalRejection = reason;
+    }
     private IPathExecutor checkedCurrent;
     private IPathExecutor checkedNext;
 
@@ -186,6 +210,28 @@ final class NativeBaritoneNavigator {
      * Pre-validates thread, token, travel bounds, protected cells, and loaded chunks before
      * mutating Baritone settings or issuing {@code setGoalAndPath}.
      */
+    static boolean globalFailure(String code) {
+        return code != null && switch (code) {
+            case "PLAYER_OUTSIDE_TRAVEL_BOUNDS", "PLAYER_CHUNK_UNLOADED", "NO_PLAYER",
+                    "PLAYER_IN_PROTECTED_AREA", "NO_ACTIVE_TOKEN", "SETTINGS_OWNED_BY_GUARD",
+                    "TOKEN_OR_EPOCH_INVALIDATED", "TRAVEL_BOUND_EXCEEDED", "PROTECTED_AREA_VIOLATION",
+                    "CHUNK_UNLOADED", "PLAYER_OUTSIDE_HOME_RADIUS", "START_EXCEPTION" -> true;
+            default -> false;
+        };
+    }
+
+    private boolean rejectStart(String reason) {
+        lastFailure = reason;
+        noteFailure(reason);
+        if (!reason.equals(lastReportedReason) || requestTick - lastReportedTick >= 20) {
+            Flight.event("RouteRejected", "native", "reason", reason, "global", globalFailure(reason),
+                    "bounds", rejectedBounds, "protected", rejectedProtection, "unloaded", rejectedUnloaded);
+            lastReportedTick = requestTick;
+            lastReportedReason = reason;
+        }
+        return false;
+    }
+
     boolean startLeg(String purpose, List<Point> candidateGoals, Predicate<Point> targetPredicate,
                      long tick, int planningLimitTicks) {
         return startLeg(purpose, candidateGoals, targetPredicate, tick, planningLimitTicks, false);
@@ -195,36 +241,38 @@ final class NativeBaritoneNavigator {
                      long tick, int planningLimitTicks, boolean allowDescentOverride) {
         requireClientThread();
         lastFailure = null;
+        requestTick = tick;
+        rejectedBounds = rejectedProtection = rejectedUnloaded = 0;
         if (activeLeg != null) {
             cancelSafe("REPLACED_BY_NEW_LEG");
         }
         CoreEngine.Token tok = tokenSupplier.get();
         if (tok == null || tok.taskId() == null) {
             lastFailure = "NO_ACTIVE_TOKEN";
-            return false;
+            return rejectStart(lastFailure);
         }
         if (candidateGoals == null || candidateGoals.isEmpty()) {
             lastFailure = "NO_CANDIDATE_GOALS";
-            return false;
+            return rejectStart(lastFailure);
         }
         PlayerState player = world.player();
         if (player == null) {
             lastFailure = "NO_PLAYER";
-            return false;
+            return rejectStart(lastFailure);
         }
         BlockPos playerBlock = toBlockPos(player.blockPos());
         if (!world.isChunkLoaded(playerBlock)) {
             lastFailure = "PLAYER_CHUNK_UNLOADED";
-            return false;
+            return rejectStart(lastFailure);
         }
         if (!world.isWithinTravelBounds(playerBlock)) {
             lastFailure = "PLAYER_OUTSIDE_TRAVEL_BOUNDS";
-            return false;
+            return rejectStart(lastFailure);
         }
         boolean isPickup = pickupPurpose(purpose);
         if (isPickup ? world.isProtectedForPickup(playerBlock) : world.isProtected(playerBlock)) {
             lastFailure = "PLAYER_IN_PROTECTED_AREA";
-            return false;
+            return rejectStart(lastFailure);
         }
 
         List<Goal> validGoals = new ArrayList<>();
@@ -234,9 +282,9 @@ final class NativeBaritoneNavigator {
         boolean sawUnloaded = false;
         for (Point p : candidateGoals) {
             BlockPos bp = toBlockPos(p);
-            if (!world.isChunkLoaded(bp)) { sawUnloaded = true; continue; }
-            if (!world.isWithinTravelBounds(bp)) { sawOutOfBounds = true; continue; }
-            if (isPickup ? world.isProtectedForPickup(bp) : world.isProtected(bp)) { sawProtected = true; continue; }
+            if (!world.isChunkLoaded(bp)) { sawUnloaded = true; rejectedUnloaded++; continue; }
+            if (!world.isWithinTravelBounds(bp)) { sawOutOfBounds = true; rejectedBounds++; continue; }
+            if (isPickup ? world.isProtectedForPickup(bp) : world.isProtected(bp)) { sawProtected = true; rejectedProtection++; continue; }
             if (isPickup ? !world.isPickupStandable(p) : !world.isStandable(p)) continue;
             validGoals.add(new GoalBlock(bp));
             validPoints.add(p);
@@ -249,7 +297,7 @@ final class NativeBaritoneNavigator {
             else if (sawOutOfBounds) lastFailure = "GOAL_OUTSIDE_TRAVEL_BOUNDS";
             else if (sawUnloaded) lastFailure = "GOAL_CHUNK_UNLOADED";
             else lastFailure = "NO_SAFE_GOAL";
-            return false;
+            return rejectStart(lastFailure);
         }
 
         Goal goal = validGoals.size() == 1
@@ -295,9 +343,11 @@ final class NativeBaritoneNavigator {
                            long tick, int planningLimitTicks) {
         requireClientThread();
         lastFailure = null;
+        requestTick = tick;
+        rejectedBounds = rejectedProtection = rejectedUnloaded = 0;
         if (goal == null) {
             lastFailure = "NO_CANDIDATE_GOALS";
-            return false;
+            return rejectStart(lastFailure);
         }
         return startValidatedLeg(purpose, goal, List.of(), inRangePredicate, true, tick, planningLimitTicks, 1, false, false);
     }
@@ -314,26 +364,26 @@ final class NativeBaritoneNavigator {
         CoreEngine.Token tok = tokenSupplier.get();
         if (tok == null || tok.taskId() == null) {
             lastFailure = "NO_ACTIVE_TOKEN";
-            return false;
+            return rejectStart(lastFailure);
         }
         PlayerState player = world.player();
         if (player == null) {
             lastFailure = "NO_PLAYER";
-            return false;
+            return rejectStart(lastFailure);
         }
         BlockPos playerBlock = toBlockPos(player.blockPos());
         if (!world.isChunkLoaded(playerBlock)) {
             lastFailure = "PLAYER_CHUNK_UNLOADED";
-            return false;
+            return rejectStart(lastFailure);
         }
         if (!world.isWithinTravelBounds(playerBlock)) {
             lastFailure = "PLAYER_OUTSIDE_TRAVEL_BOUNDS";
-            return false;
+            return rejectStart(lastFailure);
         }
         boolean isPickup = pickupPurpose(purpose);
         if (isPickup ? world.isProtectedForPickup(playerBlock) : world.isProtected(playerBlock)) {
             lastFailure = "PLAYER_IN_PROTECTED_AREA";
-            return false;
+            return rejectStart(lastFailure);
         }
 
         // Synchronize entry transition: clear any C4 synthetic inputs/breaking before Baritone takes over.
@@ -341,7 +391,7 @@ final class NativeBaritoneNavigator {
         boolean reversible = isPickup ? !allowDescent : world.requiresReversibleTravel();
         if (!port.acquireNativeSettings(reversible)) {
             lastFailure = "SETTINGS_OWNED_BY_GUARD";
-            return false;
+            return rejectStart(lastFailure);
         }
 
         long legId = nextLegId++;
@@ -396,6 +446,7 @@ final class NativeBaritoneNavigator {
         } catch (RuntimeException ex) {
             clearStateAndCancel(true, "START_EXCEPTION");
             lastFailure = "START_EXCEPTION";
+            rejectStart(lastFailure);
             throw ex;
         }
     }
@@ -602,12 +653,14 @@ final class NativeBaritoneNavigator {
 
     private Result failSafe(String reason) {
         lastFailure = reason;
+        noteFailure(reason);
         clearStateAndCancel(false, reason);
         return Result.FAILED;
     }
 
     private Result failHard(String reason) {
         lastFailure = reason;
+        noteFailure(reason);
         clearStateAndCancel(true, reason);
         return Result.FAILED;
     }

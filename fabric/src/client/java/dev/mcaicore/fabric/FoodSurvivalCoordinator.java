@@ -164,7 +164,7 @@ final class FoodSurvivalCoordinator {
             return;
         }
         try {
-            if (phase == Phase.ACQUIRING) port.stop();
+            port.stop();
         } finally {
             phase = Phase.IDLE;
             taskId = null;
@@ -255,6 +255,7 @@ final class FoodSurvivalCoordinator {
             return;
         }
         if (port.cleanFoodScore() >= targetReserve && !decision.needsFoodLatched()) {
+            port.stop();
             phase = Phase.IDLE;
             taskId = null;
             clearSince = -1;
@@ -262,8 +263,8 @@ final class FoodSurvivalCoordinator {
             return;
         }
         if (snapshot.activeWorldTick() - suspendedAt > MAX_SUSPENDED_TICKS) {
-            policy.noteExhausted(clientTick, FoodChainPolicy.DEFAULT_EXHAUSTION_COOLDOWN_TICKS);
             cancel("SUSPENDED_TIMEOUT");
+            policy.noteExhausted(clientTick, FoodChainPolicy.DEFAULT_EXHAUSTION_COOLDOWN_TICKS);
             return;
         }
         if (snapshot.owner() != ControlOwner.NONE || snapshot.activeTaskId() != null
@@ -323,8 +324,8 @@ final class FoodSurvivalCoordinator {
     private void tryStartLease(StatusSnapshot snapshot, long clientTick, String reason) {
         Flight.plan("food.acquire", "reason", reason);
         String nextTask = "food-" + UUID.randomUUID();
-        var result = engine.startPrototypeOakTask(snapshot.sessionId(), snapshot.controlEpoch(),
-                nextTask, 16, 32, CoreEngine.DiagnosticSource.FOOD);
+        var result = engine.startAutonomousLease(snapshot.sessionId(), snapshot.controlEpoch(),
+                nextTask, "mcaicore:food_reserve", 16, 32, CoreEngine.DiagnosticSource.FOOD);
         if (!result.accepted()) {
             return;
         }
@@ -333,9 +334,10 @@ final class FoodSurvivalCoordinator {
         epoch = engine.statusSnapshot().controlEpoch();
         renewAt = snapshot.activeWorldTick() + C4OakMission.RENEW_INTERVAL;
         clearSince = -1;
+        boolean resume = phase == Phase.SUSPENDED;
         phase = Phase.ACQUIRING;
         onTaskAccepted.run();
-        port.begin(clientTick);
+        if (!resume) port.begin(clientTick);
         log.info("MCAICORE food_acquisition_started taskId={} reason={} foodLevel={} cleanScore={}",
                 taskId, reason, port.foodLevel(), port.cleanFoodScore());
     }

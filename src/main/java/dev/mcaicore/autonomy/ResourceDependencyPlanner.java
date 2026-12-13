@@ -89,6 +89,11 @@ public final class ResourceDependencyPlanner {
 
     public PlanResult plan(String rawTargetItem, int desiredTotalCount, Map<String, Integer> currentInventory,
                            boolean craftingTableNearby, Predicate<GatherSource> available) {
+        return plan(rawTargetItem, desiredTotalCount, currentInventory, craftingTableNearby, false, available);
+    }
+
+    public PlanResult plan(String rawTargetItem, int desiredTotalCount, Map<String, Integer> currentInventory,
+                           boolean craftingTableNearby, boolean furnaceNearby, Predicate<GatherSource> available) {
         String targetItem = RecipeCatalog.normalizeItemId(rawTargetItem);
         if (targetItem == null) {
             return PlanResult.failure(rawTargetItem, desiredTotalCount, "INVALID_ITEM_ID");
@@ -110,7 +115,7 @@ public final class ResourceDependencyPlanner {
             return PlanResult.success(targetItem, desiredTotalCount, List.of());
         }
 
-        var ctx = new Context(simInv, craftingTableNearby, available);
+        var ctx = new Context(simInv, craftingTableNearby, furnaceNearby, available);
         String err = acquire(targetItem, desiredTotalCount - alreadyHave, ctx, new HashSet<>(), 0);
         if (err != null) {
             return PlanResult.failure(targetItem, desiredTotalCount, err);
@@ -125,9 +130,10 @@ public final class ResourceDependencyPlanner {
         final Predicate<GatherSource> available;
         final List<PlanStep> steps = new ArrayList<>();
 
-        Context(Map<String, Integer> inv, boolean tableReady, Predicate<GatherSource> available) {
+        Context(Map<String, Integer> inv, boolean tableReady, boolean furnaceReady, Predicate<GatherSource> available) {
             this.inv = inv;
             this.tableReady = tableReady;
+            this.furnaceReady = furnaceReady;
             this.available = available;
         }
     }
@@ -213,11 +219,16 @@ public final class ResourceDependencyPlanner {
     private String planCraft(ItemRecipe recipe, int deficit, Context ctx, Set<String> stack, int depth) {
         int crafts = (deficit + recipe.outputCount() - 1) / recipe.outputCount();
         Map<String, Integer> needed = recipe.ingredientCounts();
+        needed.replaceAll((item, perCraft) -> perCraft * crafts);
+        if (recipe.requiresFurnace()) {
+            String fuel = recipe.slots().get(1);
+            needed.put(fuel, RecipeCatalog.fuelForBatch(fuel, crafts));
+        }
 
         // Acquire all missing ingredients first.
         for (var entry : needed.entrySet()) {
             String ing = entry.getKey();
-            int totalRequired = entry.getValue() * crafts;
+            int totalRequired = entry.getValue();
             int have = ctx.inv.getOrDefault(ing, 0);
             if (have < totalRequired) {
                 String err = acquire(ing, totalRequired - have, ctx, stack, depth + 1);
@@ -253,7 +264,7 @@ public final class ResourceDependencyPlanner {
         // A workstation craft may have consumed some ingredients reserved for this step.
         for (var entry : needed.entrySet()) {
             String ing = entry.getKey();
-            int totalRequired = entry.getValue() * crafts;
+            int totalRequired = entry.getValue();
             int have = ctx.inv.getOrDefault(ing, 0);
             if (have < totalRequired) {
                 String err = acquire(ing, totalRequired - have, ctx, stack, depth + 1);
@@ -264,7 +275,7 @@ public final class ResourceDependencyPlanner {
         // Consume ingredients and credit full output yield (preserving surplus for subsequent steps!).
         for (var entry : needed.entrySet()) {
             String ing = entry.getKey();
-            int totalRequired = entry.getValue() * crafts;
+            int totalRequired = entry.getValue();
             int remaining = ctx.inv.getOrDefault(ing, 0) - totalRequired;
             if (remaining < 0) return "SIMULATION_UNDERFLOW:" + ing;
             if (remaining == 0) ctx.inv.remove(ing);
@@ -281,8 +292,7 @@ public final class ResourceDependencyPlanner {
     }
 
     private static Context copyContext(Context src) {
-        var copy = new Context(new HashMap<>(src.inv), src.tableReady, src.available);
-        copy.furnaceReady = src.furnaceReady;
+        var copy = new Context(new HashMap<>(src.inv), src.tableReady, src.furnaceReady, src.available);
         copy.steps.addAll(src.steps);
         return copy;
     }

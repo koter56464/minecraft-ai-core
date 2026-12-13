@@ -68,7 +68,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
     private static final int PICKUP_EVIDENCE_TICKS = 160;
     private static final int TABLE_SCAN_RADIUS = 16;
     private static final int MAX_EXPLORE_LEGS = 24;
-    private static final int MAX_HOME_DISTANCE = 96;
+    private static final int MAX_HOME_DISTANCE = ExecutionBounds.RADIUS;
     private static final int MAX_EXCAVATION_LEGS = 120;
     private static final int MAX_FAILED_APPROACHES = 6;
     private static final int MAX_FAILED_CAVE_APPROACHES = 2;
@@ -104,6 +104,10 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
     private final Map<BlockPos, Long> recentGatherBreaks = new HashMap<>();
     private final List<GatherDrops.Receipt> pendingGatherPickups = new ArrayList<>();
     private int pickedUp;
+    private long continueChainAt = -1;
+    private long lastReceiptTick;
+    private long awaitingEvidenceUntil = -1;
+    private final Set<BlockPos> predictedRemovals = new HashSet<>();
     private BlockPos tablePos;
     private BlockPos verifiedTable;
     private boolean returningToVerifiedTable;
@@ -211,6 +215,10 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         });
     }
 
+    void reconcileContainerChanges(dev.mcaicore.InventoryProvenanceGate gate, Set<String> pending) {
+        crafting.reconcileContainerChanges(gate, pending);
+    }
+
     boolean keepingBreak() {
         return breaking;
     }
@@ -252,7 +260,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         } else {
             int uncredited = world.inventoryCount(gatherItem) - stepInitialItemCount - pickedUp
                     - pendingGatherPickups.stream().mapToInt(GatherDrops.Receipt::amount).sum();
-            var merged = drops.reconcileMerge(uncredited, pos -> recentGatherBreaks.containsKey(pos)
+            var merged = drops.reconcileMerge(uncredited, pos -> predictedRemovals.contains(pos) && recentGatherBreaks.containsKey(pos)
                     && isLoaded(pos) && client.level.getBlockState(pos).isAir());
             if (merged != null) {
                 pendingGatherPickups.add(merged);
@@ -264,7 +272,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         // A pickup remains provisional until the exact previously targeted block is gone.
         for (var pending = pendingGatherPickups.iterator(); pending.hasNext();) {
             var pickup = pending.next();
-            if (!recentGatherBreaks.containsKey(pickup.origin())) {
+            if (!recentGatherBreaks.containsKey(pickup.origin()) || !predictedRemovals.contains(pickup.origin())) {
                 pending.remove();
             } else if (isLoaded(pickup.origin()) && !matchesGatherBlock(pickup.origin(), gatherSource)) {
                 long inference = Flight.event("Receipt", "goal.pickup", "item", gatherItem,
@@ -272,6 +280,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
                         "basis", "TAKE_AND_BLOCK_ABSENT", "attribution", "INDETERMINATE");
                 Flight.linked("Reconciled", "goal.pickup", inference, "authorship", "UNKNOWN");
                 pickedUp += pickup.amount();
+                lastReceiptTick = tick;
                 confirmedOrigin = pickup.origin();
                 if (pickup.origin().equals(targetBlock) || targetBlock == null) pickupWaitUntil = 0;
                 pending.remove();
@@ -321,8 +330,25 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         return findNearbyCraftingTable() != null;
     }
 
+    @Override
+    public boolean hasNearbyFurnace() {
+        return findNearbyFurnace() != null;
+    }
+
+    private BlockPos findNearbyFurnace() {
+        if (client.player == null || client.level == null || knowledge == null) return null;
+        String dimension = client.level.dimension().identifier().toString();
+        return knowledge.findNearestValidFurnace(dimension, client.player.blockPosition(), TABLE_SCAN_RADIUS,
+                p -> isLoaded(p) && ExecutionBounds.contains(world.recordedHome(), p)
+                        && !knowledge.isInsideProtectedZone(dimension, p),
+                p -> client.level.getBlockState(p).is(Blocks.FURNACE), protection::ownsFurnace);
+    }
+
     @Override public StepTickResult initializeHome(long tick) {
         BlockPos player = client.player.blockPosition();
+        if (!ExecutionBounds.contains(world.recordedHome(), player)) {
+            return StepTickResult.failed(ExecutionBounds.reject("PLAYER_OUTSIDE_HOME_RADIUS", world.recordedHome(), player));
+        }
         if (world.recordedHome() != null) {
             return !isLoaded(world.recordedHome()) || world.isHomeCandidate(world.recordedHome())
                     ? StepTickResult.COMPLETED : StepTickResult.failed("RECORDED_HOME_UNSAFE");
@@ -425,6 +451,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
     }
 
     private StepTickResult exploreForSources(int radius, long tick, boolean underground) {
+        if (nativeNav.fatalFailure() != null) return StepTickResult.failed(nativeNav.fatalFailure());
         searchRadius = radius;
         rememberTravel();
         if (explorationLegActive && nativeNav.isActive()) {
@@ -434,7 +461,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
             if (result == NativeBaritoneNavigator.Result.REACHED) return StepTickResult.COMPLETED;
         }
         explorationLegActive = false;
-        if (explorationAttempts++ >= MAX_EXPLORE_LEGS) return StepTickResult.failed("EXPLORATION_LIMIT");
+        if (explorationAttempts++ >= MAX_EXPLORE_LEGS) return StepTickResult.failed(nativeNav.failureOr("EXPLORATION_LIMIT"));
         BlockPos player = client.player.blockPosition();
         BlockPos home = world.recordedHome();
         ChunkPos current = new ChunkPos(SectionPos.blockToSectionCoord(player.getX()),
@@ -472,8 +499,9 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
                 explorationLegActive = true;
                 return StepTickResult.RUNNING;
             }
+            if (nativeNav.fatalFailure() != null) break;
         }
-        return StepTickResult.failed("NO_REACHABLE_EXPLORATION_FRONTIER");
+        return StepTickResult.failed(nativeNav.failureOr("NO_REACHABLE_EXPLORATION_FRONTIER"));
     }
 
     private void addStandable(List<Point> goals, BlockPos pos) {
@@ -513,6 +541,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
             stationOwner = token;
             furnacePos = null;
         }
+        nativeNav.resetFailures();
         this.blockCooldowns.clear();
         this.targetBlock = null;
         this.pendingPlacement = null;
@@ -559,6 +588,11 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         if (client.player == null || client.level == null || client.gameMode == null) {
             return StepTickResult.failed("CLIENT_NOT_READY");
         }
+        if (!ExecutionBounds.contains(world.recordedHome(), client.player.blockPosition())) {
+            return StepTickResult.failed(ExecutionBounds.reject("PLAYER_OUTSIDE_HOME_RADIUS",
+                    world.recordedHome(), client.player.blockPosition()));
+        }
+        if (nativeNav.fatalFailure() != null) return StepTickResult.failed(nativeNav.fatalFailure());
         rememberTravel();
         return switch (step.kind()) {
             case GATHER_BLOCK -> tickGather(step, tick);
@@ -585,10 +619,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
                 crafting.stop();
                 craftBegun = false;
             }
-            if (smelting.ownsScreen()) {
-                smelting.stop();
-                craftBegun = false;
-            }
+            if (smelting.pause()) craftBegun = false;
         }
     }
 
@@ -612,6 +643,8 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
             confirmedOrigin = null;
             gatherItem = null;
             gatherSource = null;
+            continueChainAt = awaitingEvidenceUntil = -1;
+            predictedRemovals.clear();
             recentGatherBreaks.clear();
             drops.clear();
             pendingGatherPickups.clear();
@@ -651,7 +684,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
             for (var pending : drops.pendingDrops.values()) {
                 pending.touchUntil = 0;
                 pending.destination = null;
-                if (!pending.excluded) pending.attempts = 0;
+                if (!pending.abandonedUnsafe) pending.attempts = 0;
                 recentGatherBreaks.put(pending.origin, tick + PICKUP_EVIDENCE_TICKS);
             }
             for (var receipt : pendingGatherPickups) recentGatherBreaks.put(receipt.origin(), tick + PICKUP_EVIDENCE_TICKS);
@@ -661,6 +694,14 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         if (preparedNextBlock != null && (!isLoaded(preparedNextBlock.pos) || !preparedNextBlock.current(client))) {
             Flight.event("Rejected", "goal.preview", "candidate", preparedNextBlock.pos, "reason", "STATE_CHANGED");
             preparedNextBlock = null;
+        }
+        // A restored source invalidates the entire local inference, even if a different
+        // player later breaks that block and drops an identical item in its place.
+        for (var pos : predictedRemovals) {
+            if (isLoaded(pos) && matchesGatherBlock(pos, gatherSource)) {
+                Flight.event("Rejected", "goal.pickup", "origin", pos, "reason", "SERVER_BREAK_ROLLBACK");
+                return StepTickResult.failed("SERVER_BREAK_ROLLBACK");
+            }
         }
         confirmGatherPickups(tick);
         int gained = world.inventoryCount(step.outputItem()) - stepInitialItemCount;
@@ -672,6 +713,22 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
             idleTracker.flush(tick);
             return StepTickResult.COMPLETED;
         }
+        if (gained >= step.targetAmount() && pickedUp < step.targetAmount()) {
+            // Do not turn unconfirmed possession into a new mining order.
+            if (awaitingEvidenceUntil < 0) awaitingEvidenceUntil = tick + GatherDrops.SPAWN_GRACE;
+            if (tick >= awaitingEvidenceUntil) return StepTickResult.failed("TARGET_POSSESSION_WITHOUT_ACQUISITION_PROOF");
+            return StepTickResult.RUNNING;
+        }
+        awaitingEvidenceUntil = -1;
+        if (pickedUp > gained) {
+            // Server item-take can precede the inventory slot packet. Do not spend the quota twice.
+            if (tick - lastReceiptTick > 40) return StepTickResult.failed("PICKUP_INVENTORY_UNCONFIRMED");
+            return StepTickResult.RUNNING;
+        }
+        var inv = client.player.getInventory();
+        if (inv.getFreeSlot() < 0 && BuiltInRegistries.ITEM.getOptional(net.minecraft.resources.Identifier.parse(step.outputItem()))
+                .map(item -> inv.getSlotWithRemainingSpace(new ItemStack(item)) < 0).orElse(true))
+            return StepTickResult.failed("INVENTORY_FULL");
         if (activeDescentPlan != null && activeDescentPlan.kind() == PickupDescentPolicy.PlanKind.SCAFFOLD_EXIT
                 && !nativeNav.isActive() && findNearestMatchingDrop(step.outputItem()) == null) {
             if (client.player.blockPosition().getY() < activeDescentPlan.departureY()) {
@@ -684,6 +741,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
 
         // Bounded same-tick transition loop (<= 3 transitions) eliminates 1-tick handoff stalls.
         for (int transition = 0; transition < MAX_TRANSITIONS_PER_TICK; transition++) {
+            if (nativeNav.fatalFailure() != null) return StepTickResult.failed(nativeNav.fatalFailure());
             confirmGatherPickups(tick);
             gained = world.inventoryCount(step.outputItem()) - stepInitialItemCount;
             if (gained >= step.targetAmount() && pickedUp >= step.targetAmount()) {
@@ -824,6 +882,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
                                 && selectOrApproachOre(step.gatherSource(), tick)) {
                             if (targetBlock == null) return StepTickResult.RUNNING;
                         } else {
+                            if (nativeNav.fatalFailure() != null) return StepTickResult.failed(nativeNav.fatalFailure());
                             if (!client.player.onGround() && !client.player.isInWater()) return StepTickResult.RUNNING;
                             if (ore && startExcavation(step.gatherSource(), tick, null)) return StepTickResult.RUNNING;
                             return exploreGatherFrontier(tick);
@@ -841,6 +900,8 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
             }
 
             // 4. Verify line-of-sight reach; if out of reach, delegate approach leg to Baritone.
+            if (!ExecutionBounds.possibleContact(world.recordedHome(), targetBlock))
+                return StepTickResult.failed(ExecutionBounds.reject("PICKUP_OUTSIDE_HOME_RADIUS", world.recordedHome(), targetBlock));
             if (!world.miningAllowed(targetBlock)) {
                 stopBreaking();
                 return StepTickResult.failed("MINING_RESTRICTED");
@@ -914,7 +975,10 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
                 targetBlock = null;
                 return StepTickResult.RUNNING;
             }
-            drops.mining(targetBlock, client.level.getGameTime());
+            // Bind the first START as well as subsequent packets. Publication at tick end is too late.
+            if (client.getSingleplayerServer() != null)
+                dev.mcaicore.fabric.server.IntegratedServerProvenance.arm(tokenSupplier.get(), client.player.getUUID());
+            boolean continueVanilla = breaking || tick == continueChainAt;
             if (!breaking) {
                 failedGatherApproaches = 0;
                 confirmedOrigin = null;
@@ -928,6 +992,8 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
                 }
                 recentGatherBreaks.put(targetBlock, tick + PICKUP_EVIDENCE_TICKS);
                 breaking = true;
+            }
+            if (!continueVanilla) {
                 long call1 = Flight.attempt("UniversalGoalExecution.clickBlock", "block", targetBlock, "face", hit.getDirection());
                 baritone.getPlayerContext().playerController().clickBlock(targetBlock, hit.getDirection());
                 Flight.returned("UniversalGoalExecution.clickBlock", call1);
@@ -939,12 +1005,18 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
             }
 
             // Same-tick break detection (preserves vanilla MultiPlayerGameMode.destroyDelay untouched!).
-            if (!matchesGatherBlock(targetBlock, step.gatherSource())
-                    || baritone.getPlayerContext().playerController().hasBrokenBlock()) {
+            if (!matchesGatherBlock(targetBlock, step.gatherSource())) {
+                // A mere attempt (or a foreign break seen on the next tick) cannot seed attribution.
+                predictedRemovals.add(targetBlock.immutable());
+                drops.mining(targetBlock, client.level.getGameTime());
                 handleBrokenOrInvalidTarget(step, tick);
-                // Only continue this cluster. Wait for the next client observation before
-                // routing to a drop (spawn, merge or automatic pickup).
                 if (targetBlock == null) return StepTickResult.RUNNING;
+                if (client.player.getMainHandItem().isDamageableItem()) {
+                    // A normal held attack consumes the vanilla delay before issuing START.
+                    // Starting early can bind the prior durability and provoke ABORT + START.
+                    continueChainAt = tick + 1;
+                    return StepTickResult.RUNNING;
+                }
                 continue;
             }
 
@@ -954,7 +1026,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
                 lastBreakProgressTick = tick;
             }
             // Safe client-thread pre-planning while breaking (no extra thread, revalidated before click).
-            if (stage >= 4 && !previewed && gained + 1 < step.targetAmount()) {
+            if (stage >= 4 && !previewed && gained + 1 + reservedItems() < step.targetAmount()) {
                 previewed = true;
                 var candidate = preplanNextInReachBlock(step.gatherSource(), targetBlock, tick);
                 if (candidate != null) {
@@ -981,7 +1053,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
                 }
             }
         }
-        boolean expectSpawn = wasBreaking && vanished
+        boolean expectSpawn = wasBreaking && vanished && predictedRemovals.contains(old)
                 && recentGatherBreaks.containsKey(old) && !old.equals(confirmedOrigin);
         stopBreaking();
         targetBlock = null;
@@ -1026,6 +1098,17 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
                 && !protection.previewHarvestTarget(pos, configSupplier.get().protectStructures()).protectedCell();
     }
 
+    private int reservedItems() {
+        int count = 0;
+        for (var entry : drops.pendingDrops.entrySet()) {
+            var pending = entry.getValue();
+            if (!pending.abandonedUnsafe && client.level.getEntity(entry.getKey()) instanceof ItemEntity item
+                    && item.isAlive() && gatherItem.equals(ClientCraftingExecutor.itemIdOf(item.getItem())))
+                count += Math.max(0, item.getItem().getCount() - pending.preexisting);
+        }
+        return count;
+    }
+
     private int remainingBeforePickup(PlanStep step, int gained, BlockPos justBroken) {
         if (routedDrop != null) return 0;
         // Reserve one expected item until the spawn packet arrives. Never credit this projection.
@@ -1034,7 +1117,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         int liveDrops = 0;
         for (var entry : drops.pendingDrops.entrySet()) {
             var pending = entry.getValue();
-            if (pending.excluded || !(client.level.getEntity(entry.getKey()) instanceof ItemEntity item)
+            if (pending.abandonedUnsafe || !(client.level.getEntity(entry.getKey()) instanceof ItemEntity item)
                     || !item.isAlive() || !gatherItem.equals(ClientCraftingExecutor.itemIdOf(item.getItem()))) continue;
             projected += Math.max(0, item.getItem().getCount() - pending.preexisting);
             liveDrops++;
@@ -1053,7 +1136,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         long gameTime = client.level.getGameTime();
         for (var entry : drops.pendingDrops.entrySet()) {
             var pending = entry.getValue();
-            if (pending.excluded) continue;
+            if (pending.abandonedUnsafe) continue;
             if (client.level.getEntity(entry.getKey()) instanceof ItemEntity item && item.isAlive()) {
                 if (gameTime - (pending.landingUntil - 25) > 80) return 0;
                 if (highVal && (item.distanceToSqr(client.player) > 3.0 * 3.0
@@ -1132,7 +1215,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         for (Direction side : Direction.Plane.HORIZONTAL) {
             for (int dy : new int[]{-1, 0, 1}) {
                 BlockPos landing = player.relative(side).offset(0, dy, 0);
-                if (excavationVisited.contains(landing) || !withinHorizontalRadius(landing, searchRadius + 8)
+                if (!ExecutionBounds.contains(world.recordedHome(), landing) || excavationVisited.contains(landing) || !withinHorizontalRadius(landing, searchRadius + 8)
                         || (pickupTarget != null && digDistance(landing, pickupTarget) >= digDistance(player, pickupTarget))
                         || (home != null && horizontalDistanceSq(landing, home) > MAX_HOME_DISTANCE * MAX_HOME_DISTANCE)
                         || (isLoaded(landing.below()) && matchesGatherBlock(landing.below(), source))
@@ -1222,7 +1305,8 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
             finishExcavationLeg(source);
             return StepTickResult.RUNNING;
         }
-        if (tokenSupplier.get() == null || world.validateHomeGround(excavationLanding, true) != null) {
+        if (tokenSupplier.get() == null || !ExecutionBounds.contains(world.recordedHome(), excavationLanding)
+                || world.validateHomeGround(excavationLanding, true) != null) {
             finishExcavationLeg(source);
             return StepTickResult.RUNNING;
         }
@@ -1231,7 +1315,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
             excavationBlock = null;
         }
         for (BlockPos pos : excavationClearance) {
-            if (!excavationCellSafe(pos)) {
+            if (!ExecutionBounds.contains(world.recordedHome(), pos) || !excavationCellSafe(pos)) {
                 finishExcavationLeg(source);
                 return StepTickResult.RUNNING;
             }
@@ -1373,10 +1457,14 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         if (nativeNav.isActive() && nativeNav.tick(tick) == NativeBaritoneNavigator.Result.MOVING) {
             return StepTickResult.RUNNING;
         }
-        BlockPos existing = block == Blocks.CRAFTING_TABLE ? null : furnacePos;
+        BlockPos existing = block == Blocks.CRAFTING_TABLE ? null : findNearbyFurnace();
         if (pendingPlacement != null) {
             if (tick - placementSentTick < 4) return StepTickResult.RUNNING;
             if (isWorkstation(pendingPlacement, block)) {
+                if (block == Blocks.FURNACE && world.inventoryCount(itemId) >= stepInitialItemCount) {
+                    if (tick - placementSentTick < 30) return StepTickResult.RUNNING;
+                    return StepTickResult.failed("FURNACE_PLACEMENT_UNCONFIRMED");
+                }
                 existing = pendingPlacement;
                 protection.rememberBotStation(pendingPlacement);
             } else {
@@ -1435,7 +1523,17 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
     }
 
     private StepTickResult tickSmelt(PlanStep step, long tick) {
-        if (!isWorkstation(furnacePos, Blocks.FURNACE)) return StepTickResult.replan("OWN_FURNACE_MISSING");
+        if (tokenSupplier.get() == null) return StepTickResult.failed("FURNACE_LEASE_REVOKED");
+        if (!craftBegun && !smelting.suspended() && !isWorkstation(furnacePos, Blocks.FURNACE)) {
+            furnacePos = findNearbyFurnace();
+        }
+        if (!isWorkstation(furnacePos, Blocks.FURNACE) || !protection.ownsFurnace(furnacePos))
+            return StepTickResult.replan("OWN_FURNACE_MISSING");
+        if (!ExecutionBounds.contains(world.recordedHome(), furnacePos)
+                || knowledge != null && knowledge.isInsideProtectedZone(
+                        client.level.dimension().identifier().toString(), furnacePos)) {
+            return StepTickResult.failed("FURNACE_PROTECTED_OR_OUT_OF_BOUNDS");
+        }
         if (!craftBegun) {
             var hit = liveHit(furnacePos, 0.25);
             if (nativeNav.isActive() || hit == null) return approachWorkstation(furnacePos, tick);
@@ -1515,7 +1613,8 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
                         if (!floor.isFaceSturdy(client.level, cell.below(), Direction.UP)) continue;
                         if (floor.hasBlockEntity() || floor.is(Blocks.CRAFTING_TABLE)
                                 || floor.getMenuProvider(client.level, cell.below()) != null) continue;
-                        if (protection.inspectHarvestTarget(cell, protect).protectedCell()) continue;
+                        if (!ExecutionBounds.contains(world.recordedHome(), cell)
+                                || protection.inspectHarvestTarget(cell, protect).protectedCell()) continue;
                         if (client.player.getBoundingBox().intersects(new net.minecraft.world.phys.AABB(cell))) continue;
                         if (placementHit(cell) == null) continue;
                         return cell.immutable();
@@ -1767,7 +1866,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         ItemEntity best = null;
         for (var entry : drops.pendingDrops.entrySet()) {
             var pending = entry.getValue();
-            if (pending.excluded || !isLoaded(pending.origin) || matchesGatherBlock(pending.origin, gatherSource)) continue;
+            if (pending.abandonedUnsafe || !isLoaded(pending.origin) || matchesGatherBlock(pending.origin, gatherSource)) continue;
             if (!(client.level.getEntity(entry.getKey()) instanceof ItemEntity item) || !item.isAlive()
                     || !isLoaded(item.blockPosition()) || !itemId.equals(ClientCraftingExecutor.itemIdOf(item.getItem()))) continue;
             if (entry.getKey().equals(routedDrop)) return item;
@@ -1782,7 +1881,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         boolean falling = !item.onGround() && !item.isInWater() && client.level.getGameTime() < pending.landingUntil;
         if (nativeNav.isActive()) {
             if (touching || falling || pending.destination == null || item.position().distanceToSqr(pending.destination) > 1) {
-                nativeNav.cancelSafe("GOAL_PICKUP_CHANGED");
+                nativeNav.cancelSafe(touching ? "PICKUP_TOUCHED" : falling ? "PICKUP_DROP_FALLING" : "PICKUP_DROP_MOVED");
             } else if (nativeNav.tick(tick) == NativeBaritoneNavigator.Result.MOVING) {
                 idleTracker.active(tick);
                 return StepTickResult.RUNNING;
@@ -1792,7 +1891,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         if (touching) {
             if (pending.touchUntil == 0) pending.touchUntil = tick + 20;
             idleTracker.idle(tick, IdleReason.PICKUP_VANILLA_DELAY, "gather_touch");
-            if (tick >= pending.touchUntil) pending.excluded = true;
+            if (tick >= pending.touchUntil) return StepTickResult.failed("PICKUP_CONTACT_UNCONFIRMED");
             return StepTickResult.RUNNING;
         }
         if (falling) {
@@ -1803,12 +1902,17 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         pending.touchUntil = 0;
         if (pending.attempts < 2) {
             var goals = PickupTerrain.goals(client, item);
+            if (!goals.isEmpty()) {
+                goals = goals.stream().filter(p -> new GoalNavWorldAccess().isWithinTravelBounds(blockPos(p))).toList();
+                if (goals.isEmpty()) return StepTickResult.failed(ExecutionBounds.reject(
+                        "PICKUP_OUTSIDE_TRAVEL_BOUNDS", world.recordedHome(), item.blockPosition()));
+            }
             BlockPos departure = client.player.blockPosition();
             boolean protect = configSupplier.get().protectStructures();
             var descentPlan = PickupDescentPolicy.evaluate(
                     client, protection, protect, world.hasHostileThreat(),
                     departure, goals,
-                    cell -> isLoaded(cell) && !protection.isProtectedForTravel(cell)
+                    cell -> isLoaded(cell) && ExecutionBounds.contains(world.recordedHome(), cell) && !protection.isProtectedForTravel(cell)
                             && PickupTerrain.walkable(client, toPoint(cell)),
                     cell -> clear(toPoint(cell)));
             if (!descentPlan.allowsDescent()) {
@@ -1817,7 +1921,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
                         null, descentPlan.reason(),
                         "player=" + departure.toShortString() + ",drop=" + item.blockPosition().toShortString(),
                         List.of());
-                pending.excluded = true;
+                pending.abandonedUnsafe = true;
                 return StepTickResult.RUNNING;
             }
             Point playerCell = toPoint(departure);
@@ -1845,7 +1949,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
                     scaffoldReturnStartedTick = 0;
                 }
             } else {
-                pending.excluded = true;
+                return StepTickResult.failed(nativeNav.lastFailure() == null ? "PICKUP_PATH_REJECTED" : nativeNav.lastFailure());
             }
             return StepTickResult.RUNNING;
         }
@@ -1855,7 +1959,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
                 && startExcavation(source, tick, item.blockPosition())) {
             pending.excavations++;
         } else {
-            pending.excluded = true;
+            return StepTickResult.failed("PICKUP_RETRY_EXHAUSTED");
         }
         return StepTickResult.RUNNING;
     }
@@ -1869,6 +1973,9 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
             activeDescentPlan = null;
             return StepTickResult.RUNNING;
         }
+        if (gatherOwner == null || !gatherOwner.equals(tokenSupplier.get())
+                || !ExecutionBounds.contains(world.recordedHome(), client.player.blockPosition()))
+            return StepTickResult.failed("SCAFFOLD_CONTEXT_LOST");
         if (scaffoldReturnStartedTick == 0) scaffoldReturnStartedTick = tick;
         if (tick - scaffoldReturnStartedTick > 160) {
             activeDescentPlan = null;
@@ -1876,7 +1983,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         }
         BlockPos playerPos = client.player.blockPosition();
         if (playerPos.getY() >= activeDescentPlan.departureY() && client.player.onGround()) {
-            cleanupTemporaryScaffoldBlocks(tick);
+            recordTemporaryScaffoldBlocks(tick);
             activeDescentPlan = null;
             return StepTickResult.RUNNING;
         }
@@ -1919,7 +2026,8 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         // Step 3: jump-place a disposable solid block beneath feet and record it in temporaryPlacedBlocks.
         int slot = PickupDescentPolicy.findHotbarScaffoldSlot(client);
         if (slot < 0) {
-            activeDescentPlan = null;
+            if (crafting.selectOrSwapToHotbar(PickupDescentPolicy::isDisposableScaffold, 7) < 0)
+                return StepTickResult.failed("SCAFFOLD_UNAVAILABLE");
             return StepTickResult.RUNNING;
         }
         if (client.player.getInventory().getSelectedSlot() != slot) {
@@ -1934,7 +2042,9 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         int targetPlaceY = (int) Math.floor(client.player.getY() - 1.0);
         BlockPos placeAt = new BlockPos(col.getX(), targetPlaceY, col.getZ());
         BlockPos support = placeAt.below();
-        if (client.player.getY() >= placeAt.getY() + 1.01
+        if (gatherOwner.equals(tokenSupplier.get()) && ExecutionBounds.contains(world.recordedHome(), placeAt)
+                && client.level.getWorldBorder().isWithinBounds(placeAt) && client.player.mayBuild()
+                && client.player.getY() >= placeAt.getY() + 1.01
                 && client.level.getBlockState(placeAt).canBeReplaced()
                 && client.level.getBlockState(support).isFaceSturdy(client.level, support, Direction.UP)
                 && !protection.inspectHarvestTarget(placeAt, configSupplier.get().protectStructures()).protectedCell()) {
@@ -1947,7 +2057,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         return StepTickResult.RUNNING;
     }
 
-    private void cleanupTemporaryScaffoldBlocks(long tick) {
+    private void recordTemporaryScaffoldBlocks(long tick) {
         if (temporaryPlacedBlocks.isEmpty()) return;
         boolean protect = configSupplier.get().protectStructures();
         // Best-effort tracking log; leave blocks intact if player stands on them or out of reach.
@@ -2151,7 +2261,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         @Override
         public boolean isWithinTravelBounds(BlockPos pos) {
             BlockPos home = world.recordedHome();
-            if (home != null && horizontalDistanceSq(pos, home) > MAX_HOME_DISTANCE * MAX_HOME_DISTANCE) return false;
+            if (!ExecutionBounds.contains(home, pos)) return false;
             if (originAnchor == null || returningToVerifiedTable) return true;
             return withinHorizontalRadius(pos, searchRadius + 8);
         }

@@ -15,6 +15,13 @@ abstract class C4AttackRetentionMixin {
         if (!playerAttacking && MinecraftAiCoreClient.retainC4Break()) callback.cancel();
     }
 
+    // A held Guard use key must sustain eating but must never click the workstation
+    // on the frame in which vanilla finishes eating. Physical input still takes priority.
+    @Inject(method = "startUseItem", at = @At("HEAD"), cancellable = true)
+    private void mcaicore$preventGuardReopen(CallbackInfo callback) {
+        if (MinecraftAiCoreClient.guardOwnsFoodUse()) callback.cancel();
+    }
+
     // Baritone can bypass vanilla's screen check while pathing. Its movement input and
     // block controller tick separately from this vanilla gameplay keybinding dispatch.
     @Inject(method = "handleKeybinds", at = @At("HEAD"), cancellable = true)

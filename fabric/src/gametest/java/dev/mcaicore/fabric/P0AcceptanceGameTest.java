@@ -239,10 +239,9 @@ public final class P0AcceptanceGameTest implements FabricClientGameTest {
             LOG.info("P01_EXIT {} phase={} reason={} lease={} confirmedDelta={} owned={} home={} player={} active={}",
                     scenario, state.phase(), state.reason(), snap.lastTaskOutcome(), snap.lastTaskConfirmedDelta(),
                     owned, home, c.player.blockPosition(), snap.activeTaskId() != null);
-            // The generic task lease uses the oak ledger. A client goal is not a provenance claim.
             if (taskId == null || !taskId.equals(snap.lastTaskId()) || snap.activeTaskId() != null
-                    || (snap.lastTaskOutcome() != TaskOutcome.COMPLETED_UNCONFIRMED
-                        && snap.lastTaskOutcome() != TaskOutcome.COMPLETED_CONFIRMED)
+                    || snap.lastTaskOutcome() != TaskOutcome.COMPLETED_CONFIRMED
+                    || !Integer.valueOf(amount).equals(snap.lastTaskConfirmedDelta())
                     || state.phase() != Phase.SUCCEEDED || !"GOAL_REACHED_AT_HOME".equals(state.reason())
                     || state.targetCount() != amount || state.currentCount() != amount || owned != amount
                     || !home.equals(core.recordedMissionHome()) || !home.equals(c.player.blockPosition())

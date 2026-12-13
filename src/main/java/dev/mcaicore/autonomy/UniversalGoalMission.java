@@ -30,12 +30,20 @@ public final class UniversalGoalMission {
     public static final int MAX_SEARCH_RADIUS = 48;
     private static final int GUARD_CLEAR_TICKS = 20;
     private static final int MAX_SUSPENDED_TICKS = 2400;
+    private static final int OUTPUT_SYNC_TICKS = 20;
 
     public enum Phase { IDLE, PLANNING, EXECUTING, RETURNING_HOME, SUSPENDED, SUCCEEDED, FAILED, CANCELLED }
 
     public enum StepOutcome { RUNNING, STEP_COMPLETED, REPLAN_NEEDED, FAILED }
 
-    public record StepTickResult(StepOutcome outcome, String detail) {
+    public record StepTickResult(StepOutcome outcome, String detail, int pendingOutput) {
+        public StepTickResult(StepOutcome outcome, String detail) { this(outcome, detail, 0); }
+
+        /** Only after transferring a matching result. A timeout alone carries no evidence. */
+        public static StepTickResult replanAfterTransfer(String why, int amount) {
+            if (amount <= 0) throw new IllegalArgumentException("Invalid transferred amount");
+            return new StepTickResult(StepOutcome.REPLAN_NEEDED, why, amount);
+        }
         public static final StepTickResult RUNNING = new StepTickResult(StepOutcome.RUNNING, null);
         public static final StepTickResult COMPLETED = new StepTickResult(StepOutcome.STEP_COMPLETED, null);
         public static StepTickResult replan(String why) { return new StepTickResult(StepOutcome.REPLAN_NEEDED, why); }
@@ -60,6 +68,7 @@ public final class UniversalGoalMission {
         default Map<String, Integer> planningInventorySnapshot() { return inventorySnapshot(); }
         default void beginMission() { }
         boolean hasNearbyCraftingTable();
+        default boolean hasNearbyFurnace() { return false; }
         default Predicate<ItemRecipe.GatherSource> availableSources(int radius) { return source -> true; }
         default StepTickResult initializeHome(long tick) { return StepTickResult.COMPLETED; }
         default StepTickResult exploreForSources(int radius, long tick) {
@@ -92,7 +101,13 @@ public final class UniversalGoalMission {
     private String reason;
     private boolean stepStarted;
     private boolean homeInitialized;
-    private boolean targetAcquisitionConfirmed;
+    private UUID missionId;
+    private int requiredOutput;
+    private int correlatedOutput;
+    private int stepStartCount;
+    private int pendingTransfer;
+    private long outputDeadline;
+    private String pendingReplan;
     private boolean planningAfterExploration;
     private long safetyClearSince;
     private long suspendedAt;
@@ -165,7 +180,7 @@ public final class UniversalGoalMission {
         if (!Objects.equals(requestedSession, snapshot.sessionId())) { feedback.accept("SESSION_MISMATCH"); return false; }
 
         PlanResult plan = planner.plan(normalized, desiredTotalCount,
-                actuator.planningInventorySnapshot(), actuator.hasNearbyCraftingTable(), actuator.availableSources(clampedRadius));
+                actuator.planningInventorySnapshot(), actuator.hasNearbyCraftingTable(), actuator.hasNearbyFurnace(), actuator.availableSources(clampedRadius));
         if (!plan.ok() && !missingObservedSource(plan)) {
             feedback.accept(plan.failureReason());
             return false;
@@ -184,6 +199,11 @@ public final class UniversalGoalMission {
         targetItem = plan.targetItem();
         targetCount = plan.targetCount();
         searchRadius = clampedRadius;
+        missionId = UUID.randomUUID();
+        requiredOutput = Math.max(1, targetCount - ownedTarget());
+        correlatedOutput = pendingTransfer = 0;
+        pendingReplan = null;
+        outputDeadline = -1;
         if (!acquireLease(snapshot)) return false;
         Flight.plan("ResourceDependencyPlanner", "target", normalized, "count", targetCount,
                 "steps", plan.steps().size(), "resolved", plan.ok());
@@ -194,7 +214,6 @@ public final class UniversalGoalMission {
         stepStarted = false;
         reason = null;
         homeInitialized = false;
-        targetAcquisitionConfirmed = false;
         planningAfterExploration = false;
         phase = plan.ok() ? Phase.EXECUTING : Phase.PLANNING;
         return true;
@@ -202,8 +221,8 @@ public final class UniversalGoalMission {
 
     private boolean acquireLease(StatusSnapshot snapshot) {
         String nextTask = "goal-" + UUID.randomUUID();
-        var result = engine.startPrototypeOakTask(session, snapshot.controlEpoch(), nextTask,
-                Math.clamp(targetCount, 1, 64), searchRadius, CoreEngine.DiagnosticSource.GOAL);
+        var result = engine.startGoalLease(session, snapshot.controlEpoch(), nextTask,
+                targetItem, requiredOutput, searchRadius, missionId);
         if (!result.accepted()) {
             feedback.accept("ENGINE_" + result.rejection());
             return false;
@@ -216,7 +235,7 @@ public final class UniversalGoalMission {
 
     private boolean missingObservedSource(PlanResult plan) {
         return !plan.ok() && planner.plan(plan.targetItem(), plan.targetCount(),
-                actuator.planningInventorySnapshot(), actuator.hasNearbyCraftingTable(), source -> true).ok();
+                actuator.planningInventorySnapshot(), actuator.hasNearbyCraftingTable(), actuator.hasNearbyFurnace(), source -> true).ok();
     }
 
     /** A Guard transition has already revoked the lease and synchronously stopped its actuators. */
@@ -248,18 +267,17 @@ public final class UniversalGoalMission {
             cancel("CONTROL_REVOKED_WHILE_SUSPENDED");
             return;
         }
+        if (snapshot.activeWorldTick() - suspendedAt > MAX_SUSPENDED_TICKS) {
+            cancel("ENVIRONMENTAL_RECOVERY_TIMEOUT");
+            return;
+        }
         if (survivalBusy.getAsBoolean()) {
             Flight.event("Wait", "goal", "reason", "SURVIVAL_BUSY", "confirmation", false);
             safetyClearSince = -1;
-            suspendedAt = snapshot.activeWorldTick();
             return;
         }
         if (snapshot.owner() == ControlOwner.AGENT || snapshot.activeTaskId() != null) {
             cancel("REPLACED_WHILE_SUSPENDED");
-            return;
-        }
-        if (snapshot.activeWorldTick() - suspendedAt > MAX_SUSPENDED_TICKS) {
-            cancel("ENVIRONMENTAL_RECOVERY_TIMEOUT");
             return;
         }
         if (snapshot.owner() != ControlOwner.NONE || snapshot.paused() || !snapshot.inputReady()
@@ -283,7 +301,9 @@ public final class UniversalGoalMission {
         try {
             actuator.stop();
         } finally {
-            Flight.event("MissionEnded", "GOAL", "executor", "CANCELLED");
+            engine.forgetGoal(missionId);
+            Flight.event("MissionEnded", "GOAL", "executor", "CANCELLED", "reason", Flight.code(why),
+                    "mode", engine.provenanceMode(), "proof", CoreEngine.ProofLevel.UNCONFIRMED);
             phase = Phase.CANCELLED;
             reason = why;
             stepStarted = false;
@@ -336,12 +356,17 @@ public final class UniversalGoalMission {
             if (!homeInitialized) return;
         }
 
+        if (outputDeadline >= 0) {
+            reconcileOutput(now);
+            return;
+        }
+
         if (phase == Phase.RETURNING_HOME) {
             StepTickResult arrival = actuator.returnHome(now);
             if (arrival.outcome() == StepOutcome.STEP_COMPLETED) {
-                if (!targetAcquisitionConfirmed) {
+                if (!hasAcquisitionProof()) {
                     finish(Phase.FAILED, "TARGET_POSSESSION_WITHOUT_ACQUISITION_PROOF", TaskOutcome.PATH_FAILED);
-                } else if (actuator.inventorySnapshot().getOrDefault(targetItem, 0) >= targetCount) {
+                } else if (ownedTarget() >= targetCount) {
                     finish(Phase.SUCCEEDED, "GOAL_REACHED_AT_HOME", TaskOutcome.COMPLETED_CONFIRMED);
                 } else {
                     finish(Phase.FAILED, "GOAL_ITEM_LOST_BEFORE_HOME", TaskOutcome.PATH_FAILED);
@@ -355,10 +380,14 @@ public final class UniversalGoalMission {
         if (phase == Phase.PLANNING) {
             if (!planningAfterExploration) {
                 PlanResult plan = planner.plan(targetItem, targetCount, actuator.planningInventorySnapshot(),
-                        actuator.hasNearbyCraftingTable(), actuator.availableSources(searchRadius));
+                        actuator.hasNearbyCraftingTable(), actuator.hasNearbyFurnace(), actuator.availableSources(searchRadius));
                 if (plan.ok()) {
                     actuator.stop();
                     steps = plan.steps();
+                    if (steps.isEmpty() && !hasAcquisitionProof()) {
+                        finish(Phase.FAILED, "TARGET_POSSESSION_WITHOUT_ACQUISITION_PROOF", TaskOutcome.PATH_FAILED);
+                        return;
+                    }
                     phase = steps.isEmpty() ? Phase.RETURNING_HOME : Phase.EXECUTING;
                     if (phase == Phase.RETURNING_HOME) return;
                 } else {
@@ -390,6 +419,7 @@ public final class UniversalGoalMission {
 
             PlanStep current = steps.get(stepIndex);
             if (!stepStarted) {
+                if (targetItem.equals(current.outputItem())) stepStartCount = ownedTarget();
                 actuator.beginStep(current, searchRadius, now);
                 stepStarted = true;
             }
@@ -401,17 +431,29 @@ public final class UniversalGoalMission {
                     actuator.stop();
                     stepIndex++;
                     stepStarted = false;
-                    int afterHave = actuator.inventorySnapshot().getOrDefault(targetItem, 0);
-                    if (targetItem.equals(current.outputItem()) && afterHave >= targetCount) {
-                        targetAcquisitionConfirmed = true;
-                        phase = Phase.RETURNING_HOME;
-                        reason = "GOAL_ACQUIRED_RETURNING_HOME";
-                        return;
+                    if (targetItem.equals(current.outputItem())) {
+                        int after = ownedTarget();
+                        correlate(current.targetAmount(), after);
+                        if (after >= targetCount) {
+                            outputDeadline = now + OUTPUT_SYNC_TICKS;
+                            reconcileOutput(now);
+                            return;
+                        }
                     }
                     // Continue loop to begin next step on the same tick!
                 }
                 case REPLAN_NEEDED -> {
                     actuator.stop();
+                    // A client-side replan can race a delayed menu update. A transfer is
+                    // bounded by the step output and the observed gain since step start.
+                    if (targetItem.equals(current.outputItem()) && (res.pendingOutput() > 0
+                            || engine.verifiedGoalOutput(missionId) >= requiredOutput)) {
+                        pendingTransfer = Math.min(current.targetAmount(), res.pendingOutput());
+                        pendingReplan = res.detail() != null ? res.detail() : "STEP_REPLAN";
+                        outputDeadline = now + OUTPUT_SYNC_TICKS;
+                        reconcileOutput(now);
+                        return;
+                    }
                     if (!replan(res.detail() != null ? res.detail() : "STEP_REPLAN")) {
                         finish(Phase.FAILED, res.detail() != null ? res.detail() : "REPLAN_EXHAUSTED",
                                 TaskOutcome.PATH_FAILED);
@@ -427,11 +469,56 @@ public final class UniversalGoalMission {
         }
     }
 
+    private int ownedTarget() {
+        return actuator.inventorySnapshot().getOrDefault(targetItem, 0);
+    }
+
+    private boolean strict() {
+        return engine.provenanceMode() == CoreEngine.ProvenanceMode.STRICT_INTEGRATED;
+    }
+
+    private boolean hasAcquisitionProof() {
+        return strict() ? engine.verifiedGoalOutput(missionId) >= requiredOutput
+                : correlatedOutput >= requiredOutput;
+    }
+
+    private void correlate(int transferred, int after) {
+        int delta = Math.min(transferred, Math.max(0, after - stepStartCount));
+        correlatedOutput = Math.min(requiredOutput, correlatedOutput + delta);
+    }
+
+    private void reconcileOutput(long now) {
+        int after = ownedTarget();
+        if (now < outputDeadline && (after < targetCount || strict() && !hasAcquisitionProof())) {
+            Flight.event("Wait", "goal", "reason", "OUTPUT_REPLICATION", "confirmation", true);
+            return;
+        }
+        outputDeadline = -1;
+        if (pendingTransfer > 0) {
+            correlate(pendingTransfer, after);
+            pendingTransfer = 0;
+        }
+        if (after >= targetCount && hasAcquisitionProof()) {
+            // In integrated worlds an authoritative transfer can arrive on the replan tick.
+            if (strict()) correlatedOutput = requiredOutput;
+            phase = Phase.RETURNING_HOME;
+            reason = "GOAL_ACQUIRED_RETURNING_HOME";
+        } else if (after < targetCount && pendingReplan != null) {
+            String cause = pendingReplan;
+            pendingReplan = null;
+            if (!replan(cause)) finish(Phase.FAILED, cause, TaskOutcome.PATH_FAILED);
+        } else {
+            finish(Phase.FAILED, after < targetCount ? "GOAL_ITEM_LOST_BEFORE_HOME"
+                    : strict() ? "SERVER_PROOF_MISSING" : "TARGET_POSSESSION_WITHOUT_ACQUISITION_PROOF",
+                    TaskOutcome.PATH_FAILED);
+        }
+    }
+
     private boolean replan(String why) {
         if (replans >= MAX_REPLANS) return false;
         replans++;
         PlanResult next = planner.plan(targetItem, targetCount,
-                actuator.planningInventorySnapshot(), actuator.hasNearbyCraftingTable(), actuator.availableSources(searchRadius));
+                actuator.planningInventorySnapshot(), actuator.hasNearbyCraftingTable(), actuator.hasNearbyFurnace(), actuator.availableSources(searchRadius));
         if (!next.ok()) {
             reason = next.failureReason();
             return false;
@@ -439,6 +526,10 @@ public final class UniversalGoalMission {
         steps = next.steps();
         stepIndex = 0;
         stepStarted = false;
+        if (steps.isEmpty() && !hasAcquisitionProof()) {
+            finish(Phase.FAILED, "TARGET_POSSESSION_WITHOUT_ACQUISITION_PROOF", TaskOutcome.PATH_FAILED);
+            return true;
+        }
         if (steps.isEmpty()) phase = Phase.RETURNING_HOME;
         reason = "REPLAN:" + why;
         return true;
@@ -448,8 +539,23 @@ public final class UniversalGoalMission {
         try {
             actuator.stop();
         } finally {
-            engine.finishExternalTask(taskId, epoch, outcome, why);
-            Flight.event("MissionEnded", "GOAL", "executor", terminal, "reason", Flight.code(why));
+            boolean closed = terminal == Phase.SUCCEEDED
+                    ? engine.completeGoalAtHome(taskId, epoch, missionId, correlatedOutput)
+                    : engine.finishExternalTask(taskId, epoch, outcome, why);
+            var settled = engine.statusSnapshot();
+            if (!closed || !taskId.equals(settled.lastTaskId())) {
+                terminal = Phase.CANCELLED;
+                why = "CONTROL_REVOKED";
+            } else if (terminal == Phase.SUCCEEDED && settled.lastTaskOutcome()
+                    != (strict() ? TaskOutcome.COMPLETED_CONFIRMED : TaskOutcome.COMPLETED_HEURISTIC)) {
+                terminal = Phase.FAILED;
+                why = settled.lastTaskReason();
+            }
+            engine.forgetGoal(missionId);
+            Flight.event("MissionEnded", "GOAL", "executor", terminal, "reason", Flight.code(why),
+                    "mode", engine.provenanceMode(), "proof", closed ? engine.proofLevel() : "UNCONFIRMED",
+                    "credited", closed ? settled.lastTaskConfirmedDelta() : 0,
+                    "correlated", correlatedOutput, "item", targetItem, "required", requiredOutput);
             phase = terminal;
             reason = why;
             stepStarted = false;

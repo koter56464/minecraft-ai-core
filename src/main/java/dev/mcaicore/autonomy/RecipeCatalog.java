@@ -45,6 +45,21 @@ public final class RecipeCatalog {
         return DEFAULT;
     }
 
+    /** Vanilla furnace burn durations for the fuels offered by both autonomous executors. */
+    private static int burnTicks(String fuel) {
+        if (COAL.equals(fuel) || "minecraft:charcoal".equals(fuel)) return 1600;
+        if (fuel != null && (fuel.endsWith("_planks") || fuel.endsWith("_log"))) return 300;
+        throw new IllegalArgumentException("Unsupported furnace fuel " + fuel);
+    }
+
+    public static int fuelForBatch(String fuel, int items) {
+        return Math.ceilDiv(Math.max(0, items) * 200, burnTicks(fuel));
+    }
+
+    public static int smeltCapacity(String fuel, int fuelCount) {
+        return Math.max(0, fuelCount) * burnTicks(fuel) / 200;
+    }
+
     public static String normalizeItemId(String raw) {
         if (raw == null || raw.isBlank()) return null;
         String trimmed = raw.strip().toLowerCase(Locale.ROOT);
@@ -187,6 +202,7 @@ public final class RecipeCatalog {
                 List.of("minecraft:sugar_cane"), ToolTier.NONE, "ANY", false));
 
         addRecipe(recipes, ItemRecipe.smelting(IRON_INGOT, RAW_IRON, COAL));
+        addRecipe(recipes, ItemRecipe.smelting(IRON_INGOT, RAW_IRON, "minecraft:charcoal"));
         addRecipe(recipes, ItemRecipe.grid3x3("minecraft:diamond_pickaxe", 1,
                 DIAMOND, DIAMOND, DIAMOND,
                 null, STICK, null,

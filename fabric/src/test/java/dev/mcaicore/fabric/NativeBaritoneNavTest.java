@@ -668,6 +668,36 @@ final class NativeBaritoneNavTest {
         assertFalse(nav.isActive());
     }
 
+    @Test void taskCancellationCannotClaimGuardSettings() {
+        var settings = new FakeSettings();
+        var scope = new BaritoneSettingsScope(settings);
+        var port = new FabricBaritonePort(null, new FakeBaritoneEnv().baritone, scope, () -> true);
+        assertTrue(port.acquireNativeSettings(false));
+        port.cancelTaskNavigation();
+        assertEquals(BaritoneSettingsScope.Owner.NONE, scope.owner());
+        assertTrue(port.acquireGuardRouteSettings());
+        port.cancelTaskNavigation();
+        assertFalse(port.acquireNativeSettings(false));
+        assertFalse(settings.allowBreak || settings.allowPlace || settings.enterPortal);
+        port.releaseGuardSettingsOwnership();
+        assertTrue(settings.allowBreak && settings.allowPlace && settings.enterPortal);
+        assertTrue(port.acquireNativeSettings(false));
+        port.cancelTaskNavigation();
+    }
+
+    @Test void horizontalHomeBoundaryAndDropAccess() {
+        var anchor = new BlockPos(-500000, 15, 700000);
+        assertTrue(ExecutionBounds.contains(anchor, anchor.east(95).above(180)));
+        assertTrue(ExecutionBounds.contains(anchor, anchor.east(96)));
+        assertFalse(ExecutionBounds.contains(anchor, anchor.east(96).north()));
+        assertFalse(ExecutionBounds.contains(anchor, anchor.east(97)));
+        assertTrue(ExecutionBounds.possibleContact(anchor, anchor.east(97)));
+        assertFalse(ExecutionBounds.possibleContact(anchor, anchor.east(98)));
+        assertFalse(ExecutionBounds.possibleContact(anchor, anchor.east(97).north(2)));
+        assertTrue(NativeBaritoneNavigator.globalFailure("SETTINGS_OWNED_BY_GUARD"));
+        assertFalse(NativeBaritoneNavigator.globalFailure("NO_SAFE_GOAL"));
+    }
+
     @Test
     void travelBoundsAndProtectedWorldFailClosedBeforeAndDuringExecution() {
         var settings = new FakeSettings();

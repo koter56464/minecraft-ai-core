@@ -18,10 +18,11 @@ final class GatherDrops {
     static final int SPAWN_GRACE = 8;
     static final class Pending {
         final BlockPos origin;
-        final int preexisting;
+        int preexisting;
         int attempts, excavations;
         long landingUntil, touchUntil;
-        boolean excluded;
+        // Only a positively unsafe local descent may release the reservation.
+        boolean abandonedUnsafe;
         Vec3 destination;
 
         Pending(BlockPos origin, int preexisting, long now) {
@@ -95,7 +96,7 @@ final class GatherDrops {
         int count = stack.getCount();
         var link = pendingDrops.get(id);
         var receipt = take(id, count, amount);
-        if (receipt != null && amount > count && link.preexisting == 0 && !link.excluded) {
+        if (receipt != null && amount > count && link.preexisting == 0 && !link.abandonedUnsafe) {
             excess.add(new Excess(receipt, stack.copy(), bounds, amount - count));
         }
         return receipt;
@@ -103,25 +104,31 @@ final class GatherDrops {
 
     Receipt reconcileMerge(int uncredited, Predicate<BlockPos> broken) {
         try {
-            if (excess.size() != 1) return null;
-            var extra = excess.getFirst();
-            if (uncredited != extra.amount || !broken.test(extra.primary.origin)) return null;
-            UUID candidate = null;
-            // Same search box as vanilla ItemEntity.mergeWithNeighbours.
-            var area = extra.bounds.inflate(.5, 0, .5);
-            for (var entry : removed.entrySet()) {
-                var other = entry.getValue();
-                if (taken.contains(entry.getKey()) || other.stack.getCount() != extra.amount
-                        || !area.intersects(other.bounds)
-                        || !ItemEntity.areMergable(extra.stack, other.stack)) continue;
-                if (candidate != null) return null; // ambiguous
-                candidate = entry.getKey();
+            if (excess.isEmpty() || uncredited != excess.stream().mapToInt(Excess::amount).sum()) return null;
+            // Accept only complete, disjoint groups. Never choose a subset by matching sums.
+            Map<UUID, Integer> matched = new LinkedHashMap<>();
+            for (var extra : excess) {
+                if (!broken.test(extra.primary.origin)) return null;
+                int total = 0;
+                var area = extra.bounds.inflate(.5, 0, .5);
+                var origins = new java.util.HashSet<BlockPos>();
+                origins.add(extra.primary.origin);
+                for (var entry : removed.entrySet()) {
+                    var id = entry.getKey();
+                    var other = entry.getValue();
+                    if (taken.contains(id) || !area.intersects(other.bounds)
+                            || !ItemEntity.areMergable(extra.stack, other.stack)) continue;
+                    var link = pendingDrops.get(id);
+                    if (link == null || link.abandonedUnsafe || link.preexisting != 0
+                            || !origins.add(link.origin) || !broken.test(link.origin)
+                            || matched.put(id, other.stack.getCount()) != null) return null;
+                    total += other.stack.getCount();
+                }
+                if (total != extra.amount) return null;
             }
-            if (candidate == null) return null;
-            var link = pendingDrops.get(candidate);
-            if (link == null || link.excluded || link.preexisting != 0 || link.origin.equals(extra.primary.origin)
-                    || !broken.test(link.origin)) return null;
-            return take(candidate, extra.amount, extra.amount);
+            var origin = pendingDrops.get(matched.keySet().iterator().next()).origin;
+            matched.forEach((id, count) -> take(id, count, count));
+            return new Receipt(origin, uncredited);
         } finally {
             clearInterval();
         }
@@ -131,7 +138,10 @@ final class GatherDrops {
         Pending link = pendingDrops.get(id);
         if (link == null || amount <= 0 || count <= 0) return null;
         // A pre-existing stack may absorb a fresh drop. Never credit the old units.
-        int credited = Math.min(amount, count) - link.preexisting;
+        int units = Math.min(amount, count);
+        int foreign = Math.min(link.preexisting, units);
+        link.preexisting -= foreign;
+        int credited = units - foreign;
         if (amount >= count) {
             pendingDrops.remove(id);
             taken.add(id);

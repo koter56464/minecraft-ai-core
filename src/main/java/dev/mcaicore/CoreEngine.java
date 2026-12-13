@@ -161,6 +161,88 @@ public final class CoreEngine {
         return startExternalTask(sessionId, controlEpoch, commandId, taskId, targetBlockId, targetCount, maxRadius, false, false, DiagnosticSource.EXTERNAL);
     }
 
+    public enum ProvenanceMode { STRICT_INTEGRATED, HEURISTIC_MULTIPLAYER }
+    public enum ProofLevel { SERVER_VERIFIED, HEURISTIC_CLIENT_CORRELATED, UNCONFIRMED }
+
+    /** Read-only evidence. A stable goal ID is never an authority token. */
+    public interface GoalProofs {
+        void bind(UUID mission, Token lease, String item);
+        int verified(UUID mission);
+        void close(UUID mission);
+    }
+
+    private ProvenanceMode provenanceMode = ProvenanceMode.HEURISTIC_MULTIPLAYER;
+    private ProofLevel lastProof = ProofLevel.UNCONFIRMED;
+    private GoalProofs goalProofs;
+    private UUID goalId;
+    private int correlatedOutput;
+    private DiagnosticSource leaseSource;
+    private Token foodHandoff;
+    private Token unsettled;
+
+    public void configureProvenance(ProvenanceMode mode) {
+        if (hasExternalTask()) throw new IllegalStateException("Active lease");
+        provenanceMode = Objects.requireNonNull(mode);
+    }
+
+    public void configureGoalProofs(GoalProofs source) {
+        if (hasExternalTask()) throw new IllegalStateException("Active lease");
+        goalProofs = Objects.requireNonNull(source);
+    }
+
+    public ProvenanceMode provenanceMode() { return provenanceMode; }
+    boolean isActiveGoal() { return hasExternalTask() && leaseSource == DiagnosticSource.GOAL && goalId != null; }
+    public String proofLevel() { return lastProof.name(); }
+
+    /** A terminal drain may discard outstanding receipts before the next lease checks pending(). */
+    public void noteUnsettledReceipts(Token token) {
+        if (token != null && token.equals(currentToken())) unsettled = token;
+    }
+
+    /** Resume binds a fresh token to the original requested deficit, never to a later inventory guess. */
+    public CommandResult startGoalLease(String session, long expectedEpoch, String task,
+            String item, int deficit, int radius, UUID mission) {
+        Objects.requireNonNull(mission);
+        var result = startAutonomousLease(session, expectedEpoch, task, item, deficit, radius, DiagnosticSource.GOAL);
+        if (result.accepted()) {
+            goalId = mission;
+            if (provenanceMode == ProvenanceMode.STRICT_INTEGRATED && goalProofs != null) {
+                goalProofs.bind(mission, currentToken(), item);
+            }
+        }
+        return result;
+    }
+
+    public int verifiedGoalOutput(UUID mission) {
+        if (mission == null || !mission.equals(goalId) || !hasExternalTask() || leaseSource != DiagnosticSource.GOAL
+                || provenanceMode != ProvenanceMode.STRICT_INTEGRATED) return 0;
+        // The adapter aggregates the same server receipts across leases. Never sum the two streams.
+        return goalProofs == null ? confirmedDelta(external.active) : goalProofs.verified(mission);
+    }
+
+    public void forgetGoal(UUID mission) {
+        if (goalProofs != null && mission != null) goalProofs.close(mission);
+        if (Objects.equals(goalId, mission)) goalId = null;
+    }
+
+    /** Only the goal coordinator can attest client-correlated step output at HOME. */
+    public boolean completeGoalAtHome(String task, long taskEpoch, UUID mission, int correlated) {
+        if (taskEpoch != epoch || !matchesActiveTask(externalState(), task)
+                || mission == null || !mission.equals(goalId) || leaseSource != DiagnosticSource.GOAL) return false;
+        correlatedOutput = Math.max(0, Math.min(correlated, external.active.count));
+        return finishExternalTask(task, taskEpoch, TaskOutcome.COMPLETED_CONFIRMED, "GOAL_REACHED_AT_HOME");
+    }
+
+    /** Local actuators provide an output item, not a mineable block identifier. */
+    public CommandResult startAutonomousLease(String session, long expectedEpoch, String task,
+            String item, int count, int radius, DiagnosticSource source) {
+        if ((source != DiagnosticSource.GOAL && source != DiagnosticSource.FOOD)
+                || item == null || !item.matches("[a-z0-9_.-]+:[a-z0-9_./-]+")) {
+            return rejected(Rejection.REJECTED_INVALID_TARGET);
+        }
+        return startExternalTask(session, expectedEpoch, task, task, item, count, radius, true, false, source);
+    }
+
     public enum DiagnosticSource { EXTERNAL, C4, GOAL, FOOD }
 
     /** C4 drives selection, routing and fixed-block mining under the ordinary external lease. */
@@ -235,6 +317,14 @@ public final class CoreEngine {
         CommandResult error = validateExternal(Command.START, sessionId, controlEpoch, commandId, sequenced);
         if (error != null) return error;
         if (state.world.threatPresent()) return new CommandResult(Rejection.REJECTED_NOT_READY, true);
+        var prior = state.settling;
+        if (source == DiagnosticSource.FOOD && prior != null && prior.token().equals(foodHandoff)
+                && !strictSettle && !state.world.paused() && breakClear.getAsBoolean()
+                && state.receipts.pending(prior.token()) == 0) {
+            state.receipts.settleDecision(prior.token(), state.activeWorldTick, 0, "CLEAN_FOOD_HANDOFF");
+            state.settling = null;
+            foodHandoff = null;
+        }
         if (!previousTaskSettled(state, sequenced)) {
             return new CommandResult(Rejection.REJECTED_PREVIOUS_TASK_SETTLING, true);
         }
@@ -250,11 +340,16 @@ public final class CoreEngine {
                 || targetBlockId.equals("minecraft:cave_air") || targetBlockId.equals("minecraft:void_air")) {
             return rejected(Rejection.REJECTED_INVALID_TARGET);
         }
-        BlockValidationPort.Block block = state.blocks.lookup(targetBlockId);
-        if (block == null || block.isAir() || !Float.isFinite(block.destroySpeed()) || block.destroySpeed() < 0) {
+        boolean itemLease = prototype && (source == DiagnosticSource.GOAL || source == DiagnosticSource.FOOD);
+        BlockValidationPort.Block block = itemLease ? null : state.blocks.lookup(targetBlockId);
+        if (!itemLease && (block == null || block.isAir() || !Float.isFinite(block.destroySpeed()) || block.destroySpeed() < 0)) {
             return rejected(Rejection.REJECTED_INVALID_TARGET);
         }
-        String targetItemId = blank(block.targetItemId()) ? targetBlockId : block.targetItemId();
+        leaseSource = source;
+        goalId = null;
+        correlatedOutput = 0;
+        unsettled = null;
+        String targetItemId = itemLease || blank(block.targetItemId()) ? targetBlockId : block.targetItemId();
         Map<String, Integer> initial = beginTask(targetItemId, targetCount, 0, prototype ? Status.RUNNING : Status.PLANNING,
                 !sequenced);
         sequenceTask = sequenced;
@@ -263,7 +358,7 @@ public final class CoreEngine {
                 state.activeWorldTick, initial.getOrDefault(targetItemId, 0), report().confirmedTargetCount());
         if (Flight.enabled()) Flight.event("LeaseBound", source.name(), "task", taskId,
                 "token", new Token(this.taskId, epoch), "leaseCount", targetCount, "radius", maxRadius,
-                "sequence", sequenced);
+                "sequence", sequenced, "item", targetItemId, "mode", provenanceMode);
         try {
             if (!prototype) state.baritone.startMine(targetBlockId, maxRadius);
         } catch (RuntimeException failure) {
@@ -430,6 +525,7 @@ public final class CoreEngine {
             } finally {
                 state.resetSession(sessionId);
                 strictSettle = false;
+                lastProof = ProofLevel.UNCONFIRMED;
                 state.world = reading;
             }
             return;
@@ -569,6 +665,8 @@ public final class CoreEngine {
         ExternalTaskState state = externalState();
         if (taskEpoch != epoch || !matchesActiveTask(state, taskId)) return false;
         Objects.requireNonNull(outcome, "outcome");
+        // Derived only from witnessed autonomous output. A caller cannot assert this outcome.
+        if (outcome == TaskOutcome.COMPLETED_HEURISTIC) return false;
         if (outcome == TaskOutcome.CANCELLED_BY_GUARD) {
             acquireSurvivalGuard(reason);
             return true;
@@ -610,8 +708,32 @@ public final class CoreEngine {
                         terminal = TaskOutcome.COMPLETED_UNCONFIRMED;
                         terminalReason = "SESSION_PROOF_UNAVAILABLE";
                     }
-                    if (!sequenced && (outcome == TaskOutcome.COMPLETED_CONFIRMED
-                            || outcome == TaskOutcome.COMPLETED_UNCONFIRMED)) {
+                    lastProof = ProofLevel.UNCONFIRMED;
+                    boolean completed = outcome == TaskOutcome.COMPLETED_CONFIRMED
+                            || outcome == TaskOutcome.COMPLETED_UNCONFIRMED;
+                    if (leaseSource == DiagnosticSource.GOAL) {
+                        delta = Math.min(task.count, verifiedGoalOutput(goalId));
+                        if (completed) {
+                            if (correlatedOutput < task.count || !"GOAL_REACHED_AT_HOME".equals(reason)
+                                    || leaseExpired(external)) {
+                                terminal = TaskOutcome.COMPLETED_UNCONFIRMED;
+                                terminalReason = "GOAL_OUTPUT_UNCONFIRMED";
+                            } else if (provenanceMode == ProvenanceMode.HEURISTIC_MULTIPLAYER) {
+                                terminal = TaskOutcome.COMPLETED_HEURISTIC;
+                                lastProof = ProofLevel.HEURISTIC_CLIENT_CORRELATED;
+                            } else if (delta >= task.count) {
+                                terminal = TaskOutcome.COMPLETED_CONFIRMED;
+                                lastProof = ProofLevel.SERVER_VERIFIED;
+                            } else {
+                                terminal = TaskOutcome.COMPLETED_UNCONFIRMED;
+                                terminalReason = "SERVER_PROOF_MISSING";
+                            }
+                        }
+                    } else if (leaseSource == DiagnosticSource.FOOD && completed) {
+                        // This is a nutritional reserve, not a counted mining drop.
+                        terminal = TaskOutcome.COMPLETED_UNCONFIRMED;
+                        delta = 0;
+                    } else if (!sequenced && completed) {
                         if (delta >= task.count) {
                             terminal = TaskOutcome.COMPLETED_CONFIRMED;
                             terminalReason = "CONFIRMED_DROPS";
@@ -620,11 +742,17 @@ public final class CoreEngine {
                             if (outcome == TaskOutcome.COMPLETED_CONFIRMED) terminalReason = "UNCONFIRMED_DROPS";
                         }
                     }
+                    if (terminal == TaskOutcome.COMPLETED_CONFIRMED && provenanceMode == ProvenanceMode.STRICT_INTEGRATED)
+                        lastProof = ProofLevel.SERVER_VERIFIED;
                     external.last = new ExternalTaskState.Finished(task.id, terminal,
                             blank(terminalReason) ? terminal.name() : terminalReason, task.mined, delta);
                     if (Flight.enabled()) Flight.event("LeaseEnded", "engine", "executor", terminal,
-                            "reason", Flight.code(terminalReason), "credited", delta);
+                            "reason", Flight.code(terminalReason), "credited", delta, "correlated", correlatedOutput,
+                            "proof", lastProof, "mode", provenanceMode, "item", targetItem);
                     external.active = null;
+                    foodHandoff = leaseSource == DiagnosticSource.GOAL && terminal == TaskOutcome.CANCELLED_BY_STOP
+                            && "SURVIVAL_FOOD_PREEMPT".equals(terminalReason) && !token.equals(unsettled)
+                            && external.receipts.pending(token) == 0 ? token : null;
                     if (sequenced) strictSettle = true;
                     if (sequenced || switch (terminal) {
                         case CANCELLED_BY_HUMAN, CANCELLED_BY_GUARD, CANCELLED_BY_STOP,

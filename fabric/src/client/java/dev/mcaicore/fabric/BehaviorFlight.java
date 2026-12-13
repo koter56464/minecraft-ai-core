@@ -23,7 +23,8 @@ final class BehaviorFlight implements Flight.Sink {
     private long plannedBlock, lastRule;
     private net.minecraft.world.phys.Vec3 lastPosition;
     private net.minecraft.core.BlockPos lastMiningTarget;
-    private long lastMiningTick = -1;
+    private long lastStopTick = -1;
+    private double lastFailureDistance;
     private int switches;
     private double distance;
     private String movementReason;
@@ -38,7 +39,7 @@ final class BehaviorFlight implements Flight.Sink {
     void open(AiCoreConfig config) {
         journal.start();
         Flight.attach(this);
-        Flight.event("RunStarted", "NavFlightRecorder", "baseline", "8a4e891", "minecraft", "26.3",
+        Flight.event("RunStarted", "NavFlightRecorder", "baseline", "e77ffc5", "minecraft", "26.3",
                 "baritone", "5bb372ef", "policy", 1, "autonomy", config.autonomyEnabled(),
                 "background", config.backgroundAutonomy(), "protection", config.protectStructures(),
                 "autoEat", config.autoEatEnabled());
@@ -163,7 +164,11 @@ final class BehaviorFlight implements Flight.Sink {
                 attacks.clear();
                 drops.clear();
                 lastMiningTarget = null;
-                lastMiningTick = -1;
+                lastStopTick = -1;
+                lastPosition = null;
+                lastFailureDistance = 0;
+                previousFailure = null;
+                repeats = 0;
                 switches = 0;
                 distance = 0;
                 movementReason = null;
@@ -191,17 +196,23 @@ final class BehaviorFlight implements Flight.Sink {
                     if ("purpose".equals(fields[i])) movementReason = Flight.code(String.valueOf(fields[i + 1]));
             }
             if (kind.equals("RouteCancelled")) movementReason = null;
+            if (task != 0 && kind.equals("Prediction") && source.equals("outgoing")
+                    && fields.length >= 2 && "STOP_DESTROY_BLOCK".equals(String.valueOf(fields[1]))) {
+                if (lastStopTick >= 0) Flight.event("ActionSpan", "mining",
+                        "previousStopTick", lastStopTick, "stopTick", tick, "stopToStopTicks", tick - lastStopTick);
+                lastStopTick = tick;
+            }
             if (kind.equals("DecisionPlanned") && fields.length >= 2
-                    && fields[1] instanceof net.minecraft.core.BlockPos block
-                    && (source.endsWith(".clickBlock") || source.endsWith(".onPlayerDamageBlock"))) {
-                if (source.endsWith(".clickBlock") && lastMiningTarget != null) {
-                    Flight.event("ActionSpan", "mining", "previousActionTick", lastMiningTick,
-                            "nextActionTick", tick, "gapTicks", tick - lastMiningTick);
-                    if (!lastMiningTarget.equals(block)) Flight.event("TargetSwitch", "mining",
-                            "from", lastMiningTarget, "to", block, "count", ++switches);
-                }
-                lastMiningTick = tick;
+                    && fields[1] instanceof net.minecraft.core.BlockPos block && source.endsWith(".clickBlock")) {
+                if (lastStopTick >= 0) Flight.event("ActionSpan", "mining",
+                        "previousStopTick", lastStopTick, "clickTick", tick, "breakToClickTicks", tick - lastStopTick);
+                if (lastMiningTarget != null && !lastMiningTarget.equals(block)) Flight.event("TargetSwitch", "mining",
+                        "from", lastMiningTarget, "to", block, "count", ++switches);
                 lastMiningTarget = block.immutable();
+            }
+            if (kind.equals("Receipt") || kind.equals("Reconciled") || kind.equals("LeaseEnded")) {
+                previousFailure = null;
+                repeats = 0;
             }
             if (kind.equals("LeaseEnded") && "GOAL".equals(leaseSource)) goalEnd = seq + 1;
             if (kind.equals("MissionEnded") && source.equals("GOAL")) parent = goalEnd;
@@ -297,8 +308,10 @@ final class BehaviorFlight implements Flight.Sink {
             if (kind.equals("RouteCancelled")) route = routeStart = 0;
             if (kind.equals("ActionEnded") || kind.equals("ActionDenied")) action = 0;
             if (kind.equals("RouteCancelled") && fields.length >= 2 && fields[1] instanceof String reason
-                    && !reason.equals("ARRIVED_VERIFIED")) {
-                repeats = reason.equals(previousFailure) && tick - lastFailure < 200 ? repeats + 1 : 1;
+                    && !reason.equals("ARRIVED_VERIFIED") && !reason.equals("PICKUP_TOUCHED")) {
+                repeats = reason.equals(previousFailure) && tick - lastFailure < 200
+                        && distance - lastFailureDistance < .25 ? repeats + 1 : 1;
+                lastFailureDistance = distance;
                 previousFailure = reason;
                 lastFailure = tick;
                 if (repeats == 3) Flight.linked("Incident", "routeLoop", id, "reason", reason);

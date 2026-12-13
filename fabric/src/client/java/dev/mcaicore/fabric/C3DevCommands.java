@@ -36,6 +36,8 @@ final class C3DevCommands {
     private Pending immediate;
     private Runnable openGuiAction = () -> { };
     private BiFunction<GoalRequest, FabricClientCommandSource, String> goalHandler;
+    private Function<String, String> homeHandler;
+    void setHomeHandler(Function<String, String> fn) { homeHandler = fn; }
     private Function<String, String> planHandler;
     private Function<String, String> protectHandler;
     private Supplier<String> knowledgeHandler;
@@ -71,6 +73,9 @@ final class C3DevCommands {
                 openGuiAction.run();
                 return 1;
             }));
+            root.then(literal("home")
+                    .then(literal("set").executes(ctx -> runInfoCommand(homeHandler, "set", ctx.getSource())))
+                    .then(literal("status").executes(ctx -> runInfoCommand(homeHandler, "status", ctx.getSource()))));
             root.then(literal("goal")
                     .then(argument("args", StringArgumentType.greedyString()).executes(ctx ->
                             submitGoal(StringArgumentType.getString(ctx, "args"), ctx.getSource()))));

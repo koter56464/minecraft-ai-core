@@ -110,9 +110,9 @@ public final class FabricWorldPort implements GuardPort {
     private String lastDiagnosticLine = "";
     private BlockPos home;
     private BlockPos safeAnchor;
-    private Runnable onPreemptNativeNav = () -> { };
+    private Runnable onCancelNativeNav = () -> { };
     private Runnable onGuardReleased = () -> { };
-    private BooleanSupplier acquireHostileRetreatScope = () -> false;
+    private BooleanSupplier acquireGuardRouteScope = () -> false;
 
     public FabricWorldPort(Minecraft client, IBaritone baritone, BaritonePauseProcess pause) {
         this(client, baritone, pause, () -> AiCoreConfig.defaults().withBackgroundAutonomy(false).withOpenScreenAutonomy(false));
@@ -134,12 +134,12 @@ public final class FabricWorldPort implements GuardPort {
     }
 
     void onNativeNavLifecycle(Runnable preemptNativeNav, Runnable guardReleased) {
-        this.onPreemptNativeNav = preemptNativeNav != null ? preemptNativeNav : () -> { };
+        this.onCancelNativeNav = preemptNativeNav != null ? preemptNativeNav : () -> { };
         this.onGuardReleased = guardReleased != null ? guardReleased : () -> { };
     }
 
-    void onHostileRetreatScope(BooleanSupplier acquire) {
-        acquireHostileRetreatScope = acquire;
+    void onGuardRouteScope(BooleanSupplier acquire) {
+        acquireGuardRouteScope = acquire;
     }
 
     /** Called on disconnect and every level transition, even when reusing CoreEngine. */
@@ -164,6 +164,13 @@ public final class FabricWorldPort implements GuardPort {
         }
         if (dimensionChanged) clearLevelReferences();
         else clearLifeReferences();
+    }
+
+    void onSpatialDiscontinuity(boolean guardActive) {
+        if (guardActive || guardRouteIssued) stopAllMovement();
+        safeAnchor = null;
+        returnRequested = false;
+        clearLifeReferences();
     }
 
     private void clearLevelReferences() {
@@ -507,7 +514,7 @@ public final class FabricWorldPort implements GuardPort {
     }
 
     @Override public void stopTaskMovement() {
-        onPreemptNativeNav.run();
+        onCancelNativeNav.run();
         releaseSwimUpOverride();
         long call3 = Flight.attempt("FabricWorldPort.setPaused", "paused", false);
         pause.setPaused(false);
@@ -527,7 +534,6 @@ public final class FabricWorldPort implements GuardPort {
     }
 
     @Override public void resumeOrReplanTaskMovement() {
-        onGuardReleased.run();
         releaseSwimUpOverride();
         releaseFoodUseKey();
         long call5 = Flight.attempt("FabricWorldPort.setPaused", "paused", false);
@@ -537,7 +543,7 @@ public final class FabricWorldPort implements GuardPort {
             // Never let a finished rescue goal continue under TASK ownership.
             cancelBaritoneRoute("guard_release_cancel_rescue");
         }
-        LOG.warn("MCAICORE route_replan_blocked stage_c_executor_missing");
+        onGuardReleased.run();
         guardRouteIssued = false;
         retreatRouteActive = false;
         rescueRouteActive = false;
@@ -556,7 +562,7 @@ public final class FabricWorldPort implements GuardPort {
         try {
             try {
                 try {
-                    onPreemptNativeNav.run();
+                    onCancelNativeNav.run();
                     releaseSwimUpOverride();
                 } finally {
                     releaseFoodUseKey();
@@ -835,11 +841,8 @@ public final class FabricWorldPort implements GuardPort {
     }
 
     private boolean startHostileRoute(BlockPos destination, boolean blast) {
-        if (!acquireHostileRetreatScope.getAsBoolean()) {
-            traceThreat("reject", "settings_scope");
-            return false;
-        }
         requestGuardRoute(destination);
+        if (!guardRouteIssued) return false;
         retreatRouteActive = true;
         blastRoute = blast;
         routeStarted = threats.tick();
@@ -956,6 +959,10 @@ public final class FabricWorldPort implements GuardPort {
 
     private void requestGuardRoute(BlockPos destination) {
         if (destination == null || guardRouteIssued) return;
+        if (!acquireGuardRouteScope.getAsBoolean()) {
+            Flight.event("RouteRejected", "guard", "reason", "UNSAFE_SETTINGS");
+            return;
+        }
         // Home/anchor is never assumed safe across dimensions; this skeleton
         // resets and revalidates anchors on world transitions in the entrypoint.
         long call12 = Flight.attempt("FabricWorldPort.setPaused", "paused", false);
@@ -1091,7 +1098,7 @@ public final class FabricWorldPort implements GuardPort {
             baritone.getInputOverrideHandler().clearAllKeys();
             Flight.returned("FabricWorldPort.clearAllKeys", call17);
         }
-        Flight.event("RouteCancelled", "guard", "reason", Flight.code(reason));
+        Flight.event("RouteCancelled", "guard", "reason", Flight.code(reason.toUpperCase(java.util.Locale.ROOT)));
         LOG.info("MCAICORE route_cancelled reason={}", reason);
     }
 
@@ -1111,7 +1118,7 @@ public final class FabricWorldPort implements GuardPort {
             baritone.getInputOverrideHandler().clearAllKeys();
             Flight.returned("FabricWorldPort.clearAllKeys", call20);
         }
-        Flight.event("RouteCancelled", "guard", "reason", Flight.code(reason));
+        Flight.event("RouteCancelled", "guard", "reason", Flight.code(reason.toUpperCase(java.util.Locale.ROOT)));
         LOG.info("MCAICORE route_cancelled reason={}", reason);
     }
 
@@ -1343,6 +1350,10 @@ public final class FabricWorldPort implements GuardPort {
         long call24 = Flight.attempt("FabricWorldPort.hold");
         foodUse.hold(client.options.keyUse::setDown);
         Flight.returned("FabricWorldPort.hold", call24);
+    }
+
+    boolean ownsFoodInput() {
+        return guiFoodUser != null && guiFoodUser == client.player;
     }
 
     private void releaseFoodUseKey() {

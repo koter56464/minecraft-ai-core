@@ -86,6 +86,11 @@ final class FabricBaritonePort implements BaritonePort, NativeBaritoneNavigator.
         return settingsScope;
     }
 
+    void cancelTaskNavigation() {
+        if (nativeIssued) cancelNativeGoal(true, "TASK_PREEMPT");
+        if (settingsScope != null) settingsScope.restoreIfOwnedByC4();
+    }
+
     void preemptNativeForGuard() {
         if (nativeIssued) {
             cancelNativeGoal(true, "GUARD_PREEMPT");
@@ -101,9 +106,9 @@ final class FabricBaritonePort implements BaritonePort, NativeBaritoneNavigator.
         }
     }
 
-    boolean acquireHostileRetreatSettings() {
-        if (!isClientThread()) throw new IllegalStateException("Hostile retreat must run on the client thread");
-        return scope().acquireForHostileRetreat();
+    boolean acquireGuardRouteSettings() {
+        if (!isClientThread()) throw new IllegalStateException("Guard traversal must run on the client thread");
+        return scope().acquireForGuardTraversal();
     }
 
     void applyUserSprintSettings(BaritoneSettingsScope.SprintSettings sprintSettings) {

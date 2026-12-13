@@ -1,6 +1,8 @@
 package dev.mcaicore.fabric.mixin;
 
 import dev.mcaicore.fabric.server.BreakOrigin;
+import dev.mcaicore.fabric.server.MenuOrigin;
+import net.minecraft.network.protocol.game.ServerboundContainerClickPacket;
 import dev.mcaicore.fabric.server.IntegratedServerProvenance;
 import net.minecraft.client.multiplayer.ClientCommonPacketListenerImpl;
 import net.minecraft.network.protocol.Packet;
@@ -14,6 +16,12 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 abstract class BreakPacketSendMixin {
     @Inject(method = "send", at = @At("HEAD"))
     private void mcaicore$capture(Packet<?> packet, CallbackInfo ci) {
+        if (packet instanceof ServerboundContainerClickPacket click && MenuOrigin.candidate(click)) {
+            var client = net.minecraft.client.Minecraft.getInstance();
+            if (client.player != null && client.getSingleplayerServer() != null && client.getConnection() == (Object)this) {
+                MenuOrigin.sent(client.getSingleplayerServer(), client.player.getUUID(), click);
+            }
+        }
         if (packet instanceof ServerboundPlayerActionPacket action) {
             var client = net.minecraft.client.Minecraft.getInstance();
             if (client.isSameThread()) dev.mcaicore.Flight.event("Prediction", "outgoing",

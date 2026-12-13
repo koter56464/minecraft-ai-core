@@ -69,7 +69,7 @@ final class FoodSurvivalExecutor {
     private static final int SEARCH_RADIUS = 32;
     private static final int STATION_SCAN_RADIUS = 16;
     private static final int MAX_EXPLORE_LEGS = 16;
-    private static final int MAX_HOME_DISTANCE = 96;
+    private static final int MAX_HOME_DISTANCE = ExecutionBounds.RADIUS;
 
     private static final Set<String> FOOD_DROP_ITEMS = Set.of(
             "minecraft:enchanted_golden_apple",
@@ -130,6 +130,8 @@ final class FoodSurvivalExecutor {
     private BlockPos startAnchor;
     private boolean craftingActive;
     private boolean smeltingActive;
+    private int foodDeficit;
+    private int furnacesBeforePlacement;
     private Block pendingStationBlock;
     private BlockPos pendingPlacement;
     private long placementSentTick;
@@ -222,6 +224,7 @@ final class FoodSurvivalExecutor {
     }
 
     void begin(long tick) {
+        nativeNav.resetFailures();
         boolean recentResume = lastActiveTick > 0 && tick - lastActiveTick <= 200;
         stop();
         startAnchor = client.player != null ? client.player.blockPosition().immutable() : null;
@@ -239,7 +242,7 @@ final class FoodSurvivalExecutor {
         hudActivity = "Searching";
         hudTarget = "food";
         log.info("MCAICORE food_acquisition_begin anchor={} resume={}",
-                startAnchor == null ? "none" : startAnchor.toShortString(), recentResume);
+                world.recordedHome() != null ? world.recordedHome().toShortString() : startAnchor == null ? "none" : startAnchor.toShortString(), recentResume);
     }
 
     void pause() {
@@ -251,10 +254,7 @@ final class FoodSurvivalExecutor {
                 crafting.stop();
                 craftingActive = false;
             }
-            if (smelting.ownsScreen()) {
-                smelting.stop();
-                smeltingActive = false;
-            }
+            if (smelting.pause()) smeltingActive = false;
         }
     }
 
@@ -286,10 +286,16 @@ final class FoodSurvivalExecutor {
         if (client.player == null || client.level == null || client.gameMode == null) {
             return StepTickResult.failed("CLIENT_NOT_READY");
         }
+        BlockPos anchor = world.recordedHome() != null ? world.recordedHome() : startAnchor;
+        if (!ExecutionBounds.contains(anchor, client.player.blockPosition())) {
+            return StepTickResult.failed(ExecutionBounds.reject("PLAYER_OUTSIDE_HOME_RADIUS", anchor, client.player.blockPosition()));
+        }
+        if (nativeNav.fatalFailure() != null) return StepTickResult.failed(nativeNav.fatalFailure());
         lastActiveTick = tick;
         currentTick = tick;
         var candidates = world.collectPlayerFoodCandidates();
         int cleanScore = FoodPolicy.calculateCleanFoodScore(candidates);
+        foodDeficit = Math.max(0, targetFoodUnits - cleanScore);
         if (cleanScore >= targetFoodUnits) {
             return StepTickResult.COMPLETED;
         }
@@ -331,6 +337,10 @@ final class FoodSurvivalExecutor {
             if (!isWorkstation(pendingPlacement, pendingStationBlock)) {
                 blockCooldowns.recordFailure(pendingPlacement, tick);
             } else {
+                if (pendingStationBlock == Blocks.FURNACE && world.inventoryCount(RecipeCatalog.FURNACE) >= furnacesBeforePlacement) {
+                    if (tick - placementSentTick < 30) return StepTickResult.RUNNING;
+                    return StepTickResult.failed("FURNACE_PLACEMENT_UNCONFIRMED");
+                }
                 protection.rememberBotStation(pendingPlacement);
                 if (knowledge != null) {
                     String dim = client.level.dimension().identifier().toString();
@@ -522,6 +532,7 @@ final class FoodSurvivalExecutor {
         if (hit == null) return null;
         stopBreaking();
         if (nativeNav.isActive()) nativeNav.cancelHard("PLACE_STATION");
+        if (block == Blocks.FURNACE) furnacesBeforePlacement = world.inventoryCount(RecipeCatalog.FURNACE);
         crafting.placeWorkstation(block, hit);
         pendingStationBlock = block;
         pendingPlacement = cell;
@@ -537,7 +548,9 @@ final class FoodSurvivalExecutor {
     }
 
     private StepTickResult continueStationAction(long tick) {
-        if (!isWorkstation(stationApproachTarget, stationApproachKind)) {
+        if (!isWorkstation(stationApproachTarget, stationApproachKind)
+                || (stationApproachKind == Blocks.FURNACE && !protection.ownsFurnace(stationApproachTarget))) {
+            if (smelting.suspended()) return StepTickResult.failed("OWN_FURNACE_MISSING");
             stationApproachTarget = null;
             stationApproachKind = null;
             return StepTickResult.RUNNING;
@@ -546,6 +559,7 @@ final class FoodSurvivalExecutor {
             var res = nativeNav.tick(tick);
             if (res == NativeBaritoneNavigator.Result.MOVING) return StepTickResult.RUNNING;
             if (res == NativeBaritoneNavigator.Result.FAILED) {
+                if (smelting.suspended()) return StepTickResult.failed("FURNACE_UNREACHABLE");
                 unreachableStations.add(stationApproachTarget);
                 stationApproachTarget = null;
                 stationApproachKind = null;
@@ -558,6 +572,7 @@ final class FoodSurvivalExecutor {
             if (goals.isEmpty() || !nativeNav.startLeg("FOOD_WORKSTATION", goals,
                     c -> goals.contains(c) && liveHit(stationApproachTarget, 0.25) != null,
                     tick, C4SegmentedRoute.PLANNING_TIMEOUT)) {
+                if (smelting.suspended()) return StepTickResult.failed("FURNACE_UNREACHABLE");
                 unreachableStations.add(stationApproachTarget);
                 stationApproachTarget = null;
                 stationApproachKind = null;
@@ -573,13 +588,22 @@ final class FoodSurvivalExecutor {
                 craftingActive = true;
             }
         } else if (stationApproachKind == Blocks.FURNACE) {
+            if (smelting.suspended()) {
+                smeltingActive = smelting.resume(hit, tick);
+                return StepTickResult.RUNNING;
+            }
             String fuelId = findAvailableFuel(inv);
             int fuelCount = fuelId == null ? 0 : inv.getOrDefault(fuelId, 0);
             if (fuelId != null && fuelCount > 0) {
                 for (FoodPolicy.CookableFood cookable : FoodPolicy.COOKABLE_FOODS) {
                     int rawCount = inv.getOrDefault(cookable.rawItemId(), 0);
                     if (rawCount > 0) {
-                        int batch = Math.min(rawCount, fuelCount);
+                        int rawNutrition = world.collectPlayerFoodCandidates().stream()
+                                .filter(c -> c.clean() && cookable.rawItemId().equals(c.itemId()))
+                                .mapToInt(FoodPolicy.FoodCandidate::nutrition).max().orElse(0);
+                        int needed = Math.ceilDiv(foodDeficit, Math.max(1, cookable.cookedNutrition() - rawNutrition));
+                        int capacity = Math.min(64, RecipeCatalog.smeltCapacity(fuelId, fuelCount));
+                        int batch = Math.min(needed, Math.min(rawCount, capacity));
                         ItemRecipe smeltRecipe = ItemRecipe.smelting(
                                 cookable.cookedItemId(), cookable.rawItemId(), fuelId);
                         if (smelting.begin(smeltRecipe, batch, hit, tick)) {
@@ -697,8 +721,12 @@ final class FoodSurvivalExecutor {
                 && state.getValue(SweetBerryBushBlock.AGE) >= 2;
     }
 
+    private boolean withinFoodBounds(BlockPos pos) {
+        return ExecutionBounds.contains(world.recordedHome() != null ? world.recordedHome() : startAnchor, pos);
+    }
+
     private boolean validFoodBlock(BlockPos pos) {
-        return isLoaded(pos) && !blockCooldowns.isOnCooldown(pos, currentTick)
+        return withinFoodBounds(pos) && isLoaded(pos) && !blockCooldowns.isOnCooldown(pos, currentTick)
                 && (client.level.getBlockState(pos).is(Blocks.HAY_BLOCK)
                     || isMatureCrop(pos) || isHarvestableBerryBush(pos))
                 && !protection.inspectHarvestTargetCached(pos, configSupplier.get().protectStructures(), currentTick).protectedCell();
@@ -725,7 +753,7 @@ final class FoodSurvivalExecutor {
                     int kind = client.level.getBlockState(pos).is(Blocks.HAY_BLOCK) ? 0
                             : isMatureCrop(pos) ? 1 : isHarvestableBerryBush(pos) ? 2 : -1;
                     if (kind < 0 || best[kind] != null && pos.distSqr(origin) >= best[kind].distSqr(origin)) continue;
-                    if (protection.inspectHarvestTarget(pos, protect).protectedCell()) {
+                    if (!withinFoodBounds(pos) || protection.inspectHarvestTarget(pos, protect).protectedCell()) {
                         blockCooldowns.recordFailure(pos.immutable(), currentTick);
                         continue;
                     }
@@ -836,7 +864,7 @@ final class FoodSurvivalExecutor {
     }
 
     private boolean isValidPrey(LivingEntity prey, boolean protect) {
-        return prey.isAlive() && !prey.isBaby()
+        return withinFoodBounds(prey.blockPosition()) && prey.isAlive() && !prey.isBaby()
                 && !entityCooldowns.isOnCooldown(prey.getUUID(), currentTick,
                         prey.getX(), prey.getY(), prey.getZ(), 3.0)
                 && isLoaded(prey.blockPosition()) && edibleMobCookedNutrition(prey) > 0
@@ -870,7 +898,7 @@ final class FoodSurvivalExecutor {
         List<CandidateEval> diag = Flight.enabled() ? new ArrayList<>() : null;
         for (LivingEntity prey : client.level.getEntitiesOfClass(LivingEntity.class, area,
                 entity -> entity.isAlive() && !entity.isBaby() && edibleMobCookedNutrition(entity) > 0)) {
-            if (!isLoaded(prey.blockPosition())) continue;
+            if (!withinFoodBounds(prey.blockPosition()) || !isLoaded(prey.blockPosition())) continue;
             if (entityCooldowns.isOnCooldown(prey.getUUID(), currentTick, prey.getX(), prey.getY(), prey.getZ(), 3.0)) {
                 if (diag != null && diag.size() < 5) diag.add(new CandidateEval("mob#" + prey.getId(), null, "COOLDOWN_TTL"));
                 continue;
@@ -936,8 +964,8 @@ final class FoodSurvivalExecutor {
         }
         if (nativeNav.isActive() && nativeNav.tick(tick) == NativeBaritoneNavigator.Result.FAILED) {
             String fail = nativeNav.lastFailure();
-            if (!"SETTINGS_OWNED_BY_GUARD".equals(fail) && !"NO_ACTIVE_TOKEN".equals(fail)
-                    && !"PLAYER_OUTSIDE_TRAVEL_BOUNDS".equals(fail)) {
+            if (NativeBaritoneNavigator.globalFailure(fail)) return StepTickResult.failed(fail);
+            else {
                 entityCooldowns.recordFailure(prey.getUUID(), tick, prey.getX(), prey.getY(), prey.getZ());
             }
             targetPrey = null;
@@ -954,8 +982,8 @@ final class FoodSurvivalExecutor {
                 cell -> activePrey.isAlive() && world.melee.reachable(activePrey),
                 tick, C4SegmentedRoute.PLANNING_TIMEOUT)) {
             String fail = nativeNav.lastFailure();
-            if (!"SETTINGS_OWNED_BY_GUARD".equals(fail) && !"NO_ACTIVE_TOKEN".equals(fail)
-                    && !"PLAYER_OUTSIDE_TRAVEL_BOUNDS".equals(fail)) {
+            if (NativeBaritoneNavigator.globalFailure(fail)) return StepTickResult.failed(fail);
+            else {
                 entityCooldowns.recordFailure(prey.getUUID(), tick, prey.getX(), prey.getY(), prey.getZ());
             }
             targetPrey = null;
@@ -1058,8 +1086,9 @@ final class FoodSurvivalExecutor {
                 explorationLegActive = true;
                 return StepTickResult.RUNNING;
             }
+            if (nativeNav.fatalFailure() != null) break;
         }
-        return StepTickResult.failed("NO_REACHABLE_FOOD_FRONTIER");
+        return StepTickResult.failed(nativeNav.failureOr("NO_REACHABLE_FOOD_FRONTIER"));
     }
 
     // ------------------------------------------------------------------ world & geometry helpers
@@ -1067,6 +1096,14 @@ final class FoodSurvivalExecutor {
     private BlockPos findNearbyWorkstation(Block block) {
         BlockPos origin = client.player.blockPosition();
         String dim = client.level.dimension().identifier().toString();
+        if (block == Blocks.FURNACE) {
+            if (knowledge == null) return null;
+            BlockPos anchor = world.recordedHome() != null ? world.recordedHome() : startAnchor;
+            return knowledge.findNearestValidFurnace(dim, origin, STATION_SCAN_RADIUS,
+                    p -> isLoaded(p) && !unreachableStations.contains(p) && ExecutionBounds.contains(anchor, p)
+                            && !knowledge.isInsideProtectedZone(dim, p),
+                    p -> client.level.getBlockState(p).is(Blocks.FURNACE), protection::ownsFurnace);
+        }
         if (knowledge != null && block == Blocks.CRAFTING_TABLE) {
             BlockPos known = knowledge.findNearestValidCraftingTable(dim, origin, STATION_SCAN_RADIUS,
                     this::isLoaded, pos -> client.level.getBlockState(pos).is(Blocks.CRAFTING_TABLE));
@@ -1111,7 +1148,7 @@ final class FoodSurvivalExecutor {
                         if (!floor.isFaceSturdy(client.level, cell.below(), Direction.UP)) continue;
                         if (floor.hasBlockEntity() || floor.is(Blocks.CRAFTING_TABLE)
                                 || floor.getMenuProvider(client.level, cell.below()) != null) continue;
-                        if (protection.inspectHarvestTarget(cell, protect).protectedCell()) continue;
+                        if (!withinFoodBounds(cell) || protection.inspectHarvestTarget(cell, protect).protectedCell()) continue;
                         if (client.player.getBoundingBox().intersects(new net.minecraft.world.phys.AABB(cell))) continue;
                         if (placementHit(cell) == null) continue;
                         return cell.immutable();
@@ -1237,7 +1274,7 @@ final class FoodSurvivalExecutor {
         public boolean isWithinTravelBounds(BlockPos pos) {
             BlockPos anchor = world.recordedHome() != null ? world.recordedHome() : startAnchor;
             if (anchor == null) return true;
-            return horizontalDistanceSq(pos, anchor) <= MAX_HOME_DISTANCE * MAX_HOME_DISTANCE;
+            return ExecutionBounds.contains(anchor, pos);
         }
 
         @Override

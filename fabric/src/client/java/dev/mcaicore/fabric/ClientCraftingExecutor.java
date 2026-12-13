@@ -1,10 +1,12 @@
 package dev.mcaicore.fabric;
 
 import dev.mcaicore.Flight;
+import dev.mcaicore.InventoryProvenanceGate;
 
 import dev.mcaicore.autonomy.ItemRecipe;
 import dev.mcaicore.autonomy.UniversalGoalMission.StepTickResult;
 import java.util.Objects;
+import java.util.Set;
 import java.util.function.Predicate;
 import net.minecraft.client.Minecraft;
 import net.minecraft.core.BlockPos;
@@ -50,6 +52,7 @@ final class ClientCraftingExecutor {
 
     private ItemRecipe activeRecipe;
     private int craftsRemaining;
+    private int transferredOutput;
     private int expectedMinOutput;
     private BlockPos tablePos;
     private BlockHitResult tableHit;
@@ -61,6 +64,24 @@ final class ClientCraftingExecutor {
     private long lastClickTick = -100;
     private CraftingMenu openedTable;
     private boolean openingTable;
+    private record InventoryChange(String item, int before, int after, int playerTick) { }
+    private InventoryChange changed;
+
+    private void observeChange(String item, int before) {
+        int after = countItemInInventory(item);
+        if (before != after) changed = new InventoryChange(item, before, after, client.player.tickCount);
+    }
+
+    void reconcileContainerChanges(InventoryProvenanceGate gate, Set<String> pending) {
+        var change = changed;
+        changed = null;
+        if (change == null || client.player == null || pending.contains(change.item)) return;
+        int age = client.player.tickCount - change.playerTick;
+        if (age >= 0 && age <= 2 && gate.observeContainerChange(change.item, change.before, change.after)) {
+            Flight.event("Reconciled", "goal.container", "item", change.item, "before", change.before,
+                    "after", change.after, "attribution", "NON_MINING");
+        }
+    }
 
     ClientCraftingExecutor(Minecraft client, Logger log) {
         this.client = Objects.requireNonNull(client, "client");
@@ -71,6 +92,7 @@ final class ClientCraftingExecutor {
         this.activeRecipe = Objects.requireNonNull(recipe, "recipe");
         this.craftsRemaining = Math.max(1, (targetOutputAmount + recipe.outputCount() - 1) / recipe.outputCount());
         this.expectedMinOutput = countItemInInventory(recipe.outputItem()) + targetOutputAmount;
+        this.transferredOutput = 0;
         this.tableHit = hit;
         this.tablePos = hit == null ? null : hit.getBlockPos().immutable();
         this.phase = recipe.requiresCraftingTable() ? CraftPhase.OPEN_TABLE : CraftPhase.CLEAR_CARRIED;
@@ -322,9 +344,13 @@ final class ClientCraftingExecutor {
             }
             case TAKE_RESULT -> {
                 ItemStack res = menu.getSlot(resultSlot).getItem();
-                if (!res.isEmpty()) {
+                if (!res.isEmpty() && itemIdOf(res).equals(activeRecipe.outputItem())) {
+                    int amount = res.getCount();
                     click(menu, resultSlot, 0, ContainerInput.QUICK_MOVE, tick);
-                    craftsRemaining--;
+                    if (menu.getSlot(resultSlot).getItem().isEmpty()) {
+                        transferredOutput += amount;
+                        craftsRemaining--;
+                    }
                 }
                 phase = CraftPhase.CLEANUP_AND_VERIFY;
                 ticksInPhase = 0;
@@ -339,7 +365,7 @@ final class ClientCraftingExecutor {
                     }
                 }
                 int observed = countItemInInventory(activeRecipe.outputItem());
-                if (observed >= expectedMinOutput) {
+                if (craftsRemaining <= 0 && observed >= expectedMinOutput) {
                     log.info("MCAICORE autonomy_craft_complete item={} observedCount={} expectedMin={}",
                             activeRecipe.outputItem(), observed, expectedMinOutput);
                     stop();
@@ -353,7 +379,7 @@ final class ClientCraftingExecutor {
                             activeRecipe.outputItem(), observed, expectedMinOutput, menu.getCarried(),
                             menu.getSlot(resultSlot).getItem());
                     stop();
-                    return StepTickResult.replan("CRAFT_OUTPUT_UNCONFIRMED");
+                    return StepTickResult.replanAfterTransfer("CRAFT_OUTPUT_UNCONFIRMED", transferredOutput);
                 }
                 gridCursor = 0;
                 phase = CraftPhase.PICK_INGREDIENT;
@@ -402,14 +428,17 @@ final class ClientCraftingExecutor {
     }
 
     void placeWorkstation(Block block, BlockHitResult hit) {
-        int slot = selectOrSwapToHotbar(BuiltInRegistries.BLOCK.getKey(block).toString(), 7);
+        String item = BuiltInRegistries.BLOCK.getKey(block).toString();
+        int slot = selectOrSwapToHotbar(item, 7);
         if (slot < 0) return;
         long aimCall = Flight.attempt("ClientCraftingExecutor.lookAt");
         lookAt(hit.getLocation());
         Flight.returned("ClientCraftingExecutor.lookAt", aimCall);
+        int before = countItemInInventory(item);
         long call8 = Flight.attempt("ClientCraftingExecutor.useItemOn", "block", hit.getBlockPos());
         client.gameMode.useItemOn(client.player, InteractionHand.MAIN_HAND, hit);
         Flight.returned("ClientCraftingExecutor.useItemOn", call8);
+        observeChange(item, before);
     }
 
     void lookAt(Vec3 target) {
@@ -444,9 +473,18 @@ final class ClientCraftingExecutor {
 
     void click(AbstractContainerMenu menu, int slot, int button, ContainerInput input, long tick) {
         lastClickTick = tick;
+        var source = menu.getSlot(slot).getItem();
+        String item = itemIdOf(source.isEmpty() ? menu.getCarried() : source);
+        int before = countItemInInventory(item);
         long call11 = Flight.attempt("ClientCraftingExecutor.handleContainerInput", "slot", slot, "button", button, "operation", input);
-        client.gameMode.handleContainerInput(menu.containerId, slot, button, input, client.player);
+        if (input == ContainerInput.QUICK_MOVE && client.getSingleplayerServer() != null) {
+            dev.mcaicore.fabric.server.MenuOrigin.automated(
+                    () -> client.gameMode.handleContainerInput(menu.containerId, slot, button, input, client.player));
+        } else {
+            client.gameMode.handleContainerInput(menu.containerId, slot, button, input, client.player);
+        }
         Flight.returned("ClientCraftingExecutor.handleContainerInput", call11);
+        observeChange(item, before);
     }
 
     int findItemSlot(AbstractContainerMenu menu, int startInclusive, int endExclusive, String itemId) {

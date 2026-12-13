@@ -62,7 +62,7 @@ public abstract class ItemEntityProofMixin {
         int leftover = entity.isRemoved() ? 0 : entity.getItem().getCount();
         if (quantity > 0 && quantity <= mcaicore$beforeStack
                 && mcaicore$beforeStack - leftover == quantity) {
-            IntegratedServerProvenance.pickedUp(serverPlayer,entity.getUUID(),mcaicore$item,
+            IntegratedServerProvenance.pickedUp(serverPlayer,entity.getUUID(),mcaicore$item,mcaicore$beforeStack,
                     quantity,mcaicore$beforeInventory,mcaicore$beforeInventory+quantity);
         }
         mcaicore$item = null;

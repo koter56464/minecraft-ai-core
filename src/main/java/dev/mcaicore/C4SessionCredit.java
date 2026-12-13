@@ -5,7 +5,7 @@ import java.util.List;
 import java.util.Set;
 import java.util.UUID;
 
-/** Accounts for batches the existing Stage B gate credited, once per world session. */
+/** Accounts for verified oak logs once per world session, independently of other resource goals. */
 public final class C4SessionCredit {
     private static final int MAX_RECEIPTS = 65_536;
 
@@ -33,6 +33,8 @@ public final class C4SessionCredit {
         if (attribution != InventoryProvenanceGate.Attribution.CREDITED) return;
         observeSession(session);
         if (session == null || !available) return;
+        // Batches are homogeneous by item. A coal or cobblestone pickup cannot fund C4.
+        if (batch.stream().anyMatch(r -> !C4OakMission.OAK.equals(r.item()))) return;
         Set<Receipt> distinct = new HashSet<>(batch);
         long units = 0;
         for (var receipt : batch) {

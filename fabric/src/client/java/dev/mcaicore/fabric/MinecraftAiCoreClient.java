@@ -104,6 +104,7 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
     private ControlManager.Authority previousOwner;
     private ControlManager.HumanHold previousHold;
     private SurvivalGuard guard;
+    private long stabilizeThrough = -1;
     private String sessionId;
     private boolean joining;
     private volatile boolean disconnecting;
@@ -195,6 +196,7 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
                 Identifier.fromNamespaceAndPath("mcaicore", "status_hud"),
                 hudOverlay::extractRenderState);
         commands.setOpenGuiAction(() -> pendingOpenGui = true);
+        commands.setHomeHandler(this::handleHomeCommand);
         commands.setAutonomyHandlers(
                 this::handleGoalCommand,
                 this::handlePlanCommand,
@@ -320,6 +322,10 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
         if (control == null || joining || disconnecting || client.player == null || client.level != lastLevel
                 || (window != 0 && window != client.getWindow().handle())) return false;
         boolean guiOpen = world.isGuiOpen();
+        if (guiOpen && action == InputConstants.PRESS && homeKey.matches(key)) {
+            LOG.info("MCAICORE local_home_skipped source=F7 reason=SCREEN_OPEN");
+            Flight.event("HomeRejected", "F7", "reason", "SCREEN_OPEN");
+        }
         if (world.guiPresses.observe(key, action, guiOpen)) return true;
         boolean fallback = key.getType() == InputConstants.Type.KEYBOARD && key.getValue() == InputConstants.KEY_F8;
         if (fallback) fallbackF8Down = action != InputConstants.RELEASE;
@@ -380,6 +386,7 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
         pendingConsumptions.clear();
         lastLevel = client.level;
         playerLife.reset();
+        stabilizeThrough = -1;
         receiptPlayer = null;
         worldWasDisconnected = false;
         joining = false;
@@ -407,13 +414,16 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
         navigation.applyUserSprintSettings(config.baritoneSprintSettings());
         engine = new CoreEngine(world, navigation, new FabricBlockValidationPort(client),
                 CoreEngine.PLANNING_TIMEOUT, taskReceipts(client));
+        engine.configureProvenance(dev.mcaicore.FabricAdapterPolicy.canTrustServerProof(capability)
+                ? CoreEngine.ProvenanceMode.STRICT_INTEGRATED : CoreEngine.ProvenanceMode.HEURISTIC_MULTIPLAYER);
+        engine.configureGoalProofs(IntegratedServerProvenance.goalProofs(() -> client.player.getUUID()));
         control = new ControlManager(engine, world);
         world.melee = new MeleeExecutor(client, world, control,
                 owner -> lastInputReadiness != null && lastInputReadiness.autonomousReady()
                         && (owner == ControlManager.Authority.GUARD
                         || foodSurvival != null && foodSurvival.owns(engine.statusSnapshot())));
         guard = new SurvivalGuard(control, world, world::readSurvival,
-                () -> config.survivalPolicy(foodSurvival != null && foodSurvival.canAcquireFood(clientTicks)));
+                this::currentGuardPolicy);
         var c4Game = new C4FabricExecution(client, baritone, navigation, world, () -> onTaskAccepted(client),
                 engine::currentToken, LOG);
         worldKnowledge = new WorldKnowledgeStore(configDir, resolveWorldKey(client), LOG);
@@ -442,9 +452,9 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
             c4Game.preemptNativeNavigation("GUARD_OR_STOP_PREEMPT");
             universalGoalExec.preemptNativeNavigation("GUARD_OR_STOP_PREEMPT");
             foodSurvivalExec.preemptNativeNavigation("GUARD_OR_STOP_PREEMPT");
-            navigation.preemptNativeForGuard();
+            navigation.cancelTaskNavigation();
         }, navigation::releaseGuardSettingsOwnership);
-        world.onHostileRetreatScope(navigation::acquireHostileRetreatSettings);
+        world.onGuardRouteScope(navigation::acquireGuardRouteSettings);
         oakMission = new dev.mcaicore.C4OakMission(engine, c4Game, rejection -> {
             c4Commands.noteStartRejection(rejection);
             LOG.warn("MCAICORE C4 start_admission result=REJECTED clientTick={} {}", clientTicks, rejection);
@@ -458,7 +468,7 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
                 world::isManualInputDown));
         navigation.onPrototypeCancel(c4Game::stop);
         navigation.onPrototypeCancel(universalGoalExec::pause);
-        navigation.onPrototypeCancel(foodSurvivalExec::stop);
+        navigation.onPrototypeCancel(foodSurvivalExec::pause);
         c4OwnedBreak = () -> {
             var snap = engine.statusSnapshot();
             boolean ownedBreak = (c4Game.keepingBreak() && oakMission.owns(snap))
@@ -507,6 +517,7 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
                 } finally {
                     int outstanding = pending(token);
                     if (outstanding > 0) {
+                        engine.noteUnsettledReceipts(token);
                         LOG.info("MCAICORE proof_excluded_at_terminal taskToken={} activeWorldTick={} count={} reason={}",
                                 token, tick, outstanding, leaseValid ? "INVENTORY_NOT_VERIFIED" : "LEASE_DEADLINE");
                         discard(token);
@@ -547,6 +558,7 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
     private void onTaskAccepted(Minecraft client) {
         receiptPlayer = client.player;
         attribution.onTaskAccepted();
+        publishProvenanceToken(client);
     }
 
     private void onPlayerLifeChanged(Minecraft client, boolean dimensionChanged) {
@@ -565,7 +577,7 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
         }
         world.resetAfterLifeChange(dimensionChanged, guardOwnedControl);
         guard = new SurvivalGuard(control, world, world::readSurvival,
-                () -> config.survivalPolicy(foodSurvival != null && foodSurvival.canAcquireFood(clientTicks)));
+                this::currentGuardPolicy);
         observedDrops = new ClientDropObserver();
         pendingConsumptions.clear();
         IntegratedServerProvenance.resetSession();
@@ -594,7 +606,7 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
             if (universalGoal != null) universalGoal.cancel("DISCONNECTED");
             if (foodSurvival != null) foodSurvival.cancel("DISCONNECTED");
             pendingGoal = null;
-            if (worldKnowledge != null) worldKnowledge.saveIfDirty();
+            if (worldKnowledge != null) worldKnowledge.flush();
             boolean hasTask = engine.statusSnapshot().activeTaskId() != null;
             engine.observeWorldTick(sessionId, CoreEngine.WorldTick.NOT_IN_WORLD);
             c4Commands.observeSequence();
@@ -717,6 +729,66 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
         if (flight != null) flight.timing(client.getFps());
     }
 
+    public static void observeCorrection(net.minecraft.world.phys.Vec3 from) {
+        var c = instance;
+        var client = Minecraft.getInstance();
+        if (c == null || from == null || client.player == null || !client.isSameThread()) return;
+        double distance = from.distanceTo(client.player.position());
+        Flight.event("Correction", "position", "distance", distance);
+        if (distance <= 16 || c.control == null || c.joining || c.disconnecting || client.level != c.lastLevel) return;
+        c.control.runLocked(() -> {
+            boolean cancelled = c.cancelActiveMissionLocked("SERVER_TELEPORT");
+            c.world.onSpatialDiscontinuity(c.control.owner() == ControlManager.Authority.GUARD);
+            c.stabilizeThrough = c.clientTicks + 2;
+            Flight.event("SpatialReset", "server", "distance", distance, "cancelled", cancelled);
+            LOG.info("MCAICORE spatial_reset reason=SERVER_TELEPORT distance={} cancelled={}", distance, cancelled);
+        });
+    }
+
+    private SurvivalGuard.Policy currentGuardPolicy() {
+        var p = config.survivalPolicy(foodSurvival != null && foodSurvival.canAcquireFood(clientTicks));
+        if (clientTicks > stabilizeThrough) return p;
+        // Menu, hunger and held item updates can follow the teleport. Keep urgent hazards live.
+        return new SurvivalGuard.Policy(p.enabled(), false, p.autoEatFoodThreshold(), p.lowHealthRetreatThreshold(),
+                p.lowAirThreshold(), false, p.hostileThreatRetreat(), true);
+    }
+
+    private String handleHomeCommand(String action) {
+        if (world == null || control == null || joining || disconnecting) return "ERROR:WORLD_UNAVAILABLE";
+        String[] result = new String[1];
+        control.runLocked(() -> {
+            if ("set".equals(action)) {
+                result[0] = saveLocalHome("COMMAND");
+            } else {
+                var home = world.recordedHome();
+                result[0] = home == null ? "HOME unset" : "HOME " + home.toShortString()
+                        + " radius=" + ExecutionBounds.RADIUS + " verified=" + world.hasVerifiedHome();
+            }
+        });
+        return result[0];
+    }
+
+    private String saveLocalHome(String source) {
+        String[] rejection = {"UNSAFE_HOME"};
+        if (control.hold() == ControlManager.HumanHold.EMERGENCY_STOP || stopPress
+                || emergencyHeld(Minecraft.getInstance())) rejection[0] = "EMERGENCY_STOP";
+        else if (world.setHomeFromLocalUser(reason -> rejection[0] = reason)) {
+            var pos = world.recordedHome();
+            LOG.info("MCAICORE local_home_recorded source={} pos={}", source, pos);
+            Flight.event("HomeRecorded", source, "pos", pos);
+            return "HOME set " + pos.toShortString();
+        }
+        LOG.warn("MCAICORE local_home_rejected source={} reason={}", source, rejection[0]);
+        Flight.event("HomeRejected", source, "reason", rejection[0]);
+        return "ERROR:HOME " + rejection[0];
+    }
+
+    public static boolean guardOwnsFoodUse() {
+        var c = instance;
+        return c != null && c.control != null && c.control.owner() == ControlManager.Authority.GUARD
+                && c.world != null && c.world.ownsFoodInput() && !c.world.isManualInputDown();
+    }
+
     private void connectedTick(Minecraft client) {
         // InputConstants reads physical SDL keys. The fallback intentionally
         // preserves F8 even when a screen consumes regular KeyMapping clicks.
@@ -725,7 +797,8 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
         consumeAll(clearEmergencyKey);
         boolean clearPressed = releasePress;
         boolean gameplay = !world.isGuiOpen();
-        boolean setHomePressed = consumeAll(homeKey) && gameplay;
+        boolean homeClick = consumeAll(homeKey);
+        boolean setHomePressed = homeClick && gameplay && client.isWindowActive();
         boolean returnPressed = consumeAll(returnHomeKey) && gameplay;
         boolean startPressed = consumeAll(startKey) && gameplay;
         boolean openGuiPressed = (consumeAll(openGuiKey) && gameplay) || pendingOpenGui;
@@ -762,6 +835,10 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
         // All of them are evaluated BEFORE the Guard/engine tick of this frame.
         boolean bridgeStopApplied = c4Commands.applyEmergencyStops(
                 control, oakMission, world::isBaritoneDriving, world::stopAllMovement, this::logTransition);
+        if (homeClick && (!setHomePressed || stopPressed || bridgeStopApplied || clearPressed
+                || control.hold() == ControlManager.HumanHold.EMERGENCY_STOP)) {
+            LOG.info("MCAICORE local_home_skipped source=F7 reason={}", !setHomePressed ? "SCREEN_OR_FOCUS" : "CONTROL_PRIORITY");
+        }
         if (stopPressed) stopFromClient("LOCAL_F8");
         else if (C4Commands.shouldReleaseLocalF9(stopPressed, bridgeStopApplied, clearPressed)) logTransition(control.humanRelease("LOCAL_F9"));
         else if (!bridgeStopApplied) {
@@ -771,16 +848,7 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
                 handleHumanMovement();
             }
             if (control.hold() != ControlManager.HumanHold.EMERGENCY_STOP) {
-                if (setHomePressed) {
-                    var rejectedReason = new String[1];
-                    if (world.setHomeFromLocalUser(reason -> rejectedReason[0] = reason)) {
-                        LOG.info("MCAICORE local_home_recorded");
-                    } else {
-                        String reason = rejectedReason[0] != null ? rejectedReason[0] : "UNSAFE_HOME";
-                        LOG.warn("MCAICORE local_home_rejected reason={}", reason);
-                        sendClientChat(client, "MCAICORE HOME rejected: " + reason);
-                    }
-                }
+                if (setHomePressed) sendClientChat(client, "MCAICORE " + saveLocalHome("F7"));
                 if (returnPressed) {
                     if ((universalGoal != null && universalGoal.active())
                             || (foodSurvival != null && foodSurvival.active())) {
@@ -847,7 +915,7 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
         }
         try {
             c4Commands.tick(oakMission, c4Snapshot, client.getSingleplayerServer() != null, input);
-            if (foodSurvival != null) {
+            if (foodSurvival != null && clientTicks > stabilizeThrough) {
                 foodSurvival.tick(clientTicks, universalGoal, stopPressed, bridgeStopApplied, clearPressed);
             }
             tickUniversalGoal(client, stopPressed, bridgeStopApplied, clearPressed);
@@ -899,6 +967,7 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
                     lastKeyEventTick, clientTicks, renderTicks, baritone.getCustomGoalProcess().isActive(),
                     baritone.getPathingBehavior().isPathing(), world.isGuardRouteIssued());
         }
+        if (inputReady != previousInputReady) LOG.info("MCAICORE readiness_change {}", input.evidence());
         previousInputReady = inputReady;
         if (planChanged) {
             LOG.info("MCAICORE guard_mode={} action={} reason={}",
@@ -984,10 +1053,11 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
             // Inventory can arrive before the receipt is visible in the queue.
             // Retain this item's baseline for the live C3 task; the frozen
             // gate still requires a matching server receipt and exact delta.
-            if (engine.statusSnapshot().targetBlockId() != null
-                    && dev.mcaicore.FabricAdapterPolicy.canTrustServerProof(capability)) {
+            if (engine.statusSnapshot().targetBlockId() != null) {
                 pendingItems.add(engine.report().targetItem());
             }
+            if (universalGoal != null && universalGoal.owns(engine.statusSnapshot()))
+                universalGoalExec.reconcileContainerChanges(attribution, pendingItems);
             int changes = attribution.reconcileUnattributedChanges(pendingItems);
             if (changes > 0) LOG.warn("MCAICORE inventory_anomaly changed_item_types={} trusted_mining=0", changes);
         }
@@ -1223,6 +1293,7 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
                                    boolean bridgeStopApplied, boolean clearPressed) {
         if (universalGoal == null) return;
         if (pendingGoal != null) {
+            if (clientTicks <= stabilizeThrough && !stopPressed && !bridgeStopApplied && !clearPressed) return;
             var currentSnap = engine.statusSnapshot();
             if (!stopPressed && !bridgeStopApplied && !clearPressed && config.autonomyEnabled()
                     && currentSnap.hold() == ControlManager.HumanHold.NONE
@@ -1269,11 +1340,11 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
             }
             if (!universalGoal.active()) {
                 var st = universalGoal.state();
-                LOG.info("MCAICORE goal_terminal phase={} target={} count={}/{} reason={}",
-                        st.phase(), st.targetItem(), st.currentCount(), st.targetCount(), st.reason());
+                LOG.info("MCAICORE goal_terminal phase={} target={} count={}/{} reason={} mode={} proof={}",
+                        st.phase(), st.targetItem(), st.currentCount(), st.targetCount(), st.reason(), engine.provenanceMode(), engine.proofLevel());
                 sendClientChat(client, "MCAICORE goal " + st.phase() + ": " + st.targetItem()
                         + " " + st.currentCount() + "/" + st.targetCount()
-                        + (st.reason() != null ? " (" + st.reason() + ")" : ""));
+                        + (st.reason() != null ? " (" + st.reason() + ")" : "") + " " + engine.proofLevel());
                 if (worldKnowledge != null) worldKnowledge.saveIfDirty();
             }
         } else if (worldKnowledge != null && clientTicks % 200 == 0) {
@@ -1323,7 +1394,7 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
         }
         var plan = new ResourceDependencyPlanner().plan(
                 req.itemId(), req.count(), world.inventorySnapshot(), universalGoalExec.hasNearbyCraftingTable(),
-                universalGoalExec.availableSources(req.radius()));
+                universalGoalExec.hasNearbyFurnace(), universalGoalExec.availableSources(req.radius()));
         if (!plan.ok()) return "ERROR:Plan failed: " + plan.failureReason();
         if (plan.steps().isEmpty()) {
             return "plan " + plan.targetItem() + " x" + plan.targetCount() + ": already satisfied";
@@ -1361,7 +1432,8 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
             String label = parts.length >= 3 ? parts[2] : "USER_ZONE";
             String dim = client.level.dimension().identifier().toString();
             BlockPos center = client.player.blockPosition().immutable();
-            worldKnowledge.addProtectedZone(new WorldKnowledgeStore.ProtectedZone(dim, center, radius, label));
+            if (!worldKnowledge.addProtectedZone(new WorldKnowledgeStore.ProtectedZone(dim, center, radius, label)))
+                return "ERROR:PROTECTED_ZONE_LIMIT";
             worldKnowledge.saveIfDirty();
             return "protected zone added center=(" + center.toShortString() + ") radius=" + radius + " label=" + label;
         }
