@@ -2,7 +2,7 @@ package dev.mcaicore.fabric;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.FutureTask;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import net.minecraft.core.BlockPos;
@@ -40,13 +40,14 @@ class KnowledgeReconnectTest {
         writer.addProtectedZone(new WorldKnowledgeStore.ProtectedZone(DIM, BlockPos.ZERO, 2, "home"));
         writer.save();
         var started = new CountDownLatch(1);
-        var reader = CompletableFuture.runAsync(() -> {
+        var reader = new FutureTask<Void>(() -> {
             started.countDown();
             for (int i = 0; i < 100; i++) {
                 var store = new WorldKnowledgeStore(root.resolve("."), "lab", null);
                 assertTrue(store.isInsideProtectedZone(DIM, BlockPos.ZERO));
             }
-        });
+        }, null);
+        net.minecraft.util.Util.nonCriticalIoPool().execute(reader);
         assertTrue(started.await(5, TimeUnit.SECONDS));
         for (int i = 0; i < 100; i++) {
             writer.rememberStorage(DIM, new BlockPos(i, 100, i));

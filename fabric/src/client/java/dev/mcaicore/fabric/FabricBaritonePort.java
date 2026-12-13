@@ -47,6 +47,15 @@ final class FabricBaritonePort implements BaritonePort, NativeBaritoneNavigator.
     private boolean issued;
     private boolean nativeIssued;
     private boolean radiusViolation;
+    private java.util.function.Supplier<BlockPos> recordedHome = () -> null;
+    private java.util.function.Predicate<BlockPos> protectedCell = pos -> false;
+    private String mineDenied;
+
+    void configureMiningLimits(java.util.function.Supplier<BlockPos> home,
+                               java.util.function.Predicate<BlockPos> protectedCell) {
+        this.recordedHome = home;
+        this.protectedCell = protectedCell;
+    }
     private Goal retiredGoal;
     private IPathExecutor checkedPath;
     private IPathExecutor checkedNext;
@@ -219,9 +228,15 @@ final class FabricBaritonePort implements BaritonePort, NativeBaritoneNavigator.
         brokenTargetBlocks = 0;
         attackedBlock = null;
         radiusViolation = false;
+        mineDenied = null;
         checkedPath = null;
         checkedNext = null;
         issued = true;
+        if (!ExecutionBounds.contains(recordedHome.get(), origin)) {
+            mineDenied = ExecutionBounds.reject("PLAYER_OUTSIDE_HOME_RADIUS", recordedHome.get(), origin);
+            issued = false;
+            return;
+        }
         // Baritone's quantity overload counts inventory items, not broken blocks.
         // C3 stops the unbounded quantity run using its block-break observations.
         long call7 = Flight.attempt("FabricBaritonePort.mine");
@@ -281,6 +296,15 @@ final class FabricBaritonePort implements BaritonePort, NativeBaritoneNavigator.
 
     boolean blocksAttack(BlockPos pos, StatusSnapshot task) {
         if (!issued || task.activeTaskId() == null) return false;
+        if (mineDenied != null) return true;
+        if (!ExecutionBounds.contains(recordedHome.get(), client.player.blockPosition())
+                || !ExecutionBounds.contains(recordedHome.get(), pos) || protectedCell.test(pos)) {
+            mineDenied = !ExecutionBounds.contains(recordedHome.get(), client.player.blockPosition())
+                    ? "PLAYER_OUTSIDE_HOME_RADIUS" : !ExecutionBounds.contains(recordedHome.get(), pos)
+                    ? "PICKUP_OUTSIDE_HOME_RADIUS" : "PROTECTED_CELL";
+            Flight.event("ActionDenied", "C3.mine", "reason", mineDenied, "block", pos);
+            return true;
+        }
         if (!insideRadius(pos)) {
             radiusViolation = true;
             return true;
@@ -317,7 +341,9 @@ final class FabricBaritonePort implements BaritonePort, NativeBaritoneNavigator.
                                 entity -> entity.isAlive() && entity.getItem().is(item)).isEmpty());
         Failure failure = null;
         if (task.status() != CoreEngine.Status.FINALIZING_DROPS && brokenTargetBlocks < task.targetCount()) {
-            if (!loaded(player.blockPosition()) || (mining && cursor != null && !loaded(cursor))
+            if (mineDenied != null) {
+                failure = new Failure(TaskOutcome.PATH_FAILED, mineDenied);
+            } else if (!loaded(player.blockPosition()) || (mining && cursor != null && !loaded(cursor))
                     || nextStepUnloaded(path)) {
                 failure = new Failure(TaskOutcome.CHUNK_UNLOADED, "PLAYER_OR_TARGET_CHUNK_UNLOADED");
             } else if (radiusViolation || !insideRadius(player.blockPosition())
@@ -349,7 +375,7 @@ final class FabricBaritonePort implements BaritonePort, NativeBaritoneNavigator.
     }
 
     private boolean insideRadius(BlockPos pos) {
-        return origin != null && origin.distSqr(pos) <= (double) radius * radius;
+        return origin != null && ExecutionBounds.contains(recordedHome.get(), pos) && origin.distSqr(pos) <= (double) radius * radius;
     }
 
     private boolean loaded(BlockPos pos) {

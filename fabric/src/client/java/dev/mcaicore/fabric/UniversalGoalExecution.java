@@ -105,6 +105,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
     private final List<GatherDrops.Receipt> pendingGatherPickups = new ArrayList<>();
     private int pickedUp;
     private long continueChainAt = -1;
+    private BlockPos rejectedBoundary;
     private long lastReceiptTick;
     private long awaitingEvidenceUntil = -1;
     private final Set<BlockPos> predictedRemovals = new HashSet<>();
@@ -543,6 +544,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         }
         nativeNav.resetFailures();
         this.blockCooldowns.clear();
+        rejectedBoundary = null;
         this.targetBlock = null;
         this.pendingPlacement = null;
         this.gatherSource = step.gatherSource();
@@ -706,8 +708,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         confirmGatherPickups(tick);
         int gained = world.inventoryCount(step.outputItem()) - stepInitialItemCount;
         if (gained >= step.targetAmount() && pickedUp >= step.targetAmount()) {
-            if (activeDescentPlan != null && activeDescentPlan.kind() == PickupDescentPolicy.PlanKind.SCAFFOLD_EXIT
-                    && client.player.blockPosition().getY() < activeDescentPlan.departureY()) {
+            if (activeDescentPlan != null && activeDescentPlan.kind() == PickupDescentPolicy.PlanKind.SCAFFOLD_EXIT) {
                 return tickScaffoldReturn(tick);
             }
             idleTracker.flush(tick);
@@ -745,8 +746,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
             confirmGatherPickups(tick);
             gained = world.inventoryCount(step.outputItem()) - stepInitialItemCount;
             if (gained >= step.targetAmount() && pickedUp >= step.targetAmount()) {
-                if (activeDescentPlan != null && activeDescentPlan.kind() == PickupDescentPolicy.PlanKind.SCAFFOLD_EXIT
-                        && client.player.blockPosition().getY() < activeDescentPlan.departureY()) {
+                if (activeDescentPlan != null && activeDescentPlan.kind() == PickupDescentPolicy.PlanKind.SCAFFOLD_EXIT) {
                     return tickScaffoldReturn(tick);
                 }
                 idleTracker.flush(tick);
@@ -884,6 +884,8 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
                         } else {
                             if (nativeNav.fatalFailure() != null) return StepTickResult.failed(nativeNav.fatalFailure());
                             if (!client.player.onGround() && !client.player.isInWater()) return StepTickResult.RUNNING;
+                            if (rejectedBoundary != null) return StepTickResult.failed(ExecutionBounds.reject(
+                                    "PICKUP_OUTSIDE_HOME_RADIUS", world.recordedHome(), rejectedBoundary));
                             if (ore && startExcavation(step.gatherSource(), tick, null)) return StepTickResult.RUNNING;
                             return exploreGatherFrontier(tick);
                         }
@@ -892,6 +894,8 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
                                 failedGatherApproaches >= MAX_FAILED_APPROACHES, tick);
                     }
                     if (targetBlock == null) {
+                        if (rejectedBoundary != null) return StepTickResult.failed(ExecutionBounds.reject(
+                                "PICKUP_OUTSIDE_HOME_RADIUS", world.recordedHome(), rejectedBoundary));
                         return exploreGatherFrontier(tick);
                     }
                     lastBreakProgressTick = tick;
@@ -1091,10 +1095,16 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
                 && Math.abs(pos.getY() - lastClusterAnchor.getY()) == 1 && validLog(pos, source, tick);
     }
 
+    private boolean withinPickupEnvelope(BlockPos pos) {
+        if (ExecutionBounds.possibleContact(world.recordedHome(), pos)) return true;
+        rejectedBoundary = pos.immutable();
+        return false;
+    }
+
     private boolean validLog(BlockPos pos, ItemRecipe.GatherSource source, long tick) {
         return isLoaded(pos) && withinHorizontalRadius(pos, searchRadius) && !travelledFloors.contains(pos)
                 && !blockCooldowns.isOnCooldown(pos, tick) && matchesGatherBlock(pos, source)
-                && hasDryExposure(pos) && world.miningAllowed(pos)
+                && withinPickupEnvelope(pos) && hasDryExposure(pos) && world.miningAllowed(pos)
                 && !protection.previewHarvestTarget(pos, configSupplier.get().protectStructures()).protectedCell();
     }
 
@@ -1150,7 +1160,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
 
     private boolean isValidImmediateTarget(BlockPos pos, ItemRecipe.GatherSource source, long tick) {
         return pos != null && isLoaded(pos) && matchesGatherBlock(pos, source)
-                && withinHorizontalRadius(pos, searchRadius) && !travelledFloors.contains(pos)
+                && withinPickupEnvelope(pos) && withinHorizontalRadius(pos, searchRadius) && !travelledFloors.contains(pos)
                 && !blockCooldowns.isOnCooldown(pos, tick) && world.miningHit(pos) != null
                 && ((!source.isTreeLog() && source.requiredPickaxeTier() == ItemRecipe.ToolTier.NONE) || hasDryExposure(pos))
                 && !protection.previewHarvestTarget(pos, configSupplier.get().protectStructures()).protectedCell();
@@ -1737,6 +1747,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
                 oreCandidates.add(pos);
                 break;
             }
+            if (!withinPickupEnvelope(pos)) continue;
             if (protection.inspectHarvestTarget(pos, protect).protectedCell()) {
                 if (diag != null && diag.size() < 5) diag.add(new CandidateEval(pos.toShortString(), costCache.get(pos), "PROTECTED_CELL"));
                 continue;
@@ -1832,7 +1843,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
                     if (travelledFloors.contains(p) || blockCooldowns.isOnCooldown(p, tick) || !isLoaded(p)) continue;
                     if (!matchesGatherBlock(p, source)) continue;
                     if (source.requiredPickaxeTier() != ItemRecipe.ToolTier.NONE && !hasDryExposure(p)) continue;
-                    if (!world.miningAllowed(p)) continue;
+                    if (!withinPickupEnvelope(p) || !world.miningAllowed(p)) continue;
                     boolean inReach = world.miningHit(p) != null;
                     if (requireReach && !inReach) continue;
                     double cost = evaluateBlockCost(p, source, inReach, tick).total();
@@ -1976,20 +1987,29 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         if (gatherOwner == null || !gatherOwner.equals(tokenSupplier.get())
                 || !ExecutionBounds.contains(world.recordedHome(), client.player.blockPosition()))
             return StepTickResult.failed("SCAFFOLD_CONTEXT_LOST");
-        if (scaffoldReturnStartedTick == 0) scaffoldReturnStartedTick = tick;
+        if (scaffoldReturnStartedTick == 0) {
+            scaffoldReturnStartedTick = tick;
+            if (nativeNav.isActive() && "GOAL_PICKUP".equals(nativeNav.activeLeg().purpose()))
+                nativeNav.cancelSafe("SCAFFOLD_PICKUP_COMPLETE");
+        }
         if (tick - scaffoldReturnStartedTick > 160) {
-            activeDescentPlan = null;
-            return StepTickResult.RUNNING;
+            return StepTickResult.failed("SCAFFOLD_RETURN_TIMEOUT");
         }
         BlockPos playerPos = client.player.blockPosition();
         if (playerPos.getY() >= activeDescentPlan.departureY() && client.player.onGround()) {
+            if (nativeNav.isActive()) nativeNav.cancelSafe("SCAFFOLD_EXIT_REACHED");
             recordTemporaryScaffoldBlocks(tick);
             activeDescentPlan = null;
             return StepTickResult.RUNNING;
         }
         BlockPos col = activeDescentPlan.scaffoldColumn();
-        if (col == null) {
-            activeDescentPlan = null;
+        if (col == null || !isLoaded(col) || !ExecutionBounds.contains(world.recordedHome(), col))
+            return StepTickResult.failed("SCAFFOLD_COLUMN_INVALID");
+        // Once the exit leg is issued it owns the whole jump, including airborne ticks.
+        // Never feed a stale base leg into the exit or place a block mid-exit.
+        if (nativeNav.isActive() && "GOAL_SCAFFOLD_EXIT".equals(nativeNav.activeLeg().purpose())) {
+            if (nativeNav.tick(tick) == NativeBaritoneNavigator.Result.FAILED)
+                return StepTickResult.failed(nativeNav.lastFailure());
             return StepTickResult.RUNNING;
         }
         // Step 1: move onto the scaffold column base if not standing on it.
@@ -2000,27 +2020,27 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
                 if (res == NativeBaritoneNavigator.Result.FAILED && !client.player.onGround()) {
                     return StepTickResult.RUNNING; // Retry once landed
                 }
-                if (res == NativeBaritoneNavigator.Result.FAILED) {
-                    activeDescentPlan = null;
-                }
+                if (res == NativeBaritoneNavigator.Result.FAILED) return StepTickResult.failed(nativeNav.lastFailure());
                 return StepTickResult.RUNNING;
             }
             if (!client.player.onGround()) return StepTickResult.RUNNING;
             Point basePoint = toPoint(col);
             if (!nativeNav.startLeg("GOAL_SCAFFOLD_BASE", List.of(basePoint), basePoint::equals, tick, 40)) {
-                activeDescentPlan = null;
+                return StepTickResult.failed(nativeNav.lastFailure());
             }
             return StepTickResult.RUNNING;
         }
-        // Step 2: if high enough to step onto topExitCell (within 1 block of departureY), walk onto it!
+        if (nativeNav.isActive()) {
+            if (!client.player.onGround()) return StepTickResult.RUNNING;
+            nativeNav.cancelSafe("SCAFFOLD_BASE_REACHED");
+            return StepTickResult.RUNNING;
+        }
+        // Step 2: walk out as soon as the remaining rise fits a normal step/jump.
         if (activeDescentPlan.departureY() - playerPos.getY() <= 1 && client.player.onGround()
                 && activeDescentPlan.topExitCell() != null) {
             Point exitPt = toPoint(activeDescentPlan.topExitCell());
-            if (!nativeNav.isActive()) {
-                nativeNav.startLeg("GOAL_SCAFFOLD_EXIT", List.of(exitPt), exitPt::equals, tick, 40);
-            } else if (nativeNav.tick(tick) == NativeBaritoneNavigator.Result.FAILED) {
-                activeDescentPlan = null;
-            }
+            if (!nativeNav.startLeg("GOAL_SCAFFOLD_EXIT", List.of(exitPt), exitPt::equals, tick, 40))
+                return StepTickResult.failed(nativeNav.lastFailure());
             return StepTickResult.RUNNING;
         }
         // Step 3: jump-place a disposable solid block beneath feet and record it in temporaryPlacedBlocks.
@@ -2034,7 +2054,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
             client.player.getInventory().setSelectedSlot(slot);
         }
         if (client.player.onGround()) {
-            // Center horizontally on column before jumping so pillar placement never clips player hitbox.
+            if (client.player.getDeltaMovement().horizontalDistance() > 0.06) return StepTickResult.RUNNING;
             client.player.jumpFromGround();
             return StepTickResult.RUNNING;
         }
@@ -2051,8 +2071,11 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
             Vec3 hitPos = Vec3.atBottomCenterOf(placeAt);
             lookAt(hitPos);
             BlockHitResult hit = new BlockHitResult(hitPos, Direction.UP, support, false);
-            client.gameMode.useItemOn(client.player, net.minecraft.world.InteractionHand.MAIN_HAND, hit);
-            temporaryPlacedBlocks.addLast(placeAt.immutable());
+            var result = client.gameMode.useItemOn(client.player, net.minecraft.world.InteractionHand.MAIN_HAND, hit);
+            if (result.consumesAction()) {
+                temporaryPlacedBlocks.addLast(placeAt.immutable());
+                Flight.event("PlacementAttempt", "scaffold", "pos", placeAt);
+            }
         }
         return StepTickResult.RUNNING;
     }
@@ -2070,6 +2093,15 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         }
     }
 
+    private static boolean yieldsTarget(ItemStack tool, ItemRecipe.GatherSource source, BlockState state) {
+        if (source == EXCAVATION_TOOL
+                || source.itemId().equals(BuiltInRegistries.BLOCK.getKey(state.getBlock()).toString())) return true;
+        for (var enchantment : tool.getEnchantments().keySet()) {
+            if (enchantment.is(net.minecraft.world.item.enchantment.Enchantments.SILK_TOUCH)) return false;
+        }
+        return true;
+    }
+
     private boolean selectToolFor(ItemRecipe.GatherSource source, BlockState block) {
         var inv = client.player.getInventory();
         String kind = source.preferredToolKind();
@@ -2079,7 +2111,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
             var catalog = RecipeCatalog.standard();
             for (int s = 0; s < 9; s++) {
                 ItemStack st = inv.getItem(s);
-                if (st.is(ItemTags.PICKAXES) && st.isCorrectToolForDrops(block) && canKeepMining(st)) {
+                if (st.is(ItemTags.PICKAXES) && st.isCorrectToolForDrops(block) && canKeepMining(st) && yieldsTarget(st, source, block)) {
                     int rank = catalog.pickaxeTierOf(ClientCraftingExecutor.itemIdOf(st)).rank();
                     if (rank > bestRank || (rank == bestRank && s == inv.getSelectedSlot())) {
                         bestRank = rank;
@@ -2097,11 +2129,12 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
             // Swap best qualifying pickaxe from main inventory to hotbar.
             for (int s = 9; s < 36; s++) {
                 ItemStack st = inv.getItem(s);
-                if (st.is(ItemTags.PICKAXES) && st.isCorrectToolForDrops(block) && canKeepMining(st)) {
+                if (st.is(ItemTags.PICKAXES) && st.isCorrectToolForDrops(block) && canKeepMining(st) && yieldsTarget(st, source, block)) {
                     String id = ClientCraftingExecutor.itemIdOf(st);
                     if (catalog.pickaxeTierOf(id).satisfies(source.requiredPickaxeTier())) {
                         return crafting.selectOrSwapToHotbar(candidate -> candidate.is(ItemTags.PICKAXES)
-                                && id.equals(ClientCraftingExecutor.itemIdOf(candidate)) && canKeepMining(candidate), 0) >= 0
+                                && id.equals(ClientCraftingExecutor.itemIdOf(candidate)) && canKeepMining(candidate)
+                                && yieldsTarget(candidate, source, block), 0) >= 0
                                 && client.player.getMainHandItem().isCorrectToolForDrops(block);
                     }
                 }

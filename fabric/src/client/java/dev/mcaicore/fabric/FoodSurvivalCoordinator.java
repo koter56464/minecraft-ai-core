@@ -354,8 +354,9 @@ final class FoodSurvivalCoordinator {
         try {
             port.stop();
         } finally {
-            Flight.event("MissionEnded", "FOOD", "executor", outcome, "reason", Flight.code(reason));
-            engine.finishExternalTask(taskId, epoch, outcome, reason);
+            boolean closed = engine.finishExternalTask(taskId, epoch, outcome, reason);
+            Flight.event("MissionEnded", "FOOD", "executor", closed ? engine.statusSnapshot().lastTaskOutcome() : outcome,
+                    "reason", Flight.code(reason), "mode", engine.provenanceMode(), "proof", "UNCONFIRMED");
             phase = Phase.IDLE;
             taskId = null;
             clearSince = -1;

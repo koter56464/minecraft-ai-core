@@ -85,6 +85,9 @@ final class ClientWorldProtection {
 
     /** Cached harvest check for active per-tick breaking (re-evaluates every 10 ticks). */
     ProtectionPolicy.Verdict inspectHarvestTargetCached(BlockPos target, boolean structureProtectionEnabled, long tick) {
+        if (target != null && client.level != null && knowledge != null &&
+                knowledge.isInsideProtectedZone(client.level.dimension().identifier().toString(), target))
+            return new ProtectionPolicy.Verdict(true, "USER_PROTECTED_ZONE", 100.0);
         if (target != null && target.equals(cachedHarvestPos)
                 && cachedHarvestEnabled == structureProtectionEnabled
                 && tick - cachedHarvestTick >= 0 && tick - cachedHarvestTick < 10) {
@@ -119,14 +122,12 @@ final class ClientWorldProtection {
         if (entity instanceof Leashable leashable && leashable.isLeashed()) {
             return new ProtectionPolicy.Verdict(true, "LEASHED_ENTITY", 100.0);
         }
-        if (!structureProtectionEnabled) {
-            return ProtectionPolicy.Verdict.SAFE;
-        }
         BlockPos pos = entity.blockPosition();
         String dim = client.level.dimension().identifier().toString();
         if (knowledge != null && knowledge.isInsideProtectedZone(dim, pos)) {
             return new ProtectionPolicy.Verdict(true, "USER_PROTECTED_ZONE", 100.0);
         }
+        if (!structureProtectionEnabled) return ProtectionPolicy.Verdict.SAFE;
         if (isEnclosedInPen(pos)) {
             return new ProtectionPolicy.Verdict(true, "PROTECTED_PENNED", 80.0);
         }
@@ -220,12 +221,11 @@ final class ClientWorldProtection {
         if (portal) {
             return new ProtectionPolicy.Verdict(true, "PORTAL_CELL", 100.0);
         }
-        if (!structureProtectionEnabled) {
-            return ProtectionPolicy.Verdict.SAFE;
-        }
 
         String dim = client.level.dimension().identifier().toString();
         boolean inUserZone = knowledge != null && knowledge.isInsideProtectedZone(dim, target);
+        if (inUserZone) return new ProtectionPolicy.Verdict(true, "USER_PROTECTED_ZONE", 100.0);
+        if (!structureProtectionEnabled) return ProtectionPolicy.Verdict.SAFE;
 
         int storageBe = 0;
         int utilityBe = 0;

@@ -52,7 +52,7 @@ public final class PaperRangeGameTest implements FabricClientGameTest {
         var errors = new ArrayList<String>();
         try {
             for (String id : System.getProperty("p02.cases",
-                    "2,12,2 full,2 outside,4,9 tp,9,10,2 deny,2 other,1,3 4,3 scaffold,5,7,11,13,6").split(",")) {
+                    "2,12,2 full,2 outside,4,9 tp,9,10,2 deny,2 other,1,3 4,3 scaffold,5,7,8,11,13,6").split(",")) {
                 try {
                     execute(id);
                     System.out.println("P02_PASS " + id);
@@ -85,9 +85,11 @@ public final class PaperRangeGameTest implements FabricClientGameTest {
         ctx.runOnClient(c -> check(HOME.equals(core.recordedMissionHome()), "Test changed HOME"));
         if (n == 6) {
             server("hunt");
-            ctx.waitFor(c -> core.foodSurvival().active(), 150);
+            ctx.waitFor(c -> c.player.getFoodData().getFoodLevel() <= 8 && core.foodSurvival().active(), 150);
             ctx.waitFor(c -> c.player.getInventory().countItem(Items.BEEF) + c.player.getInventory().countItem(Items.COOKED_BEEF) > 0
                     || c.player.getFoodData().getFoodLevel() > 12, 680);
+            ctx.waitFor(c -> c.player.getFoodData().getFoodLevel() > 8, 820);
+            System.out.println("P02_HUNT_IMPROVED food=" + ctx.computeOnClient(c -> c.player.getFoodData().getFoodLevel()));
             ctx.getInput().pressKey(InputConstants.KEY_F8);
             ctx.waitTicks(3);
             ctx.getInput().pressKey(InputConstants.KEY_F9);
@@ -113,6 +115,20 @@ public final class PaperRangeGameTest implements FabricClientGameTest {
         int amount = Integer.parseInt(goal.split(" ")[1]);
         GameplayTestSupport.command(ctx,"mcaicore goal " + goal);
         ctx.waitFor(c -> core.universalGoal().active() || !Objects.equals(prev, core.taskSnapshot().lastTaskId()), 100);
+        if (n == 8) {
+            ctx.waitFor(c -> c.gameMode.isDestroying(), 240);
+            ctx.getInput().pressKey(o -> o.keyInventory);
+            ctx.waitFor(c -> c.gui.screen() instanceof net.minecraft.client.gui.screens.inventory.InventoryScreen, 20);
+            int start = ctx.computeOnClient(c -> ore(c,center));
+            ctx.waitFor(c -> ore(c,center)<start && c.gui.screen() instanceof net.minecraft.client.gui.screens.inventory.InventoryScreen, 100);
+            ctx.getInput().pressKey(InputConstants.KEY_ESCAPE);
+            ctx.waitTicks(3);
+            int mid = ctx.computeOnClient(c -> ore(c,center));
+            ctx.runOnClient(c -> c.gui.setScreen(new net.minecraft.client.gui.screens.ChatScreen("", true)));
+            ctx.waitFor(c -> ore(c,center)<mid && c.gui.screen() instanceof net.minecraft.client.gui.screens.ChatScreen, 100);
+            ctx.getInput().pressKey(InputConstants.KEY_ESCAPE);
+            System.out.println("P02_GUI_PROGRESS_PASS");
+        }
         if (id.equals("9")) {
             ctx.waitFor(c -> c.gameMode.isDestroying(), 240);
             ctx.getInput().holdKey(InputConstants.KEY_F8);
@@ -153,6 +169,8 @@ public final class PaperRangeGameTest implements FabricClientGameTest {
                 check(st.phase()==Phase.SUCCEEDED && st.currentCount()==amount && snap.lastTaskOutcome()==TaskOutcome.COMPLETED_HEURISTIC
                         && HOME.equals(c.player.blockPosition()) && c.player.onGround(), "Unconfirmed or not HOME");
                 if (goal.startsWith("coal")) check(before-left==amount && c.player.getInventory().countItem(Items.COAL)==amount, "Quota mismatch");
+                if (id.equals("3 scaffold")) check(c.player.getInventory().countItem(Items.COBBLESTONE)<16
+                        && c.level.getBlockState(HOME.west(24)).is(Blocks.DIAMOND_ORE), "Unverified scaffold exit");
                 if (n==4) check(c.level.getBlockState(HOME.east(13)).is(Blocks.COAL_ORE), "Unnecessary distant target");
                 if (n==11) check(c.level.getBlockState(HOME.east(3)).is(Blocks.COAL_ORE)
                         && c.level.getBlockState(HOME.south(9)).is(Blocks.COAL_ORE)

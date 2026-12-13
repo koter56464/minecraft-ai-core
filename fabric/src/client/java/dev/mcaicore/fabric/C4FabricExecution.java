@@ -158,6 +158,10 @@ final class C4FabricExecution implements C4OakMission.Game {
             return null;
         }
         BlockPos origin = client.player.blockPosition();
+        if (!ExecutionBounds.contains(world.recordedHome(), origin)) {
+            rejection.accept(ExecutionBounds.reject("PLAYER_OUTSIDE_HOME_RADIUS", world.recordedHome(), origin));
+            return null;
+        }
         String groundFailure = world.validateHomeGround(origin, client.player.onGround());
         if (groundFailure != null) {
             rejection.accept("check=HOME reason=" + groundFailure + " home=(" + origin.toShortString() + ")");
@@ -200,6 +204,8 @@ final class C4FabricExecution implements C4OakMission.Game {
     @Override public void miningAccepted() { accepted.run(); }
 
     @Override public Step tick(Phase phase, long tick, int confirmed) {
+        if (world != null && !ExecutionBounds.contains(world.recordedHome(), client.player.blockPosition()))
+            return failure("PLAYER_OUTSIDE_HOME_RADIUS");
         if (!home.dimension().equals(position().dimension())) return failure("HOME_RETURN_FAILED");
         return switch (phase) {
             case SELECTING_TARGET -> select(tick);
@@ -249,8 +255,8 @@ final class C4FabricExecution implements C4OakMission.Game {
                 Flight.event("Rejected", "C4.tree", "candidate", candidateIndex, "reason", "NO_OAK");
                 continue;
             }
-            if (worldProtection != null && configSupplier.get().protectStructures()) {
-                var verdict = worldProtection.inspectHarvestTarget(pos(tree.anchor()), true);
+            if (worldProtection != null) {
+                var verdict = worldProtection.inspectHarvestTarget(pos(tree.anchor()), configSupplier.get().protectStructures());
                 if (verdict.protectedCell()) {
                     Flight.event("Rejected", "C4.tree", "candidate", candidateIndex, "reason", "PROTECTED",
                             "score", verdict.score());
@@ -430,6 +436,8 @@ final class C4FabricExecution implements C4OakMission.Game {
         }
         // The tree anchor can be outside a protection zone that includes an upper log.
         // A zone or structure can appear during a swing, before the cached verdict expires.
+        if (!ExecutionBounds.possibleContact(world.recordedHome(), pos(attacked)))
+            return failure("PICKUP_OUTSIDE_HOME_RADIUS");
         if (worldProtection != null && worldProtection.inspectHarvestTarget(
                 pos(attacked), configSupplier.get().protectStructures()).protectedCell()) {
             Flight.event("Rejected", "C4.mine", "block", pos(attacked), "reason", "PROTECTED_CELL");
@@ -1159,6 +1167,7 @@ final class C4FabricExecution implements C4OakMission.Game {
     }
 
     private boolean isWithinTravelBounds(BlockPos p) {
+        if (world != null && !ExecutionBounds.contains(world.recordedHome(), p)) return false;
         if (homeBlock == null) return true;
         int limit = travelBoundRadius();
         return pos(homeBlock).distSqr(p) <= (double) limit * limit;

@@ -428,6 +428,8 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
                 engine::currentToken, LOG);
         worldKnowledge = new WorldKnowledgeStore(configDir, resolveWorldKey(client), LOG);
         worldProtection = new ClientWorldProtection(client, worldKnowledge);
+        navigation.configureMiningLimits(world::recordedHome,
+                pos -> worldProtection.inspectHarvestTarget(pos, config.protectStructures()).protectedCell());
         c4Game.configureProtection(worldProtection, () -> config);
         universalGoalExec = new UniversalGoalExecution(client, baritone, navigation, world, worldProtection,
                 worldKnowledge, engine::currentToken, () -> config, LOG);
