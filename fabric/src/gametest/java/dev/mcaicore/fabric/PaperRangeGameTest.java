@@ -118,8 +118,8 @@ public final class PaperRangeGameTest implements FabricClientGameTest {
         ctx.waitFor(c -> core.universalGoal().active() || !Objects.equals(prev, core.taskSnapshot().lastTaskId()), 100);
         if (n == 11) {
             ctx.waitFor(c -> c.player.getBlockX()==11 && c.player.getY()>=101
-                    && Math.abs(c.player.getBlockZ()-8)<=1, 120);
-            System.out.println("P02_SAFE_STEP_PASS");
+                    && Math.abs(c.player.getBlockZ()-8)<=1 && !c.player.onGround(), 140);
+            System.out.println("P02_DIRECT_HURDLE_PASS");
         }
         if (n == 8) {
             ctx.waitFor(c -> c.gameMode.isDestroying(), 240);

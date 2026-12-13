@@ -29,6 +29,7 @@ public final class UniversalGoalMission {
     public static final int DEFAULT_SEARCH_RADIUS = 24;
     public static final int MAX_SEARCH_RADIUS = 48;
     private static final int GUARD_CLEAR_TICKS = 20;
+    private static final int MAINTENANCE_CLEAR_TICKS = 2;
     private static final int MAX_SUSPENDED_TICKS = 2400;
     private static final int OUTPUT_SYNC_TICKS = 20;
 
@@ -67,6 +68,8 @@ public final class UniversalGoalMission {
         Map<String, Integer> inventorySnapshot();
         default Map<String, Integer> planningInventorySnapshot() { return inventorySnapshot(); }
         default void beginMission() { }
+        /** Pure read-only hint preparation while mission is suspended (never mutates inputs/slots/nav). */
+        default void preplanWhileSuspended(PlanStep step, long tick) { }
         boolean hasNearbyCraftingTable();
         default boolean hasNearbyFurnace() { return false; }
         default Predicate<ItemRecipe.GatherSource> availableSources(int radius) { return source -> true; }
@@ -219,18 +222,33 @@ public final class UniversalGoalMission {
         return true;
     }
 
+    static int requiredClearTicks(String suspendReason) {
+        if ("LOW_FOOD".equals(suspendReason)) {
+            return MAINTENANCE_CLEAR_TICKS;
+        }
+        return GUARD_CLEAR_TICKS;
+    }
+
     private boolean acquireLease(StatusSnapshot snapshot) {
-        String nextTask = "goal-" + UUID.randomUUID();
-        var result = engine.startGoalLease(session, snapshot.controlEpoch(), nextTask,
-                targetItem, requiredOutput, searchRadius, missionId);
+        var result = tryAcquireLease(snapshot);
         if (!result.accepted()) {
             feedback.accept("ENGINE_" + result.rejection());
             return false;
         }
+        return true;
+    }
+
+    private CoreEngine.CommandResult tryAcquireLease(StatusSnapshot snapshot) {
+        String nextTask = "goal-" + UUID.randomUUID();
+        var result = engine.startGoalLease(session, snapshot.controlEpoch(), nextTask,
+                targetItem, requiredOutput, searchRadius, missionId);
+        if (!result.accepted()) {
+            return result;
+        }
         taskId = nextTask;
         epoch = engine.statusSnapshot().controlEpoch();
         renewAt = snapshot.activeWorldTick() + C4OakMission.RENEW_INTERVAL;
-        return true;
+        return result;
     }
 
     private boolean missingObservedSource(PlanResult plan) {
@@ -280,6 +298,9 @@ public final class UniversalGoalMission {
             cancel("REPLACED_WHILE_SUSPENDED");
             return;
         }
+        if (suspendedPhase == Phase.EXECUTING && stepIndex < steps.size()) {
+            actuator.preplanWhileSuspended(steps.get(stepIndex), snapshot.activeWorldTick());
+        }
         if (snapshot.owner() != ControlOwner.NONE || snapshot.paused() || !snapshot.inputReady()
                 || snapshot.threatPresent()) {
             safetyClearSince = -1;
@@ -287,8 +308,14 @@ public final class UniversalGoalMission {
         }
         long now = snapshot.activeWorldTick();
         if (safetyClearSince < 0) safetyClearSince = now;
-        if (now - safetyClearSince < GUARD_CLEAR_TICKS) return;
-        if (!acquireLease(snapshot)) {
+        if (now - safetyClearSince < requiredClearTicks(reason)) return;
+        var lease = tryAcquireLease(snapshot);
+        if (!lease.accepted()) {
+            if (lease.rejection() == CoreEngine.Rejection.REJECTED_PREVIOUS_TASK_SETTLING) {
+                Flight.event("Wait", "goal", "reason", "PREVIOUS_TASK_SETTLING", "confirmation", true);
+                return;
+            }
+            feedback.accept("ENGINE_" + lease.rejection());
             cancel("RECOVERY_LEASE_REJECTED");
             return;
         }
@@ -315,7 +342,8 @@ public final class UniversalGoalMission {
         var snapshot = engine.statusSnapshot();
         if (suspended()) {
             recover(snapshot);
-            return;
+            if (suspended() || !active()) return;
+            snapshot = engine.statusSnapshot();
         }
         if (!owns(snapshot) || snapshot.owner() != ControlOwner.AGENT) {
             cancel("CONTROL_REVOKED");

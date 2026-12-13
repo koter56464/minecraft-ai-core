@@ -182,8 +182,15 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
     private C4HomeArrival homeArrival = new C4HomeArrival();
     private boolean directHomeRouteFailed;
     private boolean directHomeRoute;
+    private record HurdlePlan(BlockPos wall, BlockPos runway, BlockPos beyond, int dx, int dz,
+                              long startedTick, boolean jumped, boolean approachActive) {}
+
     private final Set<BlockPos> triedSteps = new java.util.HashSet<>();
+    private final Set<BlockPos> triedHurdles = new java.util.HashSet<>();
     private BlockPos safeStep;
+    private HurdlePlan hurdlePlan;
+    private boolean hurdleKeysHeld;
+    private BlockPos suspendedResumptionHint;
     private boolean bulkOre;
     private long returnStarted = -1;
     private int explorationAttempts;
@@ -409,6 +416,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         BlockPos home = world.recordedHome();
         if (home == null) return StepTickResult.failed("HOME_UNAVAILABLE");
         if (returnStarted < 0) returnStarted = tick;
+        if (hurdlePlan != null && tickHurdle(tick)) return StepTickResult.RUNNING;
         if (nativeNav.isActive()) {
             var result = nativeNav.tick(tick);
             if (result == NativeBaritoneNavigator.Result.FAILED && directHomeRoute) directHomeRouteFailed = true;
@@ -426,7 +434,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         if (tick - returnStarted > 2400) return StepTickResult.failed("RETURN_HOME_TIMEOUT");
         originAnchor = null;
         if (safeHome && !directHomeRouteFailed) {
-            if (tryStepAcross(home, tick)) { directHomeRoute = false; return StepTickResult.RUNNING; }
+            if (tryObstacleTraversal(home, tick)) { directHomeRoute = false; return StepTickResult.RUNNING; }
             directHomeRoute = true;
             if (startHomeLeg("GOAL_RETURN_HOME", home, tick)) return StepTickResult.RUNNING;
             directHomeRouteFailed = true;
@@ -443,37 +451,158 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         return StepTickResult.failed("RETURN_HOME_ROUTE_FAILED:" + nativeNav.lastFailure());
     }
 
-    // A single solid step across a broad barrier can save a lateral detour. The
-    // native planner still owns the jump. Never modify the barrier or force keys.
-    private boolean tryStepAcross(BlockPos destination, long tick) {
+    private void releaseHurdleKeys() {
+        if (hurdleKeysHeld && client.options != null) {
+            client.options.keyUp.setDown(false);
+            client.options.keySprint.setDown(false);
+            client.options.keyJump.setDown(false);
+            hurdleKeysHeld = false;
+        }
+    }
+
+    private boolean tickHurdle(long tick) {
+        HurdlePlan plan = hurdlePlan;
+        if (plan == null) return false;
+        if (client.player == null || client.level == null || tokenSupplier.get() == null
+                || world.isGuiOpen()
+                || !ExecutionBounds.contains(world.recordedHome(), client.player.blockPosition())
+                || client.player.getFoodData().getFoodLevel() <= 6
+                || tick - plan.startedTick() > 55) {
+            releaseHurdleKeys();
+            hurdlePlan = null;
+            return false;
+        }
+        if (plan.approachActive()) {
+            if (nativeNav.isActive()) {
+                var navRes = nativeNav.tick(tick);
+                if (navRes == NativeBaritoneNavigator.Result.MOVING) {
+                    idleTracker.active(tick);
+                    return true;
+                }
+                if (navRes == NativeBaritoneNavigator.Result.FAILED) {
+                    hurdlePlan = null;
+                    return false;
+                }
+            }
+            plan = new HurdlePlan(plan.wall(), plan.runway(), plan.beyond(),
+                    plan.dx(), plan.dz(), tick, false, false);
+            hurdlePlan = plan;
+        }
+        double px = client.player.getX(), pz = client.player.getZ();
+        double distToFace = ObstacleTraversal.distanceToNearFace(
+                px, pz, plan.wall().getX(), plan.wall().getZ(), plan.dx(), plan.dz());
+        double pastFar = ObstacleTraversal.distancePastFarFace(
+                px, pz, plan.wall().getX(), plan.wall().getZ(), plan.dx(), plan.dz());
+        double lateral = ObstacleTraversal.lateralOffset(
+                px, pz, plan.wall().getX(), plan.wall().getZ(), plan.dx(), plan.dz());
+        if ((plan.jumped() || pastFar >= 0.35) && client.player.onGround()) {
+            releaseHurdleKeys();
+            hurdlePlan = null;
+            return false;
+        }
+        if (!plan.jumped() && (lateral > 0.85 || distToFace < 0.20)) {
+            releaseHurdleKeys();
+            hurdlePlan = null;
+            return false;
+        }
+        double tx = plan.beyond().getX() + 0.5 - px;
+        double tz = plan.beyond().getZ() + 0.5 - pz;
+        client.player.setYRot((float) Math.toDegrees(Math.atan2(-tx, tz)));
+        client.player.setSprinting(true);
+        client.options.keyUp.setDown(true);
+        client.options.keySprint.setDown(true);
+        hurdleKeysHeld = true;
+        var vel = client.player.getDeltaMovement();
+        double hSpeed = Math.hypot(vel.x, vel.z);
+        boolean shouldJump = !plan.jumped() && client.player.onGround()
+                && distToFace <= 1.35 && distToFace >= 0.40 && hSpeed >= 0.14;
+        client.options.keyJump.setDown(shouldJump);
+        if (shouldJump) {
+            hurdlePlan = new HurdlePlan(plan.wall(), plan.runway(), plan.beyond(),
+                    plan.dx(), plan.dz(), plan.startedTick(), true, false);
+        }
+        idleTracker.active(tick);
+        return true;
+    }
+
+    private int measureDetourHalfWidth(BlockPos wall, int dx, int dz) {
+        int left = 5, right = 5;
+        for (int s = 1; s <= 4; s++) {
+            BlockPos l = wall.offset(s * -dz, 0, s * dx);
+            if (left == 5 && isLoaded(l) && standable(toPoint(l)) && !protection.isProtectedForTravel(l)) left = s;
+            BlockPos r = wall.offset(s * dz, 0, s * -dx);
+            if (right == 5 && isLoaded(r) && standable(toPoint(r)) && !protection.isProtectedForTravel(r)) right = s;
+        }
+        return Math.min(left, right);
+    }
+
+    // Evaluates cost-based obstacle traversal across a blocking 1-block-tall solid barrier:
+    // prefers a clean single-jump direct hurdle over stepping onto the barrier or wide detouring.
+    private boolean tryObstacleTraversal(BlockPos destination, long tick) {
         BlockPos from = client.player.blockPosition();
-        int dx = destination.getX()-from.getX(), dz = destination.getZ()-from.getZ();
+        int dx = destination.getX() - from.getX(), dz = destination.getZ() - from.getZ();
         int length = Math.max(Math.abs(dx), Math.abs(dz));
-        if (length < 6 || length > 32 || Math.min(Math.abs(dx), Math.abs(dz)) > 2
-                || destination.getY()!=from.getY() || !client.player.onGround()) return false;
+        if (length < 5 || length > 32 || Math.min(Math.abs(dx), Math.abs(dz)) > 2
+                || destination.getY() != from.getY() || !client.player.onGround()) return false;
         int x = Math.abs(dx) >= Math.abs(dz) ? Integer.signum(dx) : 0;
         int z = Math.abs(dx) >= Math.abs(dz) ? 0 : Integer.signum(dz);
-        for (int i=1; i<length-1; i++) {
-            BlockPos wall = from.offset(i*x,0,i*z);
-            BlockPos beyond = wall.offset(x,0,z);
+        for (int i = 1; i < length - 1; i++) {
+            BlockPos wall = from.offset(i * x, 0, i * z);
+            BlockPos before = wall.offset(-x, 0, -z);
+            BlockPos runway = wall.offset(-2 * x, 0, -2 * z);
+            BlockPos beyond = wall.offset(x, 0, z);
+            BlockPos beyond2 = wall.offset(2 * x, 0, 2 * z);
             if (!isLoaded(wall) || !isLoaded(beyond)) return false;
             if (standable(toPoint(wall))) continue;
-            Point top = toPoint(wall.above());
-            // A protected ore cannot be harvested. Walking across its intact
-            // top is safe under the no-break/no-place navigation scope.
+            // A protected ore cannot be harvested; crossing over it under no-break/no-place is safe.
             if (gatherSource != null && isOre(gatherSource) && matchesGatherBlock(wall, gatherSource)
                     && !protection.previewHarvestTarget(wall, configSupplier.get().protectStructures()).protectedCell())
                 return false;
-            if (!standable(top) || !clear(top.offset(0,1,0))
-                    || !standable(toPoint(beyond)) || !PickupTerrain.walkable(client, toPoint(beyond))
-                    || protection.isProtectedForTravel(beyond) || !ExecutionBounds.contains(world.recordedHome(), beyond)
-                    || !clear(top.offset(-x,1,-z))
-                    || !isLoaded(wall.offset(-z,0,x)) || !isLoaded(wall.offset(z,0,-x))
-                    || clear(toPoint(wall.offset(-z,0,x))) || clear(toPoint(wall.offset(z,0,-x)))
-                    || !PickupTerrain.walkable(client,top) || protection.isProtectedForTravel(wall.above())
-                    || !ExecutionBounds.contains(world.recordedHome(),wall) || !triedSteps.add(wall.offset(-x,0,-z))) return false;
-            safeStep = wall.above().immutable();
-            return nativeNav.startLeg("GOAL_STEP_OVER", List.of(top), top::equals, tick, 60);
+            var wallShape = client.level.getBlockState(wall).getCollisionShape(client.level, wall);
+            if (wallShape.isEmpty() || wallShape.max(Direction.Axis.Y) > 1.0) return false;
+            Point top = toPoint(wall.above());
+            int detourHalfWidth = measureDetourHalfWidth(wall, x, z);
+            boolean landingSafe = standable(toPoint(beyond)) && PickupTerrain.walkable(client, toPoint(beyond))
+                    && !protection.isProtectedForTravel(beyond) && ExecutionBounds.contains(world.recordedHome(), beyond);
+            boolean canStepOver = landingSafe && standable(top) && clear(top.offset(0, 1, 0))
+                    && clear(top.offset(-x, 1, -z))
+                    && PickupTerrain.walkable(client, top) && !protection.isProtectedForTravel(wall.above())
+                    && ExecutionBounds.contains(world.recordedHome(), wall) && !triedSteps.contains(before);
+            boolean canDirectHurdle = landingSafe
+                    && client.player.getFoodData().getFoodLevel() > 6 && !world.isGuiOpen()
+                    && isLoaded(before) && isLoaded(runway) && isLoaded(beyond2)
+                    && clear(top) && clear(top.offset(0, 1, 0)) && clear(top.offset(0, 2, 0))
+                    && clear(toPoint(before.above(2))) && clear(toPoint(beyond.above(2)))
+                    && PickupTerrain.walkable(client, toPoint(before)) && !protection.isProtectedForTravel(before)
+                    && PickupTerrain.walkable(client, toPoint(runway)) && !protection.isProtectedForTravel(runway)
+                    && ExecutionBounds.contains(world.recordedHome(), runway)
+                    && PickupTerrain.walkable(client, toPoint(beyond2)) && !protection.isProtectedForTravel(beyond2)
+                    && ExecutionBounds.contains(world.recordedHome(), beyond2);
+            var strategy = ObstacleTraversal.chooseStrategy(
+                    detourHalfWidth, canDirectHurdle, canStepOver, triedHurdles.contains(before));
+            if (strategy == ObstacleTraversal.Strategy.DIRECT_HURDLE) {
+                triedHurdles.add(before.immutable());
+                double distToFace = ObstacleTraversal.distanceToNearFace(
+                        client.player.getX(), client.player.getZ(), wall.getX(), wall.getZ(), x, z);
+                double lateral = ObstacleTraversal.lateralOffset(
+                        client.player.getX(), client.player.getZ(), wall.getX(), wall.getZ(), x, z);
+                boolean needsApproach = distToFace > 3.5 || distToFace < 1.5 || lateral > 0.35;
+                if (needsApproach) {
+                    Point runwayPt = toPoint(runway);
+                    if (!nativeNav.startLeg("GOAL_HURDLE_APPROACH", List.of(runwayPt), runwayPt::equals, tick, 60)) {
+                        return false;
+                    }
+                }
+                hurdlePlan = new HurdlePlan(wall.immutable(), runway.immutable(), beyond.immutable(),
+                        x, z, tick, false, needsApproach);
+                return true;
+            }
+            if (strategy == ObstacleTraversal.Strategy.STEP_OVER) {
+                triedSteps.add(before.immutable());
+                safeStep = wall.above().immutable();
+                return nativeNav.startLeg("GOAL_STEP_OVER", List.of(top), top::equals, tick, 60);
+            }
+            return false;
         }
         return false;
     }
@@ -581,9 +710,22 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
     }
 
     @Override
+    public void preplanWhileSuspended(PlanStep step, long tick) {
+        if (step == null || step.kind() != dev.mcaicore.autonomy.ResourceDependencyPlanner.StepKind.GATHER_BLOCK
+                || step.gatherSource() == null
+                || client.player == null || client.level == null) return;
+        if (suspendedResumptionHint != null
+                && isValidImmediateTarget(suspendedResumptionHint, step.gatherSource(), tick)) return;
+        suspendedResumptionHint = preplanNextInReachBlock(step.gatherSource(), null, tick);
+    }
+
+    @Override
     public void beginStep(PlanStep step, int radius, long tick) {
         safeStep = null;
+        hurdlePlan = null;
+        suspendedResumptionHint = null;
         triedSteps.clear();
+        triedHurdles.clear();
         bulkOre = step.targetAmount() > 2;
         stop();
         this.searchRadius = radius;
@@ -667,6 +809,8 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
             oreCandidates.addAll(oreApproaches);
             oreApproaches = List.of();
             safeStep = null;
+            hurdlePlan = null;
+            releaseHurdleKeys();
             routedCluster = Set.of();
             stopBreaking();
             drops.clearInterval();
@@ -699,6 +843,9 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
             routedDrop = null;
             routedCluster = Set.of();
             safeStep = null;
+            hurdlePlan = null;
+            suspendedResumptionHint = null;
+            releaseHurdleKeys();
             confirmedOrigin = null;
             gatherItem = null;
             gatherSource = null;
@@ -741,6 +888,9 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
             routedDrop = null;
             routedCluster = Set.of();
             safeStep = null;
+            hurdlePlan = null;
+            suspendedResumptionHint = null;
+            releaseHurdleKeys();
             preparedNextBlock = null;
             for (var pending : drops.pendingDrops.values()) {
                 pending.touchUntil = 0;
@@ -798,6 +948,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         }
         if (explorationLegActive) return exploreGatherFrontier(tick);
         if (excavationLanding != null) return tickExcavation(step.gatherSource(), tick);
+        if (hurdlePlan != null && tickHurdle(tick)) return StepTickResult.RUNNING;
 
         // Bounded same-tick transition loop (<= 3 transitions) eliminates 1-tick handoff stalls.
         for (int transition = 0; transition < MAX_TRANSITIONS_PER_TICK; transition++) {
@@ -837,6 +988,9 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
                     routedDrop = null;
             routedCluster = Set.of();
             safeStep = null;
+            hurdlePlan = null;
+            suspendedResumptionHint = null;
+            releaseHurdleKeys();
                 }
                 if (drop != null) {
                     boolean interruptApproach = routedDrop == null && nativeNav.isActive()
@@ -1232,10 +1386,15 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
     private BlockPos nextStationary(ItemRecipe.GatherSource source, BlockPos previous, long tick) {
         var hint = preparedNextBlock;
         preparedNextBlock = null;
+        var resumeHint = suspendedResumptionHint;
+        suspendedResumptionHint = null;
         if (gatherOwner == null || !gatherOwner.equals(tokenSupplier.get())) return null;
         if (hint != null) {
             if (isLoaded(hint.pos) && hint.current(client) && isValidImmediateTarget(hint.pos, source, tick)) return hint.pos;
             Flight.event("Rejected", "goal.preview", "candidate", hint.pos, "reason", "STALE_OR_INACCESSIBLE");
+        }
+        if (resumeHint != null && !resumeHint.equals(previous) && isValidImmediateTarget(resumeHint, source, tick)) {
+            return resumeHint;
         }
         return preplanNextInReachBlock(source, previous, tick);
     }
@@ -1845,7 +2004,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
                         costCache.get(first), "COMPOSITE_APPROACH_N=" + ores.size(),
                         "pos=" + player.toShortString() + ",batch=" + ores.size(), diag);
             }
-            if (tryStepAcross(ores.getFirst(), tick)) {
+            if (tryObstacleTraversal(ores.getFirst(), tick)) {
                 oreCandidates.addAll(ores);
                 return true;
             }
