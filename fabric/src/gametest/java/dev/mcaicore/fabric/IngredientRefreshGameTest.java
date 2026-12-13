@@ -26,7 +26,11 @@ public final class IngredientRefreshGameTest implements FabricClientGameTest {
         var home = new BlockPos(0, 100, 0);
         try (var world = ctx.worldBuilder().create()) {
             GameplayTestSupport.ready(ctx, world, core);
-            ctx.runOnClient(c -> core.guiController().resetDefaults());
+            ctx.runOnClient(c -> {
+                core.guiController().resetDefaults();
+                if (core.worldKnowledge().isInsideProtectedZone("minecraft:overworld", home.east(10)))
+                    throw new AssertionError("Protected iron in ingredient fixture");
+            });
             var server = world.getServer();
             server.runCommand("gamemode survival @p");
             server.runCommand("fill -10 99 -6 15 99 6 andesite");
