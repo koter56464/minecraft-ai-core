@@ -377,7 +377,9 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
             return !isLoaded(world.recordedHome()) || world.isHomeCandidate(world.recordedHome())
                     ? StepTickResult.COMPLETED : StepTickResult.failed("RECORDED_HOME_UNSAFE");
         }
-        if (world.recordMissionHome(player)) {
+        if (tokenSupplier.get() == null) return StepTickResult.failed("NO_ACTIVE_TOKEN");
+        if (homeTravelAllowed(player) && world.recordMissionHome(player)) {
+            if (nativeNav.isActive()) nativeNav.cancelHard("HOME_RECORDED");
             log.info("MCAICORE autonomy_home_recorded at={}", player.toShortString());
             return StepTickResult.COMPLETED;
         }
@@ -393,17 +395,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
             return StepTickResult.RUNNING;
         }
         if (rejectedHomeCells.size() >= 5) return StepTickResult.failed("NO_REACHABLE_SAFE_HOME");
-        var candidates = new ArrayList<BlockPos>();
-        for (int dx = -8; dx <= 8; dx++) {
-            for (int dz = -8; dz <= 8; dz++) {
-                for (int dy = -4; dy <= 4; dy++) {
-                    BlockPos cell = player.offset(dx, dy, dz);
-                    if (standable(toPoint(cell)) && !rejectedHomeCells.contains(cell)) candidates.add(cell);
-                }
-            }
-        }
-        candidates.sort(Comparator.comparingDouble(player::distSqr));
-        BlockPos candidate = candidates.stream().filter(world::isHomeCandidate).findFirst().orElse(null);
+        BlockPos candidate = findInitialHome(player);
         if (candidate == null) return StepTickResult.failed("NO_NEARBY_SAFE_HOME");
         originAnchor = player;
         homeDestination = toPoint(candidate);
@@ -412,6 +404,45 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
             rejectedHomeCells.add(candidate);
         }
         return StepTickResult.RUNNING;
+    }
+
+    private boolean homeTravelAllowed(BlockPos cell) {
+        if (!isLoaded(cell) || protection.isProtectedForTravel(cell)) return false;
+        String dimension = client.level.dimension().identifier().toString();
+        return knowledge == null || (!knowledge.isInsideProtectedZone(dimension, cell)
+                && !knowledge.isInsideProtectedZone(dimension, cell.below()));
+    }
+
+    // Same one-block reversible steps as PickupTerrain.hasExit. A canopy may provide
+    // transit, never the anchor. Baritone still validates and executes the actual leg.
+    private BlockPos findInitialHome(BlockPos start) {
+        BlockPos[] result = {null};
+        BlockPos.breadthFirstTraversal(start, 36, 1536, (from, enqueue) -> {
+            for (var dir : Direction.Plane.HORIZONTAL) {
+                BlockPos next = from.relative(dir);
+                enqueue.accept(next);
+                if (clear(toPoint(from.above(2)))) enqueue.accept(next.above());
+                if (clear(toPoint(next.above()))) enqueue.accept(next.below());
+            }
+        }, cell -> {
+            if (horizontalDistanceSq(start, cell) > 16 * 16 || Math.abs(start.getY() - cell.getY()) > 20
+                    || !homeTravelAllowed(cell)) return BlockPos.TraversalNodeStatus.SKIP;
+            if (cell.equals(start)) return BlockPos.TraversalNodeStatus.ACCEPT;
+            BlockPos floor = cell.below();
+            var support = client.level.getBlockState(floor);
+            if (support.is(BlockTags.LEAVES)) {
+                return support.getFluidState().isEmpty() && support.isCollisionShapeFullBlock(client.level, floor)
+                        && clear(toPoint(cell)) && clear(toPoint(cell.above()))
+                        ? BlockPos.TraversalNodeStatus.ACCEPT : BlockPos.TraversalNodeStatus.SKIP;
+            }
+            if (!standable(toPoint(cell)) || !PickupTerrain.walkable(client, toPoint(cell)))
+                return BlockPos.TraversalNodeStatus.SKIP;
+            if (rejectedHomeCells.contains(cell) || !world.isHomeCandidate(cell))
+                return BlockPos.TraversalNodeStatus.ACCEPT;
+            result[0] = cell.immutable();
+            return BlockPos.TraversalNodeStatus.STOP;
+        });
+        return result[0];
     }
 
     @Override public StepTickResult returnHome(long tick) {
@@ -2720,7 +2751,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
 
         @Override
         public boolean isProtected(BlockPos pos) {
-            return protection.isProtectedForTravel(pos)
+            return (homeDestination != null && !homeTravelAllowed(pos)) || protection.isProtectedForTravel(pos)
                     || (gatherSource != null && isOre(gatherSource) && !pos.equals(client.player.blockPosition())
                         && !pos.equals(safeStep) && matchesGatherBlock(pos.below(), gatherSource));
         }
