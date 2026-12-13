@@ -1,0 +1,51 @@
+package dev.mcaicore.autonomy;
+
+import dev.mcaicore.autonomy.ItemRecipe.ToolTier;
+import dev.mcaicore.autonomy.ResourceDependencyPlanner.PlanStep;
+import dev.mcaicore.autonomy.ResourceDependencyPlanner.StepKind;
+import java.util.List;
+import java.util.Map;
+import org.junit.jupiter.api.Test;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+final class MiningBudgetTest {
+    @Test void shortWorkHasNoExpeditionMinimum() {
+        var near = MiningBudget.estimate(ToolTier.IRON, 3, true, 12, 0, 0, 3, 3, 20, 12, 0);
+        assertEquals(0, near.reserveTarget());
+        assertFalse(near.missingTool());
+        assertFalse(near.missingExitFood());
+    }
+
+    @Test void tierAndRouteHaveIndependentBudgets() {
+        var worn = MiningBudget.estimate(ToolTier.IRON, 3, true, 48, 0, 0, 4, 4, 20, 12, 0);
+        assertTrue(worn.missingTool());
+        assertTrue(worn.reserveTarget() > 0);
+        var spare = MiningBudget.estimate(ToolTier.IRON, 3, true, 48, 0, 0, 4, 104, 20, 12, 4);
+        assertFalse(spare.missingTool());
+        var wrongTier = MiningBudget.estimate(ToolTier.IRON, 3, true, 48, 0, 0, 2, 102, 20, 12, 4);
+        assertTrue(wrongTier.missingTool());
+        var deep = MiningBudget.estimate(ToolTier.IRON, 3, true, 48, 96, 40, 4, 104, 16, 12, 0);
+        assertTrue(deep.reserveTarget() > spare.reserveTarget());
+        assertTrue(deep.missingExitFood());
+        assertTrue(deep.exitUses() > spare.exitUses());
+    }
+
+    @Test void laterBatchOnlyFundsLaterRecipes() {
+        var catalog = RecipeCatalog.standard();
+        var stone = RecipeCatalog.COBBLESTONE;
+        var source = catalog.gatherSourceFor(stone).orElseThrow();
+        var early = new PlanStep(StepKind.GATHER_BLOCK, stone, 3, null, source);
+        var late = new PlanStep(StepKind.GATHER_BLOCK, stone, 8, null, source);
+        var pick = new PlanStep(StepKind.CRAFT_3X3, "minecraft:stone_pickaxe", 1,
+                catalog.recipesFor("stone_pickaxe").getFirst(), null);
+        var furnace = new PlanStep(StepKind.CRAFT_3X3, RecipeCatalog.FURNACE, 1,
+                catalog.recipesFor("furnace").getFirst(), null);
+        var steps = List.of(early, pick, late, furnace);
+        assertEquals(2, StepPreparation.at(steps, 0, "target").liveQuota(Map.of(stone, 1)));
+        assertEquals(0, StepPreparation.at(steps, 2, "target").liveQuota(Map.of(stone, 23)));
+        assertEquals(8, StepPreparation.at(steps, 2, stone).liveQuota(Map.of(stone, 23)));
+        var joined = List.of(early, pick, furnace);
+        assertEquals(3, StepPreparation.at(joined, 0, "target").liveQuota(Map.of(stone, 8)));
+    }
+}

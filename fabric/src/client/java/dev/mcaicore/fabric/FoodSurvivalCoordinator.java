@@ -38,6 +38,8 @@ final class FoodSurvivalCoordinator {
         int cleanFoodScore();
         boolean hasCleanFood();
         void begin(long tick);
+        default boolean hasLocalSupply(long tick, int target) { return false; }
+        default void localSupplyOnly(boolean local) {}
         default void partialReserveFloor(int minimum) {}
         default boolean away() { return false; }
         default StepTickResult returnHome(long tick) { return StepTickResult.COMPLETED; }
@@ -59,6 +61,7 @@ final class FoodSurvivalCoordinator {
     private final FoodChainPolicy policy = new FoodChainPolicy();
 
     private boolean standalone, returning;
+    private long supplyStarted;
     private Phase phase = Phase.IDLE;
     private String session;
     private String taskId;
@@ -195,6 +198,17 @@ final class FoodSurvivalCoordinator {
 
         int minReserve = minFoodReserveOverride >= 0 ? minFoodReserveOverride : minReserveSupplier.getAsInt();
         int targetReserve = targetFoodReserveOverride >= 0 ? targetFoodReserveOverride : targetReserveSupplier.getAsInt();
+        // The mission publishes this only between steps, after HOME is known.
+        // Leave ordinary hunger, explicit minimums and short tasks unchanged.
+        int requested = universalGoal == null ? 0 : universalGoal.departureReserve();
+        boolean localSupply = requested > 0 && minReserve == 0
+                && port.foodLevel() > cfg.autoEatFoodThreshold()
+                && port.health() > cfg.lowHealthRetreatThreshold() + 4
+                && (universalGoal.suspended() || (universalGoal.owns(snapshot)
+                    && snapshot.inputReady() && !snapshot.paused() && !snapshot.threatPresent()
+                    && !snapshot.manualMovementActive() && !policy.isInCooldown(clientTick)
+                    && port.hasLocalSupply(clientTick, requested)));
+        if (localSupply) minReserve = targetReserve = requested;
         this.lastTargetReserve = Math.max(1, targetReserve);
 
         var reading = new FoodChainPolicy.Observation(
@@ -219,11 +233,18 @@ final class FoodSurvivalCoordinator {
                 "lowHealth", reading.lowHealthThreshold(), "latched", decision.needsFoodLatched(),
                 "cooldown", decision.inCooldown(), "branch", decision.shouldAcquire(), "reason", decision.reason());
 
+        port.localSupplyOnly(localSupply);
         if (phase == Phase.SUSPENDED) {
             tickSuspended(snapshot, decision, clientTick, targetReserve);
             return;
         }
         if (phase == Phase.ACQUIRING) {
+            if (localSupply && owns(snapshot) && !snapshot.paused()
+                    && snapshot.activeWorldTick() - supplyStarted >= 600 && decision.shouldAcquire()) {
+                policy.noteExhausted(clientTick, FoodChainPolicy.DEFAULT_EXHAUSTION_COOLDOWN_TICKS);
+                finish(TaskOutcome.PATH_FAILED, "LOCAL_SUPPLY_TIMEOUT");
+                return;
+            }
             tickAcquiring(snapshot, decision, clientTick, targetReserve);
             return;
         }
@@ -346,7 +367,10 @@ final class FoodSurvivalCoordinator {
         boolean resume = phase == Phase.SUSPENDED;
         phase = Phase.ACQUIRING;
         onTaskAccepted.run();
-        if (!resume) port.begin(clientTick);
+        if (!resume) {
+            supplyStarted = snapshot.activeWorldTick();
+            port.begin(clientTick);
+        }
         log.info("MCAICORE food_acquisition_started taskId={} reason={} foodLevel={} cleanScore={}",
                 taskId, reason, port.foodLevel(), port.cleanFoodScore());
     }
@@ -393,6 +417,8 @@ final class FoodSurvivalCoordinator {
             @Override public boolean hasCleanFood() {
                 return cleanFoodScore() > 0;
             }
+            @Override public boolean hasLocalSupply(long tick, int target) { return exec.hasLocalSupply(tick, target); }
+            @Override public void localSupplyOnly(boolean local) { exec.localSupplyOnly(local); }
             @Override public void partialReserveFloor(int minimum) { exec.partialReserveFloor(minimum); }
             @Override public boolean away() {
                 return world.recordedHome() != null && client.player != null

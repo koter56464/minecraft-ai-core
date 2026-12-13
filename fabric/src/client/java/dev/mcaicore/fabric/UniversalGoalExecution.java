@@ -18,6 +18,8 @@ import dev.mcaicore.autonomy.DecisionDiagnostics.CandidateEval;
 import dev.mcaicore.autonomy.DecisionDiagnostics.CostBreakdown;
 import dev.mcaicore.autonomy.DecisionDiagnostics.IdleReason;
 import dev.mcaicore.autonomy.ItemRecipe;
+import dev.mcaicore.autonomy.FoodPolicy;
+import dev.mcaicore.autonomy.MiningBudget;
 import dev.mcaicore.autonomy.RecipeCatalog;
 import dev.mcaicore.autonomy.ResourceDependencyPlanner.PlanStep;
 import dev.mcaicore.autonomy.UniversalGoalMission;
@@ -203,6 +205,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
     private List<BlockPos> excavationClearance = List.of();
     private long excavationBreakStarted;
     private int excavationLegs;
+    private int reservedTierCuts;
 
     UniversalGoalExecution(Minecraft client, IBaritone baritone, FabricBaritonePort baritonePort,
                            FabricWorldPort world, ClientWorldProtection protection,
@@ -338,6 +341,39 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
             }
         }
         return usable;
+    }
+
+    @Override public MiningBudget miningBudget(PlanStep step, int radius) {
+        var tier = step.gatherSource().requiredPickaxeTier();
+        int all = 0, qualified = 0;
+        var inv = client.player.getInventory();
+        for (int i = 0; i < 36; i++) {
+            ItemStack tool = inv.getItem(i);
+            if (!tool.is(ItemTags.PICKAXES)) continue;
+            var rank = RecipeCatalog.standard().pickaxeTierOf(ClientCraftingExecutor.itemIdOf(tool));
+            int uses = usableCuts(tool);
+            all += uses;
+            if (rank.satisfies(tier)) qualified += uses;
+        }
+        BlockPos player = client.player.blockPosition();
+        BlockPos home = world.recordedHome();
+        BlockPos last = home;
+        double trail = 0;
+        for (BlockPos point : homeTrail) {
+            trail += Math.sqrt(last.distSqr(point));
+            last = point;
+        }
+        trail += Math.sqrt(last.distSqr(player));
+        var budget = MiningBudget.estimate(tier, step.targetAmount(), isOre(step.gatherSource()), radius,
+                (int) Math.ceil(trail), Math.max(0, home.getY() - player.getY()), qualified, all,
+                client.player.getFoodData().getFoodLevel(), configSupplier.get().autoEatFoodThreshold(),
+                FoodPolicy.calculateCleanFoodScore(world.collectPlayerFoodCandidates()));
+        log.info("MCAICORE mining_budget item={} estimate={} reserve={}", step.outputItem(), budget, budget.reserveTarget());
+        return budget;
+    }
+
+    private static int usableCuts(ItemStack tool) {
+        return tool.isDamageableItem() ? Math.max(0, tool.getMaxDamage() - tool.getDamageValue() - 2) : 65536;
     }
 
     @Override public void beginMission() {
@@ -773,6 +809,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         suspendedResumptionHint = null;
         triedSteps.clear();
         triedHurdles.clear();
+        reservedTierCuts = step.targetAmount();
         bulkOre = step.targetAmount() > 2;
         stop();
         this.searchRadius = radius;
@@ -999,6 +1036,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
             }
         }
         confirmGatherPickups(tick);
+        reservedTierCuts = Math.max(0, step.targetAmount() - pickedUp);
         int gained = world.inventoryCount(step.outputItem()) - stepInitialItemCount;
         if (gained >= step.targetAmount() && pickedUp >= step.targetAmount()) {
             if (activeDescentPlan != null && activeDescentPlan.kind() == PickupDescentPolicy.PlanKind.SCAFFOLD_EXIT) {
@@ -2556,6 +2594,9 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         var inv = client.player.getInventory();
         String kind = source.preferredToolKind();
         if ("PICKAXE".equals(kind)) {
+            // Save the last qualifying cuts for the ore. Excavation may use a
+            // cheaper pick even when the ore requires iron or better.
+            boolean digging = source == EXCAVATION_TOOL && gatherSource != null;
             int bestHotbar = -1;
             int bestRank = -1;
             var catalog = RecipeCatalog.standard();
@@ -2563,6 +2604,11 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
                 ItemStack st = inv.getItem(s);
                 if (st.is(ItemTags.PICKAXES) && st.isCorrectToolForDrops(block) && canKeepMining(st) && yieldsTarget(st, source, block)) {
                     int rank = catalog.pickaxeTierOf(ClientCraftingExecutor.itemIdOf(st)).rank();
+                    if (rank < source.requiredPickaxeTier().rank()) continue;
+                    if (digging && rank >= gatherSource.requiredPickaxeTier().rank()
+                            && usableCuts(st) <= reservedTierCuts) continue;
+                    if (digging && rank < gatherSource.requiredPickaxeTier().rank()
+                            && rank >= ItemRecipe.ToolTier.STONE.rank()) rank += ItemRecipe.ToolTier.DIAMOND.rank();
                     if (rank > bestRank || (rank == bestRank && s == inv.getSelectedSlot())) {
                         bestRank = rank;
                         bestHotbar = s;
@@ -2581,10 +2627,10 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
                 ItemStack st = inv.getItem(s);
                 if (st.is(ItemTags.PICKAXES) && st.isCorrectToolForDrops(block) && canKeepMining(st) && yieldsTarget(st, source, block)) {
                     String id = ClientCraftingExecutor.itemIdOf(st);
+                    if (digging && catalog.pickaxeTierOf(id).satisfies(gatherSource.requiredPickaxeTier())
+                            && usableCuts(st) <= reservedTierCuts) continue;
                     if (catalog.pickaxeTierOf(id).satisfies(source.requiredPickaxeTier())) {
-                        return crafting.selectOrSwapToHotbar(candidate -> candidate.is(ItemTags.PICKAXES)
-                                && id.equals(ClientCraftingExecutor.itemIdOf(candidate)) && canKeepMining(candidate)
-                                && yieldsTarget(candidate, source, block), 0) >= 0
+                        return crafting.selectOrSwapToHotbar(candidate -> candidate == st, 0) >= 0
                                 && client.player.getMainHandItem().isCorrectToolForDrops(block);
                     }
                 }

@@ -1,0 +1,38 @@
+package dev.mcaicore.autonomy;
+
+import dev.mcaicore.autonomy.ItemRecipe.ToolTier;
+
+/** Estimates for a single mining departure. The search radius is a horizon, not a known path. */
+public record MiningBudget(ToolTier tier, int cuts, int tierUses, int totalUses, int approachUses,
+                           int exitUses, int workFood, int returnFood, int carriedFood, int margin,
+                           int trail, int climb) {
+    public static MiningBudget estimate(ToolTier tier, int cuts, boolean ore, int radius,
+                                        int trail, int climb, int tierUses, int totalUses,
+                                        int food, int threshold, int carriedFood) {
+        // Reversible travel normally costs no cuts. Allow a small contingency for
+        // changes to the corridor, separate from the tier-specific harvest.
+        boolean longLeg = ore && tier.satisfies(ToolTier.STONE)
+                && (radius >= 24 || climb >= 12 || trail >= 48);
+        int search = longLeg ? radius : 0;
+        int approach = longLeg ? Math.ceilDiv(search, 2) : 0;
+        int exit = longLeg ? Math.clamp(Math.ceilDiv(climb + search, 8), 2, 12) : 0;
+        // Conservative nutrition points for a sprinting route with jumps.
+        int home = longLeg ? Math.ceilDiv(trail + search + 3 * climb, 40) : 0;
+        int work = longLeg ? 2 + Math.ceilDiv(search + cuts + approach, 20) : 0;
+        return new MiningBudget(tier, cuts, tierUses, totalUses, approach, exit,
+                work, home, carriedFood, food - threshold, trail, climb);
+    }
+
+    public int reserveTarget() {
+        if (workFood == 0) return 0;
+        return Math.clamp(workFood + returnFood - Math.max(0, margin) + 2, 3, 16);
+    }
+
+    public boolean missingExitFood() {
+        return returnFood > 0 && margin + carriedFood < returnFood;
+    }
+
+    public boolean missingTool() {
+        return tierUses < cuts || totalUses < cuts + approachUses + exitUses;
+    }
+}

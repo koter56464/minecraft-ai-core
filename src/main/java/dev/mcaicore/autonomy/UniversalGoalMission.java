@@ -68,6 +68,7 @@ public final class UniversalGoalMission {
         Map<String, Integer> inventorySnapshot();
         default Map<String, Integer> planningInventorySnapshot() { return inventorySnapshot(); }
         default void beginMission() { }
+        default MiningBudget miningBudget(PlanStep step, int radius) { return null; }
         /** Pure read-only hint preparation while mission is suspended (never mutates inputs/slots/nav). */
         default void preplanWhileSuspended(PlanStep step, long tick) { }
         boolean hasNearbyCraftingTable();
@@ -105,7 +106,9 @@ public final class UniversalGoalMission {
     private boolean stepStarted;
     private StepPreparation upcoming;
 
+    private int departureReserve;
     public StepPreparation upcomingStep() { return upcoming; }
+    public int departureReserve() { return active() && !stepStarted ? departureReserve : 0; }
     private boolean homeInitialized;
     private UUID missionId;
     private int requiredOutput;
@@ -206,6 +209,7 @@ public final class UniversalGoalMission {
         targetCount = plan.targetCount();
         searchRadius = clampedRadius;
         upcoming = null;
+        departureReserve = 0;
         missionId = UUID.randomUUID();
         requiredOutput = Math.max(1, targetCount - ownedTarget());
         correlatedOutput = pendingTransfer = 0;
@@ -303,7 +307,7 @@ public final class UniversalGoalMission {
             cancel("REPLACED_WHILE_SUSPENDED");
             return;
         }
-        if (suspendedPhase == Phase.EXECUTING && stepIndex < steps.size()) {
+        if (suspendedPhase == Phase.EXECUTING && stepStarted && stepIndex < steps.size()) {
             actuator.preplanWhileSuspended(steps.get(stepIndex), snapshot.activeWorldTick());
         }
         if (snapshot.owner() != ControlOwner.NONE || snapshot.paused() || !snapshot.inputReady()
@@ -462,6 +466,7 @@ public final class UniversalGoalMission {
                         Flight.plan("goal.refresh", "item", current.outputItem(), "planned", current.targetAmount(),
                                 "required", prepared.ingredientDemand(), "remaining", quota);
                         if (quota == 0) {
+                            departureReserve = 0;
                             stepIndex++;
                             continue;
                         }
@@ -471,6 +476,29 @@ public final class UniversalGoalMission {
                         steps = List.copyOf(revised);
                     }
                 }
+                // Only the real transition can request supplies. FOOD evaluates it on its
+                // next normal tick. No current step or active input exists at this boundary.
+                if (current.gatherSource() != null && current.gatherSource().requiredPickaxeTier() != ItemRecipe.ToolTier.NONE) {
+                    var budget = actuator.miningBudget(current, searchRadius);
+                    if (budget != null) {
+                        if (budget.missingTool()) {
+                            var inventory = new java.util.HashMap<>(actuator.planningInventorySnapshot());
+                            inventory.keySet().removeIf(id -> RecipeCatalog.standard().pickaxeTierOf(id).satisfies(budget.tier()));
+                            if (!replan("INSUFFICIENT_TOOL_DURABILITY", inventory))
+                                finish(Phase.FAILED, "INSUFFICIENT_TOOL_DURABILITY", TaskOutcome.PATH_FAILED);
+                            return;
+                        }
+                        if (departureReserve == 0 && budget.carriedFood() < budget.reserveTarget()) {
+                            departureReserve = budget.reserveTarget();
+                            return;
+                        }
+                        if (budget.missingExitFood()) {
+                            finish(Phase.FAILED, "INSUFFICIENT_RETURN_FOOD", TaskOutcome.PATH_FAILED);
+                            return;
+                        }
+                    }
+                }
+                departureReserve = 0;
                 if (targetItem.equals(current.outputItem())) stepStartCount = ownedTarget();
                 actuator.beginStep(current, searchRadius, now);
                 stepStarted = true;
@@ -571,10 +599,15 @@ public final class UniversalGoalMission {
     }
 
     private boolean replan(String why) {
+        return replan(why, actuator.planningInventorySnapshot());
+    }
+
+    private boolean replan(String why, Map<String, Integer> inventory) {
+        departureReserve = 0;
         if (replans >= MAX_REPLANS) return false;
         replans++;
         PlanResult next = planner.plan(targetItem, targetCount,
-                actuator.planningInventorySnapshot(), actuator.hasNearbyCraftingTable(), actuator.hasNearbyFurnace(), actuator.availableSources(searchRadius));
+                inventory, actuator.hasNearbyCraftingTable(), actuator.hasNearbyFurnace(), actuator.availableSources(searchRadius));
         if (!next.ok()) {
             reason = next.failureReason();
             return false;

@@ -224,6 +224,16 @@ final class FoodSurvivalExecutor {
     }
 
     private long returnDeadline;
+    private boolean localSupplyOnly;
+    void localSupplyOnly(boolean local) { localSupplyOnly = local; }
+
+    /** At an idle step boundary, avoid taking a FOOD lease for an empty search. */
+    boolean hasLocalSupply(long tick, int target) {
+        if (client.player == null || client.level == null || world.recordedHome() == null) return false;
+        currentTick = tick;
+        return FoodPolicy.calculateFoodPotential(world.collectPlayerFoodCandidates(), world.inventorySnapshot()) >= target
+                || findBestFoodDrop() != null || findBestFoodMob() != null || scanFoodBlocks().any();
+    }
     private int partialFloor = Integer.MAX_VALUE;
     void partialReserveFloor(int minimum) { partialFloor = minimum; }
 
@@ -484,6 +494,7 @@ final class FoodSurvivalExecutor {
         if (world.recordedHome() != null && foodDeficit < targetFoodUnits
                 && client.player.getFoodData().getFoodLevel() > configSupplier.get().autoEatFoodThreshold()
                 && cleanScore >= partialFloor) return StepTickResult.COMPLETED;
+        if (localSupplyOnly) return StepTickResult.failed("NO_LOCAL_DEPARTURE_FOOD");
         // 9. Step B6: explore nearby loaded chunks for food sources.
         hudActivity = "Exploring";
         hudTarget = "food";
