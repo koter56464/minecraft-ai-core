@@ -86,8 +86,8 @@ flowchart LR
 ## 6. Development Roadmap
 
 ### Near-Term — Stabilization & Verification (`develop`)
-1. Re-verify `develop` (`dc29e3b`) in manual natural-world testing and close end-to-end `diamond_pickaxe` + `HOME` return acceptance.
-2. Complete physical human-in-the-loop acceptance (real input rebinds, shield across `F8`, OS focus, native GUI) and live Paper 26.3 server testing before any merge to `main`.
+1. Verify complete `diamond_pickaxe` acquisition and return to the original safe `HOME` from empty inventory in ordinary Survival. Track the consistent Fabric fixture separately under the [P0.2 evidence rules](P02_INTEGRATION_READINESS.md).
+2. Complete real input rebinds, shield across `F8`, OS focus, native GUI and remote Paper 26.3 checks before release acceptance.
 
 ### Next — Reusable Skill Library
 3. Refactor gather, craft, smelt, food acquisition, workstation placement, and navigation executors into a uniform composable **Skill** interface with explicit preconditions, telemetry, and fail-closed cleanup.
