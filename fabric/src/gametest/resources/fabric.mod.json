@@ -16,6 +16,7 @@
       "dev.mcaicore.fabric.CreeperEscapeGameTest",
       "dev.mcaicore.fabric.MeleeGameTest",
       "dev.mcaicore.fabric.FoodAcquisitionGameTest",
+      "dev.mcaicore.fabric.LateFoodRecoveryGameTest",
       "dev.mcaicore.fabric.SurvivalBlockersGameTest",
       "dev.mcaicore.fabric.MovingHuntSmoothnessGameTest",
       "dev.mcaicore.fabric.TerracePickupGameTest",
