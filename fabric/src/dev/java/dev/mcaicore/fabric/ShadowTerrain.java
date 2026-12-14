@@ -41,6 +41,17 @@ final class ShadowTerrain implements BlastWorldView {
     static final class Timeout extends RuntimeException {
         Timeout() { super(null, null, false, false); }
     }
+    static void linkAdapter() {
+        // Keep adapter linkage off the first route's live snapshot deadline.
+        try {
+            var lookup = java.lang.invoke.MethodHandles.lookup();
+            lookup.ensureInitialized(RouteView.class);
+            lookup.ensureInitialized(Cell.class);
+        } catch (IllegalAccessException impossible) {
+            throw new IllegalStateException(impossible);
+        }
+    }
+
     private static final Timeout TIMEOUT = new Timeout();
     private record Cell(BlockState state, VoxelShape shape, boolean safe, int type) {}
     private final Long2ObjectOpenHashMap<Cell> cells = new Long2ObjectOpenHashMap<>(128);

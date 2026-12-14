@@ -65,12 +65,46 @@ final class LiveShadow {
     private final Set<String> moves = new TreeSet<>();
     private Window window;
     private static final int HORIZON = 20;
+    // Manual harness construction is confined to the client thread.
+    private static boolean initialized;
 
     LiveShadow(Minecraft mc, WorldKnowledgeStore knowledge, Supplier<BlockPos> home) {
         this.mc=mc;
         this.knowledge=knowledge;
         this.policy=new ClientWorldProtection(mc,knowledge);
         this.home=home;
+        if (!initialized && (observeM2 || observeM3)) {
+            long start = System.nanoTime();
+            try { initializeObservers(observeM2, observeM3); initialized = true; }
+            catch (RuntimeException | LinkageError failure) { fault(failure); }
+            if (PROFILE) System.out.println("SHADOW_INIT_NS " + (System.nanoTime()-start));
+        }
+    }
+
+    // Resolve lazy contracts and solver paths at dev harness setup. Use disposable
+    // planners and synthetic grids so no cache, prediction or game state crosses over.
+    private static void initializeObservers(boolean route, boolean tactical) {
+        ShadowTerrain.linkAdapter();
+        var header = new SnapshotHeader("observer-init", 1, 1, 1, 0);
+        var origin = new VoxelPos(0,0,0);
+        var target = new VoxelPos(4,0,0);
+        var budget = new ComputeBudget(10_000_000L, 16000, 192);
+        if (route) {
+            var grid = new GridBaritoneWorld.Builder(-8,-2,-8,17,7,17)
+                    .fill(-8,-1,-8,8,-1,8,GridBaritoneWorld.BEDROCK).build();
+            new BaritoneCompatibleReachabilityCertifier().analyze(new BaritoneReachabilityRequest(
+                    header,origin,new TargetSpec(target,0,0),BaritoneProfile.C4_SAFE_REVERSIBLE,
+                    new BaritoneProfile.PlayerInventoryState(ToolTier.NONE,0,false,20),grid,8,0,0,budget,0));
+        }
+        if (tactical) {
+            var grid = new dev.mcaicore.research.blast.GridBlastWorld.Builder(-12,-2,-12,25,6,25)
+                    .fill(-12,-1,-12,12,-1,12,dev.mcaicore.research.blast.GridBlastWorld.SOLID).build();
+            var kin = new PlayerKinematics(origin,.5,0,.5,0,0,0,true,true,3,false);
+            var player = new PlayerCombatState(kin,20,20,0,true,200,0,0,0,7,12,0,3.8,2,false);
+            var hostile = HostileEntity.creeper(1,2.5,0,.5,20,true,false,16,22,.12);
+            new TacticalSurvivalPlanner().plan(new TacticalRequest(header,player,List.of(hostile),List.of(),
+                    grid,target,HORIZON,HardConstraintPolicy.DEFAULT,UtilityWeights.DEFAULT,RewardWeights.DEFAULT,budget));
+        }
     }
 
     private static VoxelPos voxel(BlockPos p) { return new VoxelPos(p.getX(),p.getY(),p.getZ()); }
