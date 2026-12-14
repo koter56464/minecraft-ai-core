@@ -46,7 +46,7 @@ public final class ResourceTerrainStressGameTest implements FabricClientGameTest
                 results.stream().filter(Result::passGoal).count());
     }
 
-    private static Result observe(ClientGameTestContext ctx, TestSingleplayerContext world, MinecraftAiCoreClient core,
+    static Result observe(ClientGameTestContext ctx, TestSingleplayerContext world, MinecraftAiCoreClient core,
                                   String topology, int mirror) {
         var server = world.getServer();
         server.runCommand("kill @e[tag=terrain_stress]");
