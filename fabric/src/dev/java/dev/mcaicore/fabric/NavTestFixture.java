@@ -84,6 +84,10 @@ final class NavTestFixture {
 
     private NavTestFixture() { }
 
+    static List<Scenario> scenarios() {
+        return List.copyOf(SCENARIOS.values());
+    }
+
     static Scenario get(ScenarioId id) {
         return id == null ? null : SCENARIOS.get(id);
     }
@@ -144,17 +148,19 @@ final class NavTestFixture {
         buildAllLanes(level);
         List<ServerPlayer> players = server.getPlayerList().getPlayers();
         if (players.isEmpty()) return false;
-        ServerPlayer player = players.getFirst();
+        return placePlayerAtStart(level, players.getFirst(), scenario);
+    }
+
+    static boolean placePlayerAtStart(ServerLevel level, ServerPlayer player, Scenario scenario) {
         Point start = scenario.start();
         player.setSprinting(false);
         player.setShiftKeyDown(false);
         player.setDeltaMovement(0.0, 0.0, 0.0);
-        player.teleportTo(level, start.x() + 0.5, start.y(), start.z() + 0.5,
+        return player.teleportTo(level, start.x() + 0.5, start.y(), start.z() + 0.5,
                 java.util.Set.of(), scenario.initialYaw(), 0.0f, true);
-        return true;
     }
 
-    private static void buildAllLanes(ServerLevel level) {
+    static void buildAllLanes(ServerLevel level) {
         // Lane A/B/C: descent pad around x=-2..3, z=-3..4
         clearVolume(level, -2, 69, -3, 3, 73, 4);
         fillFloor(level, -2, 68, -3, 3, 4);

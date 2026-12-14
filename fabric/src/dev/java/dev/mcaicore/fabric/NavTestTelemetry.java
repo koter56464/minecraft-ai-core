@@ -218,7 +218,7 @@ final class NavTestTelemetry {
         }
     }
 
-    private byte[] serializeJson(Summary s, int captured) {
+    byte[] serializeJson(Summary s, int captured) {
         StringBuilder sb = new StringBuilder(4096);
         sb.append("{\n");
         sb.append("  \"scenarioId\": \"").append(s.scenarioId()).append("\",\n");

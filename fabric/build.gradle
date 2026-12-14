@@ -10,6 +10,8 @@ group = project.maven_group
 base { archivesName = 'mcaicore' }
 
 def includeDevHarness = providers.gradleProperty('mcaicore.devHarness').map { it.toBoolean() }.getOrElse(false)
+def manualTests = providers.gradleProperty('mcaicore.manualTestRunner').map { it.toBoolean() }.getOrElse(false)
+if (manualTests) includeDevHarness = true
 
 loom {
     splitEnvironmentSourceSets()
@@ -84,9 +86,36 @@ java {
     withSourcesJar()
 }
 
+tasks.named('processDevResources', ProcessResources) {
+    from('../docs') {
+        include 'STAGE_B_IN_GAME_CHECKLIST.md', 'ROUND5_ARBITER_IN_GAME_ADDENDUM.md',
+                'archive/C3_J6_RUNTIME_RUNBOOK.md', 'archive/C3_J7_RUNTIME_RUNBOOK.md'
+        into 'manual-test-sources'
+    }
+}
+
 if (includeDevHarness) {
     tasks.named('jar', Jar) {
+        archiveClassifier = 'dev-harness'
         from sourceSets.dev.output
+    }
+}
+
+if (manualTests) {
+    dependencies { runtimeOnly baritoneApi }
+    loom.runs.named('client') {
+        vmArg '-Dmcaicore.manualTestRunner=true'
+        runDir 'run/manual-tests'
+    }
+    sourceSets.gametest {
+        java.setSrcDirs(['src/manualGametest/java'])
+        resources.setSrcDirs(['src/manualGametest/resources'])
+        compileClasspath += sourceSets.dev.output
+        runtimeClasspath += sourceSets.dev.output
+    }
+    loom.runs.named('clientGameTest') {
+        vmArg '-Dmcaicore.manualTestRunner=true'
+        runDir 'run/manual-gametest'
     }
 }
 

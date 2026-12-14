@@ -46,7 +46,8 @@
       "Correction","Receipt","Reconciled","MissionEnded","Death","Disconnect","RecordingClosed",
       "RecordingGap","Wait","Incident","CaptureTiming","DropLinked","ProofObserved",
       "ActionSpan","DecisionAlternative","DecisionTrace","Failure","HomeRecorded","HomeRejected",
-      "IdleTickSummary","Movement","PlacementAttempt","RouteRejected","SpatialReset","TargetSwitch"
+      "IdleTickSummary","Movement","PlacementAttempt","RouteRejected","SpatialReset","TargetSwitch",
+      "BaritonePath","BaritonePathStep","ManualTestState"
     ]},
     "payload":{"type":"object"}
   },

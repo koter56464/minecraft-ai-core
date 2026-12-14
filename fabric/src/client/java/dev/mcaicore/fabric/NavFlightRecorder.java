@@ -32,16 +32,23 @@ import net.minecraft.util.Util;
 public final class NavFlightRecorder {
     private static volatile BehaviorFlight behavior;
 
-    static BehaviorFlight startBehavior(Path gameDirectory, AiCoreConfig config) {
-        if (!Boolean.getBoolean("mcaicore.flight")) return null;
+    static BehaviorFlight startBehavior(Path gameDirectory, AiCoreConfig config, boolean manualTests) {
+        boolean persistent = Boolean.getBoolean("mcaicore.flight");
+        if (!persistent && !manualTests) return null;
         try {
-            behavior = new BehaviorFlight(gameDirectory.resolve("mcaicore-flight"));
+            behavior = new BehaviorFlight(gameDirectory.resolve("mcaicore-flight"), persistent);
             behavior.open(config);
             return behavior;
         } catch (RuntimeException unavailable) {
             dev.mcaicore.Flight.attach(null);
             return null;
         }
+    }
+
+    static boolean observeBehavior(java.util.function.Consumer<FlightJournal.Event> observer) {
+        if (behavior == null) return false;
+        behavior.observe(observer);
+        return true;
     }
 
     static String warning() { return behavior == null ? null : behavior.warning(); }

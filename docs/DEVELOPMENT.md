@@ -2,6 +2,8 @@
 
 This guide covers building Minecraft AI Core from source, running automated tests and live Minecraft 26.3 Fabric Client GameTests, and contributing cleanly under the project's engineering policies.
 
+For supervised gameplay tests in a disposable world, see [Manual Test Runner](MANUAL_TEST_RUNNER.md).
+
 ## 1. Toolchains & Dependencies
 
 - **JDK 21:** Builds and tests the pure Java 21 domain module (`src/main`, `src/test`).

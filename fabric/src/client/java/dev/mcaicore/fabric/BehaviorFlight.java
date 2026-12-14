@@ -10,6 +10,8 @@ import net.minecraft.client.Minecraft;
 final class BehaviorFlight implements Flight.Sink {
     private final Thread producer = Thread.currentThread();
     private final FlightJournal journal;
+    private final boolean persistent;
+    private java.util.function.Consumer<FlightJournal.Event> observer;
     private final AtomicLong faults = new AtomicLong();
     private final ObservedWorld view = new ObservedWorld();
     private long seq, tick, worldTick, revision, observation, generation, life, session;
@@ -32,12 +34,15 @@ final class BehaviorFlight implements Flight.Sink {
     private long lastFailure, repeats;
     private String previousFailure, leaseSource;
 
-    BehaviorFlight(Path root) {
+    BehaviorFlight(Path root) { this(root, true); }
+
+    BehaviorFlight(Path root, boolean persistent) {
+        this.persistent = persistent;
         journal = new FlightJournal(root, FlightJournal.Limits.configured());
     }
 
     void open(AiCoreConfig config) {
-        journal.start();
+        if (persistent) journal.start();
         Flight.attach(this);
         Flight.event("RunStarted", "NavFlightRecorder", "baseline", "e77ffc5", "minecraft", "26.3",
                 "baritone", "5bb372ef", "policy", 1, "autonomy", config.autonomyEnabled(),
@@ -54,8 +59,15 @@ final class BehaviorFlight implements Flight.Sink {
         disconnect();
         Flight.event("RecordingClosed", "client", "dropped", journal.dropped, "faults", faults.get());
         Flight.attach(null);
-        journal.close();
-        journal.await(1200);
+        if (persistent) {
+            journal.close();
+            journal.await(1200);
+        }
+    }
+
+    void observe(java.util.function.Consumer<FlightJournal.Event> listener) {
+        observer = listener;
+        refresh = true;
     }
 
     void disconnect() {
@@ -296,7 +308,11 @@ final class BehaviorFlight implements Flight.Sink {
                     kind.equals("Observed") ? id : observation, parent,
                     effect || kind.equals("DecisionPlanned") ? decision : 0,
                     effect ? (kind.equals("ActionEnded") ? parent : action) : 0, kind, source, fields, weight);
-            if (!journal.offer(e, priority)) refresh = true;
+            if (observer != null) {
+                try { observer.accept(e); }
+                catch (RuntimeException failure) { fault(); }
+            }
+            if (persistent && !journal.offer(e, priority)) refresh = true;
             if (kind.equals("LeaseEnded")) {
                 if ("C4".equals(leaseSource) || "EXTERNAL".equals(leaseSource))
                     Flight.linked("MissionEnded", leaseSource, id, fields);

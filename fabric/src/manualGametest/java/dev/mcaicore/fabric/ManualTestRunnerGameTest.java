@@ -1,0 +1,175 @@
+package dev.mcaicore.fabric;
+
+import com.google.gson.JsonParser;
+import com.mojang.blaze3d.platform.InputConstants;
+import dev.mcaicore.ControlManager;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.zip.ZipFile;
+import net.fabricmc.api.ClientModInitializer;
+import net.fabricmc.fabric.api.client.gametest.v1.FabricClientGameTest;
+import net.fabricmc.fabric.api.client.gametest.v1.context.ClientGameTestContext;
+import net.fabricmc.fabric.api.client.message.v1.ClientSendMessageEvents;
+import net.fabricmc.fabric.api.message.v1.ServerMessageEvents;
+import net.fabricmc.loader.api.FabricLoader;
+import net.minecraft.client.gui.screens.TitleScreen;
+import net.minecraft.core.BlockPos;
+import net.minecraft.world.level.block.Blocks;
+import org.slf4j.LoggerFactory;
+
+public final class ManualTestRunnerGameTest implements FabricClientGameTest {
+    private static final String REMARK = "Manual controller integration remark";
+    private static final BlockPos MARK = new BlockPos(55, 71, 3);
+
+    @Override public void runTest(ClientGameTestContext context) {
+        var core = FabricLoader.getInstance().getEntrypoints("client", ClientModInitializer.class).stream()
+                .filter(MinecraftAiCoreClient.class::isInstance).map(MinecraftAiCoreClient.class::cast).findFirst().orElseThrow();
+        var input = context.getInput();
+        try (var normal = context.worldBuilder().create()) {
+            normal.getConnection().waitForChunksDownload();
+            context.waitFor(c -> c.player != null && core.taskSnapshot() != null && core.taskSnapshot().inWorld(), 250);
+            input.pressKey(InputConstants.KEY_J);
+            context.waitTicks(4);
+            context.runOnClient(c -> {
+                if (c.gui.screen() instanceof ManualTestScreen || ManualTestFixture.hasController(c.player)) {
+                    throw new AssertionError("Controller leaked into an unmarked world");
+                }
+            });
+        }
+
+        context.clickScreenButton("Test Controller");
+        context.waitFor(c -> c.player != null && core.taskSnapshot() != null && core.taskSnapshot().inputReady()
+                && ManualTestFixture.hasController(c.player), 400);
+        var server = context.computeOnClient(c -> c.getSingleplayerServer());
+
+        try {
+            var root = context.computeOnClient(c -> c.gameDirectory.toPath().resolve("mcaicore-manual-tests")
+                    .resolve(ManualTestFixture.read(c).id().toString()));
+            input.pressKey(InputConstants.KEY_J);
+            context.waitForScreen(ManualTestScreen.class);
+            context.clickScreenButton("Close");
+            context.runOnClient(c -> {
+                for (int i = 0; i < 9; i++) {
+                    if (ManualTestFixture.isController(c.player.getInventory().getItem(i))) {
+                        c.player.getInventory().setSelectedSlot(i);
+                        return;
+                    }
+                }
+                throw new AssertionError("Controller item missing from hotbar");
+            });
+            input.pressMouse(3);
+            context.waitForScreen(ManualTestScreen.class);
+            // The fourth entry is the existing flat route, with other choices left in catalog order.
+            for (int i = 0; i < 3; i++) context.clickScreenButton("Next test");
+            clickEnabled(context, "Start");
+            var auto = awaitFile(context, root.resolve("attempts"), "attempt.json", "\"automatic\":\"PASS\"", 280);
+            awaitFile(context, auto.getParent(), "attempt.json", "\"restored\":\"RESTORED\"", 200);
+            input.pressKey(InputConstants.KEY_J);
+            context.waitForScreen(ManualTestScreen.class);
+            context.clickScreenButton("FAIL"); // The recorded automated pass must survive a different manual verdict.
+            awaitFile(context, auto.getParent(), "attempt.json", "\"manual\":\"FAIL\"", 60);
+            if (!Files.readString(auto).contains("\"automatic\":\"PASS\"")) throw new AssertionError("Verdicts were coupled");
+            context.clickScreenButton("Next test"); // Ascent control.
+            context.clickScreenButton("Next test"); // First imported checklist item.
+            clickEnabled(context, "Start");
+            var manual = awaitFile(context, root.resolve("attempts"), "attempt.json", "\"phase\":\"RUNNING\"", 200);
+            var changed = context.computeOnClient(c -> server.submit(
+                    () -> server.overworld().setBlockAndUpdate(MARK, Blocks.GOLD_BLOCK.defaultBlockState())));
+            context.waitFor(c -> changed.isDone(), 100);
+            if (!changed.join()) throw new AssertionError("Could not place the fixture marker");
+            long preRoll = System.nanoTime() + TimeUnit.SECONDS.toNanos(16);
+            context.waitFor(c -> System.nanoTime() >= preRoll, 500);
+
+            AtomicInteger cancelled = new AtomicInteger();
+            AtomicInteger received = new AtomicInteger();
+            ClientSendMessageEvents.CHAT_CANCELED.register(message -> {
+                if (REMARK.equals(message)) cancelled.incrementAndGet();
+            });
+            ServerMessageEvents.CHAT_MESSAGE.register((message, player, bound) -> {
+                if (REMARK.equals(message.signedContent())) received.incrementAndGet();
+            });
+            context.runOnClient(c -> c.getConnection().sendChat(REMARK));
+            context.waitTicks(4);
+            if (cancelled.get() != 1 || received.get() != 0) throw new AssertionError("Remark was not local-only");
+
+            input.pressKey(InputConstants.KEY_J);
+            context.waitForScreen(ManualTestScreen.class);
+            input.pressKey(InputConstants.KEY_F8);
+            context.waitFor(c -> core.taskSnapshot().hold() == ControlManager.HumanHold.EMERGENCY_STOP, 40);
+            context.clickScreenButton("Stop");
+            awaitFile(context, manual.getParent(), "attempt.json", "\"phase\":\"STOPPED\"", 60);
+            if (context.computeOnClient(c -> core.taskSnapshot().hold()) != ControlManager.HumanHold.EMERGENCY_STOP) {
+                throw new AssertionError("Controller released F8 hold");
+            }
+            context.clickScreenButton("Close");
+            input.pressKey(InputConstants.KEY_F9);
+            awaitFile(context, manual.getParent(), "attempt.json", "\"restored\":\"RESTORED\"", 200);
+            var wasReset = context.computeOnClient(c -> server.submit(
+                    () -> server.overworld().getBlockState(MARK).isAir()));
+            context.waitFor(c -> wasReset.isDone(), 100);
+            if (!wasReset.join()) {
+                throw new AssertionError("Fixture reset did not remove the marker block");
+            }
+            input.pressKey(InputConstants.KEY_J);
+            context.waitForScreen(ManualTestScreen.class);
+            clickEnabled(context, "Repeat");
+            awaitFile(context, root.resolve("attempts"), "attempt.json", "\"phase\":\"RUNNING\"", 200);
+            input.pressKey(InputConstants.KEY_J);
+            context.waitForScreen(ManualTestScreen.class);
+            context.clickScreenButton("SKIP");
+            awaitFile(context, root.resolve("attempts"), "attempt.json", "\"manual\":\"SKIP\"", 60);
+            awaitFile(context, manual.getParent(), "note.json", "\"after\":\"CAPTURING\"", 40);
+            context.clickScreenButton("Export ZIP");
+            var note = awaitFile(context, manual.getParent(), "note.json", "\"after\":\"COMPLETE\"", 520);
+            var zip = awaitFile(context, root.resolve("exports"), ".zip", "", 200);
+            try (var archive = new ZipFile(zip.toFile())) {
+                String notePath = root.relativize(note).toString().replace('\\', '/');
+                var metadata = JsonParser.parseString(new String(archive.getInputStream(archive.getEntry(notePath)).readAllBytes()))
+                        .getAsJsonObject();
+                if (!REMARK.equals(metadata.get("text").getAsString())
+                        || !metadata.has("worldGameTick") || !metadata.has("bot")
+                        || !metadata.get("beforeComplete").getAsBoolean()
+                        || archive.getEntry("sources/STAGE_B_IN_GAME_CHECKLIST.md") == null
+                        || !archive.stream().anyMatch(e -> e.getName().endsWith("/navigation.json"))
+                        || !archive.stream().anyMatch(e -> e.getName().contains("/notes/") && e.getName().endsWith(".jsonl.gz"))) {
+                    throw new AssertionError("ZIP missing expected evidence");
+                }
+            }
+            LoggerFactory.getLogger(getClass()).info("MANUAL_TEST_CONTROLLER_SMOKE_PASSED {}", zip);
+        } catch (Exception failure) {
+            throw new AssertionError("Manual Test Runner integration failed", failure);
+        } finally {
+            context.runOnClient(c -> c.disconnect(new TitleScreen(), false));
+            context.waitForScreen(TitleScreen.class);
+        }
+    }
+
+    private static void clickEnabled(ClientGameTestContext context, String label) {
+        context.waitFor(c -> c.gui.screen() instanceof ManualTestScreen screen
+                && net.fabricmc.fabric.api.client.screen.v1.Screens.getWidgets(screen).stream()
+                        .anyMatch(w -> w.active && w.getMessage().getString().equals(label)), 160);
+        context.clickScreenButton(label);
+    }
+
+    private static Path awaitFile(ClientGameTestContext context, Path root, String suffix, String marker, int ticks)
+            throws java.io.IOException {
+        Path[] found = {null};
+        context.waitFor(c -> {
+            if (!Files.isDirectory(root)) return false;
+            try (var entries = Files.walk(root)) {
+                for (Path file : entries.filter(p -> p.getFileName().toString().endsWith(suffix)).toList()) {
+                    if (marker.isEmpty() || Files.readString(file).contains(marker)) {
+                        found[0] = file;
+                        return true;
+                    }
+                }
+                return false;
+            } catch (java.io.IOException read) {
+                throw new java.io.UncheckedIOException(read);
+            }
+        }, ticks);
+        return found[0];
+    }
+}

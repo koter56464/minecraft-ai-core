@@ -43,7 +43,7 @@ public final class NavTestHarness implements DevNavHarnessBridge {
     }
 
     record RunRequest(String session, long epoch, String commandId, String trialId, String scenarioName) { }
-    private record PendingRun(RunRequest req, NavTestFixture.Scenario scenario) { }
+    private record PendingRun(RunRequest req, NavTestFixture.Scenario scenario, boolean manual) { }
 
     private static final class ActiveTrial {
         final String session;
@@ -83,6 +83,13 @@ public final class NavTestHarness implements DevNavHarnessBridge {
     private ControlManager control;
     private NavTestTelemetry telemetry;
     private PendingRun pending;
+    private ManualTestRunner manual;
+    private String manualTrial;
+    private String manualOutcome;
+
+    @Override public boolean recordsManualTests() {
+        return Boolean.getBoolean("mcaicore.manualTestRunner");
+    }
     private ActiveTrial active;
     private volatile String lastOutcome = "NONE";
     private volatile NavTestTelemetry.Summary lastSummary;
@@ -119,6 +126,10 @@ public final class NavTestHarness implements DevNavHarnessBridge {
     }
 
     @Override public void registerCommands() {
+        if (recordsManualTests()) {
+            manual = new ManualTestRunner(this);
+            manual.register();
+        }
         if (!enabled.getAsBoolean()) return;
         CommandRegistrationCallback.EVENT.register((dispatcher, registry, environment) -> {
             if (environment.includeDedicated && !environment.includeIntegrated) return;
@@ -167,7 +178,7 @@ public final class NavTestHarness implements DevNavHarnessBridge {
     }
 
     @Override public void onNewSession(net.minecraft.client.Minecraft client, CoreEngine engine, ControlManager control,
-                                       C4FabricExecution execution, C4OakMission oakMission, C4Commands c4Commands) {
+                                       C4FabricExecution execution, C4OakMission oakMission, C4Commands c4Commands, Runnable cancelMission) {
         this.engine = engine;
         this.control = control;
         this.sessionBindings = new MinecraftSession(client, execution, oakMission, c4Commands);
@@ -177,6 +188,7 @@ public final class NavTestHarness implements DevNavHarnessBridge {
         this.telemetry = customTelemetry != null ? customTelemetry : new NavTestTelemetry(outDir);
         this.pending = null;
         this.active = null;
+        if (manual != null) manual.newSession(client, engine, cancelMission);
     }
 
     void attachForTest(CoreEngine engine, ControlManager control) {
@@ -192,6 +204,44 @@ public final class NavTestHarness implements DevNavHarnessBridge {
         if (!integrated || !bridgeAvailable.getAsBoolean()) return "REJECTED_NOT_READY";
         RunRequest req = parseRun(payload);
         if (req == null) return "REJECTED_SCHEMA";
+        return queue(req, snapshot, false);
+    }
+
+    synchronized String offerManual(String trialId, NavTestFixture.Scenario scenario, StatusSnapshot snapshot) {
+        if (manual == null || !manual.allowed()) return "REJECTED_NOT_READY";
+        var request = new RunRequest(snapshot.sessionId(), snapshot.controlEpoch(),
+                UUID.randomUUID().toString(), trialId, scenario.id().name());
+        String result = queue(request, snapshot, true);
+        if ("QUEUED_FOR_NAV_TEST".equals(result)) {
+            manualTrial = trialId;
+            manualOutcome = null;
+        }
+        return result;
+    }
+
+    String manualOutcome(String trialId) {
+        return trialId.equals(manualTrial) ? manualOutcome : null;
+    }
+
+    synchronized void stopManual(String trialId, String reason) {
+        if (!trialId.equals(manualTrial)) return;
+        if (pending != null && pending.manual() && trialId.equals(pending.req().trialId())) {
+            pending = null;
+            manualOutcome = reason;
+        }
+        if (active != null && trialId.equals(active.trialId)) {
+            finishTrial(reason, reason, engine.statusSnapshot(), true);
+        }
+    }
+
+    boolean availableForManual(StatusSnapshot snapshot) {
+        return pending == null && active == null && !isUnrelatedMissionActive() && snapshot.inWorld()
+                && snapshot.activeTaskId() == null && snapshot.owner() == ControlOwner.NONE
+                && snapshot.hold() == ControlManager.HumanHold.NONE && !snapshot.baritone().pathing()
+                && !snapshot.threatPresent();
+    }
+
+    private String queue(RunRequest req, StatusSnapshot snapshot, boolean manualRequest) {
         NavTestFixture.Scenario scenario = NavTestFixture.parseScenario(req.scenarioName());
         if (scenario == null) return "REJECTED_UNSUPPORTED_SCENARIO";
         if (snapshot == null || !snapshot.inWorld()) return "REJECTED_NOT_READY";
@@ -206,12 +256,19 @@ public final class NavTestHarness implements DevNavHarnessBridge {
         }
         NavTestFixture.VerificationResult fx = verifyFixture();
         if (fx == null || !fx.valid()) return "REJECTED_FIXTURE_INVALID";
-        pending = new PendingRun(req, scenario);
+        pending = new PendingRun(req, scenario, manualRequest);
         return "QUEUED_FOR_NAV_TEST";
     }
 
     @Override public synchronized void onTick(long tick, StatusSnapshot snapshot, boolean integrated, boolean paused) {
-        if (!enabled.getAsBoolean()) {
+        if (manual != null) {
+            if (manualTrial != null && !manual.allowed()) stopManual(manualTrial, "FIXTURE_NOT_AVAILABLE");
+            manual.tick(snapshot);
+            if (engine != null) snapshot = engine.statusSnapshot();
+        }
+        if (!enabled.getAsBoolean()
+                && !(pending != null && pending.manual())
+                && !(active != null && active.trialId.equals(manualTrial))) {
             if (active != null) finishTrial("HARNESS_DISABLED", "HARNESS_DISABLED", snapshot, true);
             pending = null;
             return;
@@ -254,7 +311,9 @@ public final class NavTestHarness implements DevNavHarnessBridge {
             StatusSnapshot snap = engine != null ? engine.statusSnapshot() : null;
             finishTrial("CONTROL_REVOKED", reason != null ? reason : "CONTROL_REVOKED", snap, false);
         }
+        if (pending != null && pending.manual()) manualOutcome = reason;
         pending = null;
+        if (manual != null) manual.controlRevoked(reason == null ? "CONTROL_REVOKED" : reason);
     }
 
     @Override public synchronized void onDisconnect() {
@@ -263,6 +322,7 @@ public final class NavTestHarness implements DevNavHarnessBridge {
             finishTrial("DISCONNECTED", "DISCONNECTED", snap, false);
         }
         pending = null;
+        if (manual != null) manual.disconnect();
     }
 
     @Override public boolean isActive() {
@@ -271,6 +331,12 @@ public final class NavTestHarness implements DevNavHarnessBridge {
 
     NavTestTelemetry.Summary lastSummary() {
         return lastSummary;
+    }
+
+    byte[] manualNavigationEvidence(String trialId) {
+        var summary = lastSummary;
+        return summary != null && trialId.equals(summary.trialId())
+                ? telemetry.serializeJson(summary, summary.frameCount()) : null;
     }
 
     String lastOutcome() {
@@ -290,6 +356,7 @@ public final class NavTestHarness implements DevNavHarnessBridge {
                 || snapshot.hold() != ControlManager.HumanHold.NONE
                 || !verifyFixture().valid()) {
             lastOutcome = "REJECTED_AT_START";
+            if (run != null && run.manual()) manualOutcome = lastOutcome;
             return;
         }
         String taskId = "navtest-" + run.req().trialId() + "-" + UUID.randomUUID().toString().substring(0, 8);
@@ -297,6 +364,7 @@ public final class NavTestHarness implements DevNavHarnessBridge {
                 snapshot.sessionId(), snapshot.controlEpoch(), taskId, 1, 8);
         if (!result.accepted()) {
             lastOutcome = "REJECTED_START_" + result.rejection().name();
+            if (run.req().trialId().equals(manualTrial)) manualOutcome = lastOutcome;
             return;
         }
         long acquiredEpoch = engine.statusSnapshot().controlEpoch();
@@ -343,6 +411,7 @@ public final class NavTestHarness implements DevNavHarnessBridge {
                 lastSummary = telemetry.endTrial(outcome, failureReason, true, epochAfter, areInputsCleared());
             }
             lastOutcome = outcome;
+            if (trial.trialId.equals(manualTrial)) manualOutcome = outcome + ":" + failureReason;
             log.info("MCAICORE NAV_TEST finish scenario={} trialId={} outcome={} reason={} epochAfter={}",
                     trial.scenario.id(), trial.trialId, outcome, failureReason, epochAfter);
         }

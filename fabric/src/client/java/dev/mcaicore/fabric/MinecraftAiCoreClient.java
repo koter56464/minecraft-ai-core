@@ -164,7 +164,8 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
     private final DevNavHarnessBridge devNavHarness = loadDevNavHarness();
 
     private static DevNavHarnessBridge loadDevNavHarness() {
-        if (!Boolean.getBoolean("mcaicore.navHarness")) return null;
+        if (!Boolean.getBoolean("mcaicore.navHarness")
+                && !Boolean.getBoolean("mcaicore.manualTestRunner")) return null;
         try {
             return (DevNavHarnessBridge) Class.forName("dev.mcaicore.fabric.NavTestHarness")
                     .getDeclaredConstructor().newInstance();
@@ -178,7 +179,8 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
         configDir = FabricLoader.getInstance().getConfigDir();
         configLoadResult = AiCoreConfig.loadAndRecover(configDir, LOG);
         config = configLoadResult.config();
-        flight = NavFlightRecorder.startBehavior(FabricLoader.getInstance().getGameDir(), config);
+        flight = NavFlightRecorder.startBehavior(FabricLoader.getInstance().getGameDir(), config,
+                devNavHarness != null && devNavHarness.recordsManualTests());
         net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientLifecycleEvents.CLIENT_STOPPING
                 .register(client -> NavFlightRecorder.stopAll());
         // Minecraft 26.3 uses SDL3 scancodes. No GLFW or raw keycode polling.
@@ -497,7 +499,7 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
         previousOwner = null;
         previousHold = null;
         if (devNavHarness != null) {
-            devNavHarness.onNewSession(client, engine, control, c4Game, oakMission, c4Commands);
+            devNavHarness.onNewSession(client, engine, control, c4Game, oakMission, c4Commands, guiController::cancelMission);
         }
         if (guiController instanceof ClientGuiController c) c.invalidateSnapshotCache();
     }

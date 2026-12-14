@@ -134,7 +134,8 @@ final class FlightJournal {
                 freed += e.weight;
                 consumed++;
                 if (e.seq > last + 1) gap(last + 1, e.seq - 1, e.monoNs, e.tick);
-                append(e.seq, e.monoNs, e.tick, encode(e));
+                append(e.seq, e.monoNs, e.tick, encode(e, run));
+                recordIncident(e);
                 if (e.kind.equals("MissionEnded") || e.kind.equals("Disconnect") || e.kind.equals("Death")
                         || e.kind.equals("HumanOverride")) seal();
             }
@@ -163,7 +164,7 @@ final class FlightJournal {
 
     private static Long id(long n) { return n == 0 ? null : n; }
 
-    private Map<String,Object> encode(Event e) {
+    static Map<String,Object> encode(Event e, String run) {
         var row = new LinkedHashMap<String,Object>();
         row.put("schemaVersion", 2);
         row.put("runId", run);
@@ -184,6 +185,10 @@ final class FlightJournal {
         var payload = new LinkedHashMap<String,Object>();
         for (int i = 0; i < e.fields.length; i += 2) payload.put((String)e.fields[i], e.fields[i+1]);
         row.put("payload", payload);
+        return row;
+    }
+
+    private void recordIncident(Event e) {
         switch (e.kind) {
             case "Death", "HumanOverride", "Incident", "RecordingGap", "ActionDenied", "Correction" -> {
                 long start = Math.max(0, e.monoNs - limits.before * 1_000_000_000L);
@@ -194,7 +199,6 @@ final class FlightJournal {
                 incidents.add(new Window(start, end));
             }
         }
-        return row;
     }
 
     private static final class Quota extends IOException {}
