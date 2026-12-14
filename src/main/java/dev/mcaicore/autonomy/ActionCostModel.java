@@ -1,7 +1,7 @@
 package dev.mcaicore.autonomy;
 
 import dev.mcaicore.autonomy.DecisionDiagnostics.CostBreakdown;
-import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.Map;
 
 /**
@@ -141,7 +141,8 @@ public final class ActionCostModel {
             boolean hasPos;
         }
 
-        private final Map<K, Entry> entries = new HashMap<>();
+        private final LinkedHashMap<K, Entry> entries = new LinkedHashMap<>();
+        public static final int CAPACITY = 512;
 
         public void recordFailure(K key, long tick) {
             recordFailure(key, tick, Double.NaN, Double.NaN, Double.NaN);
@@ -149,7 +150,12 @@ public final class ActionCostModel {
 
         public void recordFailure(K key, long tick, double x, double y, double z) {
             if (key == null) return;
-            Entry e = entries.computeIfAbsent(key, k -> new Entry());
+            Entry e = entries.remove(key);
+            if (e == null) {
+                if (entries.size() >= CAPACITY) entries.pollFirstEntry();
+                e = new Entry();
+            }
+            entries.put(key, e);
             e.failures++;
             long backoff = Math.min(MAX_COOLDOWN_TICKS, BASE_COOLDOWN_TICKS * (1L << Math.min(3, e.failures - 1)));
             e.cooldownUntil = tick + backoff;

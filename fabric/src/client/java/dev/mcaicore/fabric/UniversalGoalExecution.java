@@ -73,7 +73,6 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
     private static final int MAX_HOME_DISTANCE = ExecutionBounds.RADIUS;
     private static final int MAX_EXCAVATION_LEGS = 120;
     private static final int MAX_FAILED_APPROACHES = 6;
-    private static final int MAX_FAILED_CAVE_APPROACHES = 2;
     private static final int CLUSTER_DROP_BATCH_CAP = 12;
     private static final int MAX_CHUNKS_PER_TICK = 8;
     private static final long CHUNK_SCAN_BUDGET_NS = 1_500_000L;
@@ -130,7 +129,13 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
     private BlockOptionalMetaLookup oreFilter;
     private List<BlockPos> oreApproaches = List.of();
     private int approachSettleRetries;
-    private int failedOreApproaches;
+    private int failedFrontiers;
+    private long blockedSince = -1;
+    private BlockPos progressHint;
+    private double bestDistance;
+    private int detourSteps;
+    private record Deferred(BlockPos from, long revision, boolean forbidden) {}
+    private final java.util.LinkedHashMap<BlockPos, Deferred> deferred = new java.util.LinkedHashMap<>();
     private int failedGatherApproaches;
     private boolean singleTargetRoutes;
     private int singleTargetBudget;
@@ -307,6 +312,9 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
                         "basis", "TAKE_AND_BLOCK_ABSENT", "attribution", "INDETERMINATE");
                 Flight.linked("Reconciled", "goal.pickup", inference, "authorship", "UNKNOWN");
                 pickedUp += pickup.amount();
+                blockedSince = -1;
+                failedFrontiers = 0;
+                progressHint = null;
                 lastReceiptTick = tick;
                 confirmedOrigin = pickup.origin();
                 if (pickup.origin().equals(targetBlock) || targetBlock == null) pickupWaitUntil = 0;
@@ -729,7 +737,15 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
             var result = nativeNav.tick(tick);
             if (result == NativeBaritoneNavigator.Result.MOVING) return StepTickResult.RUNNING;
             explorationLegActive = false;
-            if (result == NativeBaritoneNavigator.Result.REACHED) return StepTickResult.COMPLETED;
+            if (result == NativeBaritoneNavigator.Result.REACHED) {
+                failedFrontiers = 0;
+                return StepTickResult.COMPLETED;
+            }
+            if (nativeNav.fatalFailure() != null) return StepTickResult.failed(nativeNav.fatalFailure());
+            if (gatherSource != null && ++failedFrontiers >= 4) {
+                return StepTickResult.blocked(new UniversalGoalMission.AccessFailure(
+                        UniversalGoalMission.Access.UNKNOWN,nativeNav.failureOr("NO_ROUTE"),0,failedFrontiers,0,false));
+            }
         }
         explorationLegActive = false;
         if (explorationAttempts++ >= MAX_EXPLORE_LEGS) return StepTickResult.failed(nativeNav.failureOr("EXPLORATION_LIMIT"));
@@ -842,6 +858,10 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         this.oreChunks.clear();
         this.oreCandidates.clear();
         this.veinHints.clear();
+        deferred.clear();
+        blockedSince = -1;
+        progressHint = null;
+        failedFrontiers = 0;
         this.excavationVisited.clear();
         this.excavationTrail.clear();
         this.triedExcavationStarts.clear();
@@ -850,7 +870,6 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         this.exploredChunks.clear();
         this.explorationAttempts = 0;
         this.approachSettleRetries = 0;
-        this.failedOreApproaches = 0;
         this.failedGatherApproaches = 0;
         this.singleTargetRoutes = false;
         this.singleTargetBudget = 0;
@@ -1178,7 +1197,6 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
                         lastBreakProgressTick = tick;
                         lastBreakStage = -1;
                         approachSettleRetries = 0;
-                        failedOreApproaches = 0;
                         oreApproaches = List.of();
                         continue; // Chain directly into mining on the SAME tick!
                     } else if (("DRIFTED_DURING_SETTLE".equals(nativeNav.lastFailure())
@@ -1191,8 +1209,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
                         singleTargetBudget = oreApproaches.size();
                         oreCandidates.addAll(oreApproaches);
                     } else {
-                        blockCooldowns.recordFailure(oreApproaches.getFirst(), tick);
-                        failedOreApproaches++;
+                        defer(oreApproaches.getFirst(), tick, false);
                     }
                     oreApproaches = List.of();
                     return StepTickResult.RUNNING;
@@ -1250,8 +1267,8 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
                             return StepTickResult.RUNNING;
                         }
                         boolean ore = isOre(step.gatherSource());
-                        if ((!ore || failedOreApproaches < MAX_FAILED_CAVE_APPROACHES)
-                                && selectOrApproachOre(step.gatherSource(), tick)) {
+                        revisitDeferred(tick);
+                        if (selectOrApproachOre(step.gatherSource(), tick)) {
                             if (targetBlock == null) return StepTickResult.RUNNING;
                         } else {
                             if (nativeNav.fatalFailure() != null) return StepTickResult.failed(nativeNav.fatalFailure());
@@ -1259,6 +1276,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
                             if (rejectedBoundary != null) return StepTickResult.failed(ExecutionBounds.reject(
                                     "PICKUP_OUTSIDE_HOME_RADIUS", world.recordedHome(), rejectedBoundary));
                             if (ore && startExcavation(step.gatherSource(), tick, null)) return StepTickResult.RUNNING;
+                            if (!deferred.isEmpty()) return blockedSource(step,tick);
                             return exploreGatherFrontier(tick);
                         }
                     } else {
@@ -1610,6 +1628,74 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
      * exposes one supported step, then hands movement back to native Baritone.
      * Terrain breaks never enter the resource pickup ledger.
      */
+    private boolean permittedResource(BlockPos pos) {
+        return world.miningAllowed(pos)
+                && !protection.previewHarvestTarget(pos, configSupplier.get().protectStructures()).protectedCell();
+    }
+
+    // Sample the failed approach from its original origin. Movement alone is not
+    // evidence of an opened passage. A changed sample permits a fresh live check.
+    private long accessRevision(BlockPos from, BlockPos to) {
+        long signature = 1;
+        int n = Math.clamp((int)Math.ceil(Math.sqrt(from.distSqr(to))), 1, 48);
+        for (int i = 0; i <= n; i++) {
+            BlockPos p = from.offset((to.getX()-from.getX())*i/n, (to.getY()-from.getY())*i/n,
+                    (to.getZ()-from.getZ())*i/n);
+            if (!isLoaded(p)) return Long.MIN_VALUE;
+            signature = 31*signature + Block.getId(client.level.getBlockState(p));
+            signature = 31*signature + Block.getId(client.level.getBlockState(p.above()));
+        }
+        return signature;
+    }
+
+    private void defer(BlockPos pos, long tick, boolean forbidden) {
+        if (deferred.containsKey(pos)) return;
+        if (deferred.size() >= 64) deferred.pollFirstEntry();
+        var from = client.player.blockPosition();
+        deferred.put(pos, new Deferred(from, accessRevision(from,pos), forbidden));
+        if (!forbidden) blockCooldowns.recordFailure(pos,tick);
+        Flight.plan("goal.defer","pos",pos,"reason",forbidden ? "PROTECTED" : "LOCAL_ROUTE",
+                "deferred",deferred.size(),"cooldowns",blockCooldowns.size());
+    }
+
+    private void revisitDeferred(long tick) {
+        if (deferred.isEmpty() || tick % 8 != 0) return;
+        var it = deferred.entrySet().iterator();
+        while (it.hasNext()) {
+            var entry = it.next();
+            var pos = entry.getKey();
+            var old = entry.getValue();
+            if (!isLoaded(pos)) continue;
+            if (!matchesGatherBlock(pos,gatherSource)) { it.remove(); continue; }
+            if (!permittedResource(pos)) continue;
+            boolean changed = old.forbidden() || old.revision() != accessRevision(old.from(),pos);
+            if (!changed && blockCooldowns.isOnCooldown(pos,tick)) continue;
+            if (changed) {
+                blockCooldowns.clearKey(pos);
+                excavationVisited.clear();
+                progressHint = null;
+                blockedSince = -1;
+            }
+            if (hasDryExposure(pos) && !oreCandidates.contains(pos)) oreCandidates.add(pos);
+            it.remove();
+        }
+    }
+
+    private StepTickResult blockedSource(PlanStep step, long tick) {
+        if (blockedSince < 0) {
+            blockedSince = tick;
+            log.info("MCAICORE source_blocked item={} deferred={} cooldowns={} candidates={} hints={} reason={}",
+                    step.outputItem(), deferred.size(),blockCooldowns.size(),oreCandidates.size(),veinHints.size(),nativeNav.lastFailure());
+        }
+        boolean forbidden = deferred.values().stream().allMatch(Deferred::forbidden);
+        var tier = step.gatherSource().requiredPickaxeTier();
+        boolean needsTool = tick == blockedSince && tier != ItemRecipe.ToolTier.NONE
+                && miningBudget(step,searchRadius).tierUses() == 0;
+        return StepTickResult.blocked(new UniversalGoalMission.AccessFailure(
+                forbidden ? UniversalGoalMission.Access.FORBIDDEN : UniversalGoalMission.Access.TEMPORARY,
+                forbidden ? "PROTECTED" : "APPROACH_EXHAUSTED",0,failedFrontiers,tick-blockedSince,needsTool));
+    }
+
     private boolean startExcavation(ItemRecipe.GatherSource source, long tick, BlockPos pickupTarget) {
         if (excavationLegs >= MAX_EXCAVATION_LEGS || tokenSupplier.get() == null) return false;
         BlockPos player = client.player.blockPosition();
@@ -1621,11 +1707,31 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
                     source.itemId(), player.toShortString());
             return false;
         }
+        var hints = pickupTarget != null ? List.of(pickupTarget)
+                : veinHints.stream().filter(p -> !deferred.containsKey(p) && !blockCooldowns.isOnCooldown(p,tick))
+                    .sorted(Comparator.comparingDouble(player::distSqr)).limit(12).filter(p -> {
+                        if (permittedResource(p)) return true;
+                        defer(p,tick,true);
+                        return false;
+                    }).toList();
+        if (hints.isEmpty()) return false;
         if (!client.player.onGround() || client.player.isInWater() || !standable(toPoint(player))) {
             return pickupTarget == null && approachDryExcavationStart(player, tick);
         }
-        var hints = pickupTarget != null ? List.of(pickupTarget)
-                : veinHints.stream().sorted(Comparator.comparingDouble(player::distSqr)).limit(12).toList();
+        if (pickupTarget == null) {
+            BlockPos focus = progressHint != null && hints.contains(progressHint) ? progressHint : hints.getFirst();
+            double distance = digDistance(player,focus);
+            if (!focus.equals(progressHint) || distance < bestDistance) {
+                progressHint = focus;
+                bestDistance = distance;
+                detourSteps = 0;
+            } else if (++detourSteps >= 5) {
+                defer(focus,tick,false);
+                progressHint = null;
+                return false;
+            }
+            hints = List.of(focus);
+        }
         BlockPos candidate = null;
         List<BlockPos> clearance = List.of();
         double best = Double.POSITIVE_INFINITY;
@@ -1780,9 +1886,9 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         for (BlockPos pos : veinHints) {
             if (pos.distSqr(player) <= 64 && isLoaded(pos) && matchesGatherBlock(pos, source)
                     && hasDryExposure(pos) && world.miningHit(pos) != null && !oreCandidates.contains(pos)) {
-                blockCooldowns.clearKey(pos);
+                if (deferred.containsKey(pos) || blockCooldowns.isOnCooldown(pos,currentTick)
+                        || !permittedResource(pos)) continue;
                 oreCandidates.add(pos);
-                failedOreApproaches = 0;
             }
         }
     }
@@ -1817,7 +1923,6 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         oreFilter = null;
         oreChunks.clear();
         singleTargetRoutes = false;
-        failedOreApproaches = 0;
         failedGatherApproaches = 0;
         return StepTickResult.RUNNING;
     }
@@ -2163,15 +2268,18 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
             BlockPos pos = oreCandidates.removeFirst();
             if (blockCooldowns.isOnCooldown(pos, tick)) {
                 if (diag != null && diag.size() < 5) diag.add(new CandidateEval(pos.toShortString(), null, "COOLDOWN_TTL"));
-                oreCandidates.add(pos);
-                break;
+                defer(pos,tick,false);
+                continue;
             }
+            if (deferred.containsKey(pos)) continue;
             if (!withinPickupEnvelope(pos)) continue;
             if (protection.inspectHarvestTarget(pos, protect).protectedCell()) {
+                defer(pos,tick,true);
                 if (diag != null && diag.size() < 5) diag.add(new CandidateEval(pos.toShortString(), costCache.get(pos), "PROTECTED_CELL"));
                 continue;
             }
             if (!world.miningAllowed(pos)) {
+                defer(pos,tick,true);
                 if (diag != null && diag.size() < 5) diag.add(new CandidateEval(pos.toShortString(), null, "RESTRICTED"));
                 continue;
             }
@@ -2187,7 +2295,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
             }
             List<Point> approaches = approachCellsFor(pos);
             if (approaches.isEmpty()) {
-                blockCooldowns.recordFailure(pos, tick);
+                defer(pos,tick,false);
                 if (diag != null && diag.size() < 5) diag.add(new CandidateEval(pos.toShortString(), costCache.get(pos), "NO_APPROACH_CELL"));
                 continue;
             }
@@ -2232,8 +2340,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
                 singleTargetBudget = ores.size();
                 oreCandidates.addAll(ores);
             } else {
-                blockCooldowns.recordFailure(ores.getFirst(), tick);
-                failedOreApproaches++;
+                defer(ores.getFirst(), tick, false);
             }
         }
         return !oreCandidates.isEmpty();

@@ -37,7 +37,18 @@ public final class UniversalGoalMission {
 
     public enum StepOutcome { RUNNING, STEP_COMPLETED, REPLAN_NEEDED, FAILED }
 
-    public record StepTickResult(StepOutcome outcome, String detail, int pendingOutput) {
+    /** Local navigation evidence, never authority to run a different step or credit output. */
+    public enum Access { FORBIDDEN, TEMPORARY, UNKNOWN }
+    public record AccessFailure(Access access, String cause, int alternatives, int failedFrontiers,
+                                long idleTicks, boolean needsTool) {}
+
+    public record StepTickResult(StepOutcome outcome, String detail, int pendingOutput, AccessFailure access) {
+        public StepTickResult(StepOutcome outcome, String detail, int pendingOutput) {
+            this(outcome, detail, pendingOutput, null);
+        }
+        public static StepTickResult blocked(AccessFailure failure) {
+            return new StepTickResult(StepOutcome.RUNNING, failure.cause(), 0, failure);
+        }
         public StepTickResult(StepOutcome outcome, String detail) { this(outcome, detail, 0); }
 
         /** Only after transferring a matching result. A timeout alone carries no evidence. */
@@ -509,6 +520,7 @@ public final class UniversalGoalMission {
             }
 
             StepTickResult res = actuator.tickStep(current, now);
+            if (res.access() != null) res = recoverAccess(res.access());
             switch (res.outcome()) {
                 case RUNNING -> { return; }
                 case STEP_COMPLETED -> {
@@ -596,6 +608,19 @@ public final class UniversalGoalMission {
                     : strict() ? "SERVER_PROOF_MISSING" : "TARGET_POSSESSION_WITHOUT_ACQUISITION_PROOF",
                     TaskOutcome.PATH_FAILED);
         }
+    }
+
+    static StepTickResult recoverAccess(AccessFailure failure) {
+        if (failure.needsTool()) return StepTickResult.replan("NO_VALID_HARVEST_TOOL");
+        if (failure.alternatives() > 0) return StepTickResult.RUNNING;
+        if (failure.access() == Access.UNKNOWN) {
+            return failure.failedFrontiers() >= 4 ? StepTickResult.failed("FRONTIER_EXHAUSTED:" + failure.cause())
+                    : StepTickResult.RUNNING;
+        }
+        // Allow one observation window for geometry or authorization to change.
+        if (failure.idleTicks() < 80) return StepTickResult.RUNNING;
+        return StepTickResult.failed(failure.access() == Access.FORBIDDEN
+                ? "SOURCE_PROTECTED" : "NO_ACCESSIBLE_SOURCE");
     }
 
     private boolean replan(String why) {
