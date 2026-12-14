@@ -2352,7 +2352,17 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
             BlockPos neighbor = pos.relative(side);
             if (!isLoaded(neighbor)) continue;
             BlockState state = client.level.getBlockState(neighbor);
-            if (!state.getFluidState().isEmpty()) return false;
+            if (!state.getFluidState().isEmpty()) {
+                // A dry cut over a single still water block cannot flood its neighbours.
+                // Keep side flow, deep water and any unsupported landing excluded.
+                if (side != Direction.DOWN || !state.is(Blocks.WATER) || !state.getFluidState().isSource()
+                        || !isLoaded(neighbor.below()) || client.player.getAirSupply() <= 200) return false;
+                var floor = client.level.getBlockState(neighbor.below());
+                if (!floor.isFaceSturdy(client.level,neighbor.below(),Direction.UP)
+                        || !floor.getFluidState().isEmpty() || PickupTerrain.hazard(floor)
+                        || protection.isProtectedForTravel(neighbor)) return false;
+                continue;
+            }
             exposed |= state.getCollisionShape(client.level, neighbor).isEmpty();
         }
         return exposed;
