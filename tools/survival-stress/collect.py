@@ -1,0 +1,158 @@
+"""Build comparable benchmark rows from exact GameTest markers and sealed FlightJournal segments."""
+import argparse
+import collections
+import csv
+import json
+import math
+from pathlib import Path
+import re
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "stage-a"))
+import replay
+
+START_DONE = re.compile(r"MCAICORE_TEST (START|DONE) ([\w.]+)")
+SAMPLE = re.compile(r"STRESS_SAMPLE (\d+) (\w+) (\{.*\})")
+INJECT = re.compile(r"STRESS_INJECT scenario=(\w+) tick=(\d+) epoch=(\d+) task=(\S+)")
+NATURAL = re.compile(r"NATURAL_FIXTURE .*ordinary=(\w+) seed=(-?\d+) start=(.*?) mode=")
+RESULT = re.compile(r"NATURAL_SERVER elapsed=(\d+).* alive=(\w+).* ironPicks=(\d+) diamondPicks=(\d+).* outcome=(\w+)")
+AU = re.compile(r"NATURAL_PROGRESS .*reason=([\w]+)\]")
+
+def decode_at(line, marker):
+    tail = line.split(marker, 1)
+    return json.loads(tail[1]) if len(tail) == 2 else None
+
+def quantile(values, q):
+    data = sorted(values)
+    return data[math.ceil(q * len(data)) - 1] if data else None
+
+def segments(path):
+    manifest = replay.read(path)
+    rows = list(replay.events(path, manifest))
+    largest = max((x["size"] for x in manifest["segments"]), default=0)
+    return rows, {
+        "closed": manifest["closed"], "segments": len(manifest["segments"]),
+        "dropped": manifest.get("dropped"), "highEvents": manifest.get("highEvents"),
+        "highBytes": manifest.get("highBytes"), "largestSegmentBytes": largest,
+        "failure": manifest.get("failure"), "events": len(rows),
+    }
+
+def main(output):
+    suite_rows, evidence_rows, issues = [], [], []
+    for path in sorted(output.glob("*/worker-*/client.log")):
+        worker = path.parent
+        name = path.parents[1].name
+        summary_file = path.parents[1] / "summary.json"
+        summary = json.loads(summary_file.read_text(encoding="utf-8-sig")) if summary_file.exists() else {}
+        entry = next((r for r in summary.get("workerResults", []) if f'worker-{r["worker"]}' == worker.name), {})
+        manifests = sorted(worker.glob("run/mcaicore-flight/*/manifest.json"))
+        journal, integrity = [], []
+        for m in manifests:
+            try:
+                seq, state = segments(m.parent)
+                journal.extend(seq)
+                integrity.append(state)
+            except (OSError, ValueError, KeyError) as error:
+                issues.append({"file": str(m.relative_to(output)), "error": str(error)})
+        world_index = collections.defaultdict(list)
+        for e in journal:
+            if "worldTick" in e:
+                world_index[e["worldTick"]].append(e)
+        samples = collections.defaultdict(list)
+        injections = {}
+        starts, passes, trials, natural, probe = [], [], [], [], []
+        n = {}
+        current = None
+        for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+            match = START_DONE.search(line)
+            if match:
+                marker, klass = match.groups()
+                klass = klass.rsplit(".", 1)[-1]
+                if marker == "START":
+                    current = klass
+                    starts.append(klass)
+                else:
+                    passes.append(klass)
+                    if n:
+                        natural.append(n)
+                        n = {}
+            if match := SAMPLE.search(line):
+                seed, scenario, sample = match.groups()
+                samples[int(seed), scenario].append(json.loads(sample))
+            if match := INJECT.search(line):
+                scenario, tick, epoch, task = match.groups()
+                injections[scenario] = {"tick": int(tick), "epoch": int(epoch), "task": task}
+            if trial := decode_at(line, "STRESS_RESULT "):
+                trials.append(trial)
+            if match := NATURAL.search(line):
+                ordinary, seed, start = match.groups()
+                n = {"scenario": current, "ordinary": ordinary == "true", "seed": int(seed), "start": start}
+            if n and (match := AU.search(line)):
+                n["reason"] = match[1]
+            if n and (match := RESULT.search(line)):
+                ticks, alive, iron, diamond, outcome = match.groups()
+                n.update(ticks=int(ticks), alive=alive == "true", ironPicks=int(iron), diamondPicks=int(diamond), outcome=outcome)
+            if "EXIT_PROBE_" in line:
+                probe.append(line.split("EXIT_PROBE_", 1)[1])
+        if n:
+            natural.append(n)
+        for klass in entry.get("expected", starts):
+            normal = next((r for r in natural if r.get("scenario") == klass), None)
+            suite_rows.append({"run": name, "worker": worker.name, "test": klass,
+                               "verdict": "PASS" if klass in passes else "FAIL_OR_INCOMPLETE" if klass in starts else "NOT_RUN",
+                               "seed": normal.get("seed") if normal else None,
+                               "elapsed_ticks": normal.get("ticks") if normal else None,
+                               "terminal_reason": normal.get("reason") if normal else None,
+                               "worker_rss_mb": entry.get("peakRssMb"), "worker_wall_s": entry.get("durationSeconds")})
+        for trial in trials:
+            seed, scenario = trial["seed"], trial["scenario"]
+            terminal = trial["terminal"]
+            timeline = [e for t in range(trial["begin"],trial["end"]+1) for e in world_index.get(t, [])]
+            timeline.sort(key=lambda e: (e.get("runId",""),e["seq"]))
+            ticks_with_move = [e for e in timeline if e["kind"] == "Movement"]
+            timing = [e["payload"]["snapshotNs"] / 1e6 for e in timeline if e["kind"] == "CaptureTiming"]
+            candidates = [e for e in timeline if e["kind"] == "RouteCandidate"]
+            route = [e for e in timeline if e["kind"] == "RouteRequested"]
+            linked = [e for e in timeline if e["kind"] == "Receipt" and e["source"] == "integrated"
+                      and e["payload"].get("executor") == "CREDITED"]
+            first_credit = min((e["worldTick"] - trial["begin"] for e in linked), default=None)
+            own = [e for e in timeline if e["kind"] == "OwnershipChanged"]
+            plan = [e for e in timeline if e["kind"] == "Plan"]
+            cancellations = collections.Counter(e["payload"].get("reason","?") for e in timeline if e["kind"] == "RouteCancelled")
+            timings = samples[seed, scenario]
+            incomplete = any(not x["closed"] or x.get("dropped") or x.get("failure") for x in integrity)
+            suite_rows.append({
+                "run": name,"worker": worker.name,"test": scenario,"verdict": trial["verdict"],"seed": seed,
+                "elapsed_ticks": trial["end"]-trial["begin"],"terminal_reason": terminal.get("reason"),
+                "first_pickup_receipt_ticks": first_credit,"sampled_first_terminal_credit_ticks": trial["firstCreditTicks"],
+                "inventory_coal": trial["coalServer"],"route_requests": len(route),"route_candidates":len(candidates),
+                "ownership_changes":len(own),"short_distance_blocks": round(terminal["travelX1000"]/1000,3),
+                "flight_distance_blocks": round(sum(e["payload"].get("distance",0) for e in ticks_with_move),3),
+                "sampled_active_stationary_ticks": terminal["activeIdleTicks"],
+                "snapshot_p99_ms": quantile(timing,.99),"capture_samples":len(timing),"partial_recording":incomplete,
+                "heap_min_mib": min((s["heapUsedMiB"] for s in timings),default=None),
+                "heap_max_mib": max((s["heapUsedMiB"] for s in timings),default=None),
+                "gc_millis": terminal["gcMillis"]-(timings[0]["gcMillis"] if timings else terminal["gcMillis"]),
+                "worker_rss_mb": entry.get("peakRssMb"), "worker_wall_s": entry.get("durationSeconds"),
+            })
+            trial.update(injection=injections.get(scenario), routeCancelReasons=dict(cancellations),
+                         routePurposes=dict(collections.Counter(e["payload"].get("purpose","?") for e in route)),
+                         journalPlannedEvents=len(plan), journalPickupReceipts=len(linked), samples=timings)
+        compact = [{"tick": e["worldTick"], "kind": e["kind"], "source": e["source"], "payload": e["payload"]}
+                   for e in journal if natural and e["kind"] in {"LeaseEnded","MissionEnded","RouteRequested","RouteCandidate","RouteCancelled","Receipt"}]
+        evidence_rows.append({"run":name,"worker":worker.name,"integrity":integrity,
+                              "natural":natural,"exitProbe":probe,"trials":trials,"naturalTimeline":compact})
+    fields = list(dict.fromkeys(k for row in suite_rows for k in row))
+    with (output / "BENCHMARKS.csv").open("w",encoding="utf-8-sig",newline="") as stream:
+        writer=csv.DictWriter(stream,fieldnames=fields)
+        if fields:
+            writer.writeheader()
+            writer.writerows(suite_rows)
+    (output / "EVIDENCE.json").write_text(json.dumps({"workers":evidence_rows,"validationErrors":issues},indent=2),
+                                          encoding="utf-8")
+    print(f"{len(suite_rows)} benchmark rows, {len(evidence_rows)} workers, {len(issues)} journal validation errors")
+
+if __name__ == "__main__":
+    parser=argparse.ArgumentParser()
+    parser.add_argument("output",type=Path)
+    main(parser.parse_args().output)

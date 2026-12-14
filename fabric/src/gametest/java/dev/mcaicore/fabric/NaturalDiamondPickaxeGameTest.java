@@ -20,15 +20,18 @@ public final class NaturalDiamondPickaxeGameTest implements FabricClientGameTest
     private static final int BUDGET = 18_000;
 
     @Override public void runTest(ClientGameTestContext context) {
+        run(context, SEED, Boolean.getBoolean("mcaicore.test.ordinarySurvival"),
+                Boolean.getBoolean("mcaicore.test.observeAfterLimit"));
+    }
+
+    static void run(ClientGameTestContext context, long seed, boolean ordinary, boolean observeLate) {
         var core = GameplayTestSupport.core();
-        var log = LoggerFactory.getLogger(getClass());
-        boolean ordinary = Boolean.getBoolean("mcaicore.test.ordinarySurvival");
-        boolean observeLate = Boolean.getBoolean("mcaicore.test.observeAfterLimit");
+        var log = LoggerFactory.getLogger(NaturalDiamondPickaxeGameTest.class);
         try (var world = context.worldBuilder().setUseConsistentSettings(!ordinary).adjustSettings(settings -> {
             settings.setWorldType(settings.getNormalPresetList().stream()
                     .filter(entry -> entry.preset() != null && entry.preset().is(WorldPresets.NORMAL))
                     .findFirst().orElseThrow());
-            settings.setSeed(Long.toString(SEED));
+            settings.setSeed(Long.toString(seed));
             settings.setGameMode(WorldCreationUiState.SelectedGameMode.SURVIVAL);
             settings.setDifficulty(Difficulty.NORMAL);
             settings.setBonusChest(false);
@@ -51,7 +54,7 @@ public final class NaturalDiamondPickaxeGameTest implements FabricClientGameTest
                         p.getInventory().isEmpty(), options.generateBonusChest(), options.generateStructures(),
                         time, weather, mobs, rules.get(GameRules.RESPAWN_RADIUS));
                 return p.getInventory().isEmpty() && p.gameMode() == GameType.SURVIVAL
-                        && s.getWorldData().getDifficulty() == Difficulty.NORMAL && s.overworld().getSeed() == SEED
+                        && s.getWorldData().getDifficulty() == Difficulty.NORMAL && s.overworld().getSeed() == seed
                         && !options.generateBonusChest() && options.generateStructures() == ordinary
                         && time == ordinary && weather == ordinary && mobs == ordinary;
             })) {
