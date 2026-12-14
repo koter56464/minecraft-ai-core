@@ -49,6 +49,10 @@ public final class ManualTestRunnerGameTest implements FabricClientGameTest {
                     .resolve(ManualTestFixture.read(c).id().toString()));
             input.pressKey(InputConstants.KEY_J);
             context.waitForScreen(ManualTestScreen.class);
+            if (Boolean.getBoolean("mcaicore.exercisePlaytests")) {
+                exercise(context);
+                return;
+            }
             context.clickScreenButton("Close");
             context.runOnClient(c -> {
                 for (int i = 0; i < 9; i++) {
@@ -72,7 +76,8 @@ public final class ManualTestRunnerGameTest implements FabricClientGameTest {
             awaitFile(context, auto.getParent(), "attempt.json", "\"manual\":\"FAIL\"", 60);
             if (!Files.readString(auto).contains("\"automatic\":\"PASS\"")) throw new AssertionError("Verdicts were coupled");
             context.clickScreenButton("Next test"); // Ascent control.
-            context.clickScreenButton("Next test"); // First imported checklist item.
+            context.clickScreenButton("Next test"); // Parkour.
+            for (int i=0; i<=Playtest.values().length; i++) context.clickScreenButton("Next test");
             clickEnabled(context, "Start");
             var manual = awaitFile(context, root.resolve("attempts"), "attempt.json", "\"phase\":\"RUNNING\"", 200);
             var changed = context.computeOnClient(c -> server.submit(
@@ -123,7 +128,21 @@ public final class ManualTestRunnerGameTest implements FabricClientGameTest {
             awaitFile(context, manual.getParent(), "note.json", "\"after\":\"CAPTURING\"", 40);
             context.clickScreenButton("Export ZIP");
             var note = awaitFile(context, manual.getParent(), "note.json", "\"after\":\"COMPLETE\"", 520);
-            var zip = awaitFile(context, root.resolve("exports"), ".zip", "", 200);
+            Path[] exported = {null};
+            context.waitFor(c -> {
+                try (var files=Files.list(root.resolve("exports"))) {
+                    for (var path:files.filter(f->f.toString().endsWith(".zip")).toList()) {
+                        try (var z=new ZipFile(path.toFile())) {
+                            if (z.getEntry(root.relativize(note).toString().replace((char)92,'/'))!=null) {
+                                exported[0]=path;
+                                return true;
+                            }
+                        }
+                    }
+                } catch (java.io.IOException e) { throw new java.io.UncheckedIOException(e); }
+                return false;
+            },200);
+            var zip=exported[0];
             try (var archive = new ZipFile(zip.toFile())) {
                 String notePath = root.relativize(note).toString().replace('\\', '/');
                 var metadata = JsonParser.parseString(new String(archive.getInputStream(archive.getEntry(notePath)).readAllBytes()))
@@ -144,6 +163,40 @@ public final class ManualTestRunnerGameTest implements FabricClientGameTest {
             context.runOnClient(c -> c.disconnect(new TitleScreen(), false));
             context.waitForScreen(TitleScreen.class);
         }
+    }
+
+    private static void exercise(ClientGameTestContext ctx) {
+        var runner=ctx.computeOnClient(c->((ManualTestScreen)c.gui.screen()).runner);
+        var scenarios=ctx.computeOnClient(c->runner.scenarios().stream().filter(s->s.id().startsWith("PLAY/")
+                || s.id().equals("NAV/PARKOUR")).toList());
+        if (scenarios.size()!=12) throw new AssertionError("Missing playtests");
+        for (var trial:scenarios) {
+            ctx.waitFor(c->runner.canStart(),300);
+            ctx.runOnClient(c->{runner.select(trial);runner.start();});
+            ctx.waitFor(c->runner.selectedAttempt().phase!=ManualTestEvidence.Phase.PREPARING,400);
+            ctx.waitTicks(trial.id().equals("PLAY/PICKUP")?150:trial.id().equals("PLAY/HUMAN")?12:85);
+            ctx.runOnClient(c->{
+                var a=runner.selectedAttempt();
+                var inv=c.player.getInventory();
+                int damage=-1,iron=0,dirt=0;
+                for (int i=0;i<36;i++) {
+                    var st=inv.getItem(i);
+                    if (st.is(net.minecraft.world.item.Items.IRON_PICKAXE)) damage=st.getDamageValue();
+                    if (st.is(net.minecraft.world.item.Items.RAW_IRON)) iron+=st.getCount();
+                    if (st.is(net.minecraft.world.item.Items.DIRT)) dirt+=st.getCount();
+                }
+                LoggerFactory.getLogger(ManualTestRunnerGameTest.class).info(
+                    "PLAYTEST {} {} {} {} pos={} hp={} pickDamage={} iron={} dirt={}",a.scenario,a.phase,
+                    a.automatic,a.reason,c.player.blockPosition(),c.player.getHealth(),damage,iron,dirt);
+                if (a.phase==ManualTestEvidence.Phase.INTERRUPTED && !trial.automated())
+                    throw new AssertionError("Playtest interrupted "+a.reason);
+                runner.stop("SAMPLE_END");
+            });
+            ctx.waitTicks(10);
+        }
+        ctx.runOnClient(c->runner.export());
+        ctx.waitTicks(50);
+        LoggerFactory.getLogger(ManualTestRunnerGameTest.class).info("PLAYTEST_FIXTURES_COMPLETE");
     }
 
     private static void clickEnabled(ClientGameTestContext context, String label) {

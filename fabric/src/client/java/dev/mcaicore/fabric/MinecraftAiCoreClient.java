@@ -500,6 +500,7 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
         previousHold = null;
         if (devNavHarness != null) {
             devNavHarness.onNewSession(client, engine, control, c4Game, oakMission, c4Commands, guiController::cancelMission);
+            devNavHarness.observeRoutes(navigation, worldKnowledge, world::recordedHome, this::submitGoalDirect);
         }
         if (guiController instanceof ClientGuiController c) c.invalidateSnapshotCache();
     }

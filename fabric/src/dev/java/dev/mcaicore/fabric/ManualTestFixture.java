@@ -30,10 +30,10 @@ final class ManualTestFixture {
     private static final String MARKER = "mcaicore-manual-world.id";
     private static final CompoundTag ITEM_MARKER = new CompoundTag();
     private static final BlockPos PAD = new BlockPos(55, 69, 0);
-    private static final AABB MANUAL_AREA = new AABB(47, 68, -8, 64, 77, 9);
+    private static final AABB MANUAL_AREA = new AABB(47, 66, -8, 64, 77, 9);
     private static final AABB[] TEST_AREAS = {
             new AABB(-2, 68, -3, 4, 74, 5), new AABB(14, 68, -3, 19, 74, 5),
-            new AABB(30, 68, -3, 35, 74, 5), MANUAL_AREA
+            new AABB(30, 68, -3, 35, 74, 5), new AABB(38,65,-5,43,75,7), MANUAL_AREA
     };
 
     static { ITEM_MARKER.putBoolean("mcaicore_manual_test_controller", true); }
@@ -128,7 +128,7 @@ final class ManualTestFixture {
             }
         }
         NavTestFixture.buildAllLanes(level);
-        for (BlockPos pos : BlockPos.betweenClosed(47, 68, -8, 63, 76, 8)) {
+        for (BlockPos pos : BlockPos.betweenClosed(47, 66, -8, 63, 76, 8)) {
             var block = pos.getY() == 68 || (pos.getX() >= 59 && pos.getY() <= 71) ? Blocks.STONE : Blocks.AIR;
             var state = block.defaultBlockState();
             if (level.getBlockState(pos) != state) level.setBlockAndUpdate(pos, state);
@@ -156,6 +156,8 @@ final class ManualTestFixture {
         player.getInventory().setSelectedSlot(0);
         if (!valid.getAsBoolean()) return false;
         if (scenario.automated()) return NavTestFixture.placePlayerAtStart(level, player, scenario.route());
+        var trial = Playtest.of(scenario);
+        if (trial != null) trial.prepare(server, level, player);
         player.setDeltaMovement(0, 0, 0);
         return player.teleportTo(level, PAD.getX() + 0.5, PAD.getY(), PAD.getZ() + 0.5,
                 java.util.Set.of(), -90.0f, 0.0f, true);

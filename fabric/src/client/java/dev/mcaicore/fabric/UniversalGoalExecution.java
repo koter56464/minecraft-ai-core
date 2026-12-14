@@ -1076,6 +1076,24 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
             }
             activeDescentPlan = null;
         }
+        // A live face can come into view after dispatch (chunk/LOS change). Do not wait for
+        // a distant frontier or another ore batch. Never preempt a pickup, descent or active cut.
+        if (!breaking && isOre(step.gatherSource()) && (explorationLegActive || !oreApproaches.isEmpty()
+                || excavationLanding != null) && activeDescentPlan == null && routedDrop == null
+                && client.player.onGround() && tick % 3 == 0 && stepOwner != null && stepOwner.equals(tokenSupplier.get())) {
+            BlockPos face = preplanNextInReachBlock(step.gatherSource(), null, tick);
+            if (face != null && !oreApproaches.contains(face) && world.miningAllowed(face)
+                    && !exposedDropEdge(face) && !drops.replacementsExhausted()) {
+                if (nativeNav.isActive()) nativeNav.cancelSafe("VISIBLE_ORE");
+                if (excavationLanding != null) finishExcavationLeg(step.gatherSource());
+                explorationLegActive = false;
+                oreCandidates.addAll(oreApproaches);
+                oreApproaches = List.of();
+                targetBlock = face;
+                lastBreakStage = -1;
+                lastBreakProgressTick = tick;
+            }
+        }
         if (explorationLegActive) return exploreGatherFrontier(tick);
         if (excavationLanding != null) return tickExcavation(step.gatherSource(), tick);
         if (hurdlePlan != null && tickHurdle(tick)) return StepTickResult.RUNNING;
@@ -1111,7 +1129,8 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
             boolean deferPickup = clusterRoom > 0 && (trunk || isValidImmediateTarget(targetBlock, step.gatherSource(), tick));
             if (!breaking && !deferPickup) {
                 ItemEntity drop = findNearestMatchingDrop(step);
-                if (drop != null && !nativeNav.isActive() && tick < pickupWaitUntil - GatherDrops.SPAWN_GRACE + 2
+                if (drop != null && !drop.onGround() && !PickupTerrain.touching(client,drop) && !nativeNav.isActive()
+                        && tick < pickupWaitUntil - GatherDrops.SPAWN_GRACE + 2
                         && gained + reservedItems() < step.targetAmount()) return StepTickResult.RUNNING;
                 if (routedDrop != null && (drop == null || !routedDrop.equals(drop.getUUID()))) {
                     if (nativeNav.isActive()) nativeNav.cancelSafe("GOAL_PICKUP_ENDED");
@@ -1573,6 +1592,9 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         for (BlockPos p : BlockPos.betweenClosed(min, max)) {
             if (p.equals(previous) || !isValidImmediateTarget(p, source, tick)) continue;
             double score = evaluateBlockCost(p, source, true, tick).total();
+            // Equal clamped costs used to pick the first block in coordinate order.
+            score += Math.max(0, Math.sqrt(client.player.distanceToSqr(Vec3.atCenterOf(p))) - 1.25)
+                    / ActionCostModel.WALK_BLOCKS_PER_TICK;
             if (score < bestScore) {
                 bestScore = score;
                 best = p.immutable();
@@ -1722,8 +1744,8 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
             BlockHitResult hit = world.miningHit(pos);
             var state = client.level.getBlockState(pos);
             if (hit == null || tick - excavationBreakStarted >= CoreEngine.STUCK_TIMEOUT
-                    || (!softExcavationBlock(state)
-                    && !selectToolFor(EXCAVATION_TOOL, state))) {
+                    || !(softExcavationBlock(state) ? selectSoftTool(state)
+                    : selectToolFor(EXCAVATION_TOOL, state))) {
                 finishExcavationLeg(source);
                 return StepTickResult.RUNNING;
             }
@@ -2080,8 +2102,20 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         int dy = pos.getY() - player.getY();
         boolean obstacle = !inReach && hasDirectLineObstacle(client.player.getEyePosition(), Vec3.atCenterOf(pos));
         BlockState state = client.level.getBlockState(pos);
-        float progress = state.getDestroyProgress(client.player, client.level, pos);
-        double breakTicks = progress > 0.0001f ? Math.min(200.0, 1.0 / progress) : 40.0;
+        // Estimate with usable inventory, independent of the currently held food or controller.
+        // This is a utility estimate only. Receipts remain the sole source of confirmed yield.
+        double speed = state.requiresCorrectToolForDrops() ? 0 : 1;
+        double wear = 0;
+        var inv = client.player.getInventory();
+        for (int slot=0; slot<36; slot++) {
+            ItemStack tool = inv.getItem(slot);
+            if (tool.isEmpty() || !canKeepMining(tool) || tool.getDestroySpeed(state) <= speed
+                    || (state.requiresCorrectToolForDrops() && !tool.isCorrectToolForDrops(state))
+                    || !yieldsTarget(tool, source, state)) continue;
+            speed = tool.getDestroySpeed(state);
+            wear = (slot >= 9 ? 4 : 0) + 8.0 / Math.max(1, usableCuts(tool));
+        }
+        double breakTicks = speed == 0 ? 200 : Math.ceil(30 * state.getDestroySpeed(client.level, pos) / speed);
         boolean sameCluster = lastClusterAnchor != null
                 && Math.abs(pos.getX() - lastClusterAnchor.getX()) <= 2
                 && Math.abs(pos.getZ() - lastClusterAnchor.getZ()) <= 2
@@ -2092,7 +2126,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         boolean dropLedge = !isLoaded(pos.below()) || client.level.getBlockState(pos.below()).getCollisionShape(client.level, pos.below()).isEmpty();
         double pSucc = inReach ? blockCooldowns.peekSuccessProbability(pos, tick) : blockCooldowns.successProbability(pos, tick);
         return ActionCostModel.evaluateBlock(horiz, dy, inReach, obstacle, breakTicks,
-                sameCluster, lowerTrunk, dropLedge, 0.0, pSucc);
+                sameCluster, lowerTrunk, dropLedge, wear, pSucc);
     }
 
     private boolean hasDirectLineObstacle(Vec3 from, Vec3 to) {
@@ -2280,6 +2314,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
             drops.observe(item.getUUID(), item.position(), item.getItem().getCount(), client.level.getGameTime(), false);
         }
         ItemEntity best = null;
+        double bestCost = Double.POSITIVE_INFINITY;
         var localSameLevel = new ArrayList<ItemEntity>();
         int py = client.player.getBlockY();
         for (var entry : drops.pendingDrops.entrySet()) {
@@ -2291,9 +2326,18 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
             if (item.getBlockY() == py && item.distanceToSqr(client.player) <= 36.0) {
                 localSameLevel.add(item);
             }
-            if (best == null || item.distanceToSqr(client.player) < best.distanceToSqr(client.player)) best = item;
+            int dy = item.getBlockY() - py;
+            int units = Math.max(1, Math.min(step.targetAmount()-pickedUp, item.getItem().getCount()-pending.preexisting));
+            double cost = ActionCostModel.evaluateDrop(Math.hypot(item.getX()-client.player.getX(),
+                    item.getZ()-client.player.getZ()), dy, PickupTerrain.touching(client,item), dy < -1,
+                    dy < -2, false, item.onGround()?0:2, 1).total() / Math.sqrt(units);
+            if (cost < bestCost) {
+                bestCost = cost;
+                best = item;
+            }
         }
-        if (localSameLevel.size() >= 2) {
+        if (best != null && PickupTerrain.touching(client,best)) return best;
+        if (localSameLevel.size() >= 2 && localSameLevel.contains(best)) {
             int n = localSameLevel.size();
             double[] xs = new double[n];
             double[] zs = new double[n];
@@ -2686,6 +2730,14 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
                 }
             }
         } else if ("SHOVEL".equals(kind)) {
+            return selectSoftTool(block);
+        }
+        return selectSafeFallback(client.player);
+    }
+
+    private boolean selectSoftTool(BlockState block) {
+        var inv = client.player.getInventory();
+        if (block.is(net.minecraft.tags.BlockTags.MINEABLE_WITH_SHOVEL)) {
             if (client.player.getMainHandItem().is(ItemTags.SHOVELS) && canKeepMining(client.player.getMainHandItem())) return true;
             for (int s = 0; s < 9; s++) {
                 if (inv.getItem(s).is(ItemTags.SHOVELS) && canKeepMining(inv.getItem(s))) {
@@ -2700,17 +2752,18 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
     }
 
     static boolean selectSafeFallback(net.minecraft.client.player.LocalPlayer player) {
-        if (canKeepMining(player.getMainHandItem())) return true;
         var inv = player.getInventory();
-        for (int slot = 0; slot < 9; slot++) {
-            if (!inv.getItem(slot).isDamageableItem()) {
+        if (player.getMainHandItem().isEmpty()) return true;
+        for (int pass = 0; pass < 2; pass++) for (int slot = 0; slot < 9; slot++) {
+            if (pass == 0 ? inv.getItem(slot).isEmpty() : !inv.getItem(slot).isDamageableItem()) {
+                if (slot == inv.getSelectedSlot()) return true;
                 long call = Flight.attempt("UniversalGoalExecution.setSelectedSlot", "slot", slot);
                 inv.setSelectedSlot(slot);
                 Flight.returned("UniversalGoalExecution.setSelectedSlot", call);
                 return true;
             }
         }
-        return false;
+        return canKeepMining(player.getMainHandItem()); // Full hotbar of tools.
     }
 
     static boolean canKeepMining(ItemStack stack) {

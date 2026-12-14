@@ -50,6 +50,16 @@ final class FabricBaritonePort implements BaritonePort, NativeBaritoneNavigator.
     private java.util.function.Supplier<BlockPos> recordedHome = () -> null;
     private java.util.function.Predicate<BlockPos> protectedCell = pos -> false;
     private String mineDenied;
+    java.util.function.BiConsumer<java.util.List<dev.mcaicore.C4SegmentedRoute.Point>, String> routeObserver;
+
+    @Override public void observeRoute(java.util.List<dev.mcaicore.C4SegmentedRoute.Point> points, String event) {
+        if (routeObserver == null) return;
+        try {
+            routeObserver.accept(points, event);
+        } catch (RuntimeException | LinkageError fault) {
+            Flight.event("shadow.error", "route", "type", fault.getClass().getSimpleName());
+        }
+    }
 
     void configureMiningLimits(java.util.function.Supplier<BlockPos> home,
                                java.util.function.Predicate<BlockPos> protectedCell) {
@@ -146,6 +156,11 @@ final class FabricBaritonePort implements BaritonePort, NativeBaritoneNavigator.
             throw new IllegalStateException("Baritone settings mutation must run on the client thread");
         }
         return scope().acquireForC4Native(reversible);
+    }
+
+    @Override public boolean acquireNativeSettings(boolean reversible, boolean travel) {
+        if (!isClientThread()) throw new IllegalStateException("Native route must start on the client thread");
+        return scope().acquireForC4Native(reversible, travel);
     }
 
     @Override public void restoreNativeSettings() {

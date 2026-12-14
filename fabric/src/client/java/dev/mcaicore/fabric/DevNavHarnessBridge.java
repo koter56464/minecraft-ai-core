@@ -12,6 +12,10 @@ import net.minecraft.client.Minecraft;
  */
 interface DevNavHarnessBridge {
     void registerCommands();
+    default void observeRoutes(FabricBaritonePort port, WorldKnowledgeStore knowledge,
+                               java.util.function.Supplier<net.minecraft.core.BlockPos> home,
+                               GoalSubmitter submit) {}
+    interface GoalSubmitter { String submit(String item, int count, int radius); }
     default boolean recordsManualTests() { return false; }
 
     void onNewSession(Minecraft client, CoreEngine engine, ControlManager control,

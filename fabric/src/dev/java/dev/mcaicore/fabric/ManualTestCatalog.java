@@ -41,6 +41,8 @@ final class ManualTestCatalog {
                             + ". Check the route and movement, then record a manual verdict.",
                     route));
         }
+        for (var trial : Playtest.values()) entries.add(new Scenario("PLAY/" + trial, trial.title,
+                "Playtest", trial.instructions, null));
         for (String line : sources.get(STAGE_B).lines().toList()) {
             if (!line.startsWith("| B-")) continue;
             String[] columns = line.split("\\|");

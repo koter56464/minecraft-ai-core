@@ -290,6 +290,16 @@ public final class CoreEngine {
         return CommandResult.ACCEPTED;
     }
 
+    /** Non-mutating admission preview. Commit and receipt disposal stay in previousTaskSettled. */
+    public boolean pendingSettlement() {
+        var state = externalState();
+        var prior = state.settling;
+        if (prior == null) return false;
+        long age = state.activeWorldTick - prior.terminalTick();
+        return age < SETTLE_TICKS || ((strictSettle || age < MAX_SETTLE_TICKS)
+                && state.receipts.pending(prior.token()) > 0);
+    }
+
     boolean sequenceSettled() { return previousTaskSettled(externalState(), true); }
 
     boolean sequenceBaritoneBusy() { return externalState().baritone.isExternalBusy(); }

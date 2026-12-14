@@ -260,9 +260,22 @@ public final class NavTestHarness implements DevNavHarnessBridge {
         return "QUEUED_FOR_NAV_TEST";
     }
 
+    private LiveShadow shadow;
+
+    @Override public void observeRoutes(FabricBaritonePort port, WorldKnowledgeStore knowledge,
+                                        java.util.function.Supplier<net.minecraft.core.BlockPos> home,
+                                        GoalSubmitter submit) {
+        if (manual == null) return;
+        manual.submit = submit;
+        var observer = new LiveShadow(sessionBindings.client(), knowledge, home);
+        shadow = observer;
+        port.routeObserver = (points, event) -> observer.route(points, event, engine.statusSnapshot());
+    }
+
     @Override public synchronized void onTick(long tick, StatusSnapshot snapshot, boolean integrated, boolean paused) {
         if (manual != null) {
             if (manualTrial != null && !manual.allowed()) stopManual(manualTrial, "FIXTURE_NOT_AVAILABLE");
+            if (shadow != null && !paused && integrated) shadow.tick(snapshot);
             manual.tick(snapshot);
             if (engine != null) snapshot = engine.statusSnapshot();
         }

@@ -58,6 +58,7 @@ final class ManualTestRunner {
     private Minecraft client;
     private CoreEngine engine;
     private Runnable cancelMission;
+    DevNavHarnessBridge.GoalSubmitter submit;
     private IntegratedServer server;
     private ManualTestFixture.Identity fixture;
     private ManualTestCatalog catalog;
@@ -234,6 +235,10 @@ final class ManualTestRunner {
         if (active == null) return;
         if (active.phase == Phase.PREPARING) {
             tickPrepare(status);
+        } else if (operation != null && operation.isDone()) {
+            boolean ok = operation.getNow(false);
+            operation = null;
+            if (!ok) stop("SPAWN_FAILED");
         } else if (active.automatic == Automatic.PENDING) {
             String result = navigation.manualOutcome(active.id);
             if (result != null) {
@@ -291,7 +296,7 @@ final class ManualTestRunner {
             return;
         }
         // The server teleport and inventory sync must reach the client before route admission.
-        if (!insideStart(selected()) || !status.inputReady() || !navigation.availableForManual(status)) return;
+        if (engine.pendingSettlement() || !insideStart(selected()) || !status.inputReady() || !navigation.availableForManual(status)) return;
         operation = null;
         if (selected().automated()) {
             String response = navigation.offerManual(active.id, selected().route(), status);
@@ -300,6 +305,20 @@ final class ManualTestRunner {
                 return;
             }
             routeQueued = true;
+        }
+        var trial = Playtest.of(selected());
+        if (trial != null) {
+            if (trial.item != null) {
+                String queued = submit.submit(trial.item, trial.count, 16);
+                if (!queued.startsWith("goal queued")) {
+                    finish(Phase.INTERRUPTED, Automatic.INTERRUPTED, queued);
+                    return;
+                }
+            }
+            if (trial.combat()) {
+                var integrated = server;
+                operation = worldAction((player, valid) -> valid.getAsBoolean() && trial.spawn(integrated,player));
+            }
         }
         active.phase = Phase.RUNNING;
         evidence.save(active);
@@ -381,6 +400,8 @@ final class ManualTestRunner {
     }
 
     private void finish(Phase phase, Automatic result, String reason) {
+        if (operation != null) operation.cancel(false);
+        operation = null;
         Attempt finished = active;
         if (finished == null) return;
         active = null;
@@ -391,6 +412,16 @@ final class ManualTestRunner {
         evidence.navigation(finished, navigation.manualNavigationEvidence(finished.id));
         evidence.finish(finished);
         restore = finished;
+        // A live fixture mob can keep Guard busy forever and thus prevent the normal idle reset.
+        // Remove only test stimuli on Stop, without revoking Guard or moving the player.
+        if (finished.scenario.startsWith("PLAY/") && Playtest.of(selected()).combat() && allowed()) {
+            worldAction((player, valid) -> {
+                if (!valid.getAsBoolean()) return false;
+                for (var mob : player.level().getEntities(player, new net.minecraft.world.phys.AABB(47,66,-8,64,77,9),
+                        e -> e instanceof net.minecraft.world.entity.monster.Enemy)) mob.discard();
+                return true;
+            });
+        }
         routeQueued = false;
         feedback = finished.scenario + " · " + finished.automatic + " · " + reason;
     }
@@ -479,6 +510,7 @@ final class ManualTestRunner {
             attempt.manual = verdict;
             attempt.reason = "SKIPPED_WITHOUT_RUNNING";
             evidence.finish(attempt);
+            export();
             return;
         }
         attempt.manual = verdict;
@@ -486,20 +518,21 @@ final class ManualTestRunner {
             cancelScenarioMission();
             finish(Phase.FINISHED, Automatic.NOT_APPLICABLE, "MANUAL_VERDICT");
         } else evidence.save(attempt);
+        export();
     }
 
     boolean notesEnabled() { return notesEnabled; }
     void toggleNotes() { notesEnabled = !notesEnabled; }
 
     void export() {
-        if (exporting || exportRequested) return;
+        if (exportRequested) return;
         exportRequested = true;
         if (evidence.hasOpenNotes()) feedback = "ZIP will be saved after the note windows finish.";
         completeExportRequest();
     }
 
     private void completeExportRequest() {
-        if (!exportRequested || evidence.hasOpenNotes() || fixture == null) return;
+        if (!exportRequested || exporting || evidence.hasOpenNotes() || fixture == null) return;
         exportRequested = false;
         exporting = true;
         var minecraft = client;

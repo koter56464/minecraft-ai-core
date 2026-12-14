@@ -219,7 +219,7 @@ final class PickupTerrain {
         return level.noCollision(player, box) ? box : null;
     }
 
-    private static boolean hazard(BlockState state) {
+    static boolean hazard(BlockState state) {
         return state.is(Blocks.MAGMA_BLOCK) || state.is(Blocks.FIRE) || state.is(Blocks.SOUL_FIRE)
                 || state.is(Blocks.POWDER_SNOW) || state.is(Blocks.CACTUS) || state.is(Blocks.CAMPFIRE)
                 || state.is(Blocks.SOUL_CAMPFIRE) || state.is(Blocks.SWEET_BERRY_BUSH) || state.is(Blocks.WITHER_ROSE);

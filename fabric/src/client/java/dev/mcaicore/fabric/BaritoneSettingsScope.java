@@ -245,6 +245,7 @@ final class BaritoneSettingsScope {
     private Snapshot snapshot;
     private Owner owner = Owner.NONE;
     private SprintSettings pendingGuardSprint;
+    private boolean openTravel;
     private int fallLimit = MAX_FALL_HEIGHT_NO_WATER_LIMIT;
 
     BaritoneSettingsScope(SettingsAccess settings) {
@@ -306,11 +307,16 @@ final class BaritoneSettingsScope {
     }
 
     boolean acquireForC4Native(boolean reversible) {
+        return acquireForC4Native(reversible, false);
+    }
+
+    boolean acquireForC4Native(boolean reversible, boolean travel) {
         if (owner == Owner.GUARD) return false;
         if (snapshot == null) {
             snapshot = Snapshot.capture(settings);
         }
         owner = Owner.C4_NATIVE;
+        openTravel = travel;
         fallLimit = reversible ? 1 : MAX_FALL_HEIGHT_NO_WATER_LIMIT;
         try {
             applySafeNavigationProfile(snapshot);
@@ -339,6 +345,7 @@ final class BaritoneSettingsScope {
             restoreAll();
         }
         owner = Owner.GUARD;
+        openTravel = false;
     }
 
     void releaseGuard() {
@@ -356,6 +363,7 @@ final class BaritoneSettingsScope {
         if (owner == Owner.C4_NATIVE) return false;
         if (snapshot == null) snapshot = Snapshot.capture(settings);
         owner = Owner.GUARD;
+        openTravel = false;
         fallLimit = MAX_FALL_HEIGHT_NO_WATER_LIMIT;
         try {
             applySafeNavigationProfile(snapshot);
@@ -380,6 +388,7 @@ final class BaritoneSettingsScope {
         Snapshot saved = snapshot;
         snapshot = null;
         owner = Owner.NONE;
+        openTravel = false;
         if (saved != null) {
             saved.applyTo(settings);
         }
@@ -402,8 +411,8 @@ final class BaritoneSettingsScope {
         settings.disconnectOnArrival(false);
         settings.chatControl(false);
         settings.chatControlAnyway(false);
-        settings.allowParkour(false);
-        settings.allowParkourAscend(false);
+        settings.allowParkour(openTravel);
+        settings.allowParkourAscend(openTravel && fallLimit > 1);
         settings.allowParkourPlace(false);
         settings.allowWaterBucketFall(false);
         settings.allowDownward(false);
@@ -414,7 +423,7 @@ final class BaritoneSettingsScope {
         settings.sprintAscends(false);
         settings.sprintInWater(false);
         settings.sprintJumping(false);
-        settings.allowSwimming(false);
+        settings.allowSwimming(openTravel);
         settings.assumeWalkOnWater(false);
         settings.assumeWalkOnLava(false);
         settings.assumeStep(false);
@@ -440,8 +449,8 @@ final class BaritoneSettingsScope {
                 && !settings.disconnectOnArrival()
                 && !settings.chatControl()
                 && !settings.chatControlAnyway()
-                && !settings.allowParkour()
-                && !settings.allowParkourAscend()
+                && settings.allowParkour() == openTravel
+                && settings.allowParkourAscend() == (openTravel && fallLimit > 1)
                 && !settings.allowParkourPlace()
                 && !settings.allowWaterBucketFall()
                 && !settings.allowDownward()
@@ -450,7 +459,7 @@ final class BaritoneSettingsScope {
                 && !settings.sprintAscends()
                 && !settings.sprintInWater()
                 && !settings.sprintJumping()
-                && !settings.allowSwimming()
+                && settings.allowSwimming() == openTravel
                 && !settings.assumeWalkOnWater()
                 && !settings.assumeWalkOnLava()
                 && !settings.assumeStep()

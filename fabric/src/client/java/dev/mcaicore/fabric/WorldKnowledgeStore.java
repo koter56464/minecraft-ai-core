@@ -160,6 +160,8 @@ public final class WorldKnowledgeStore {
         return true;
     }
 
+    List<ProtectedZone> observedZones() { return List.copyOf(protectedZones); }
+
     public boolean isInsideProtectedZone(String dimension, BlockPos pos) {
         for (ProtectedZone zone : protectedZones) {
             if (zone.contains(dimension, pos)) return true;

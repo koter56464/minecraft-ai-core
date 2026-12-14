@@ -62,10 +62,14 @@ final class NativeBaritoneNavigator {
         boolean isClientThread();
         boolean acquireNativeSettings();
         default boolean acquireNativeSettings(boolean reversible) { return acquireNativeSettings(); }
+        default boolean acquireNativeSettings(boolean reversible, boolean travel) {
+            return acquireNativeSettings(reversible);
+        }
         void restoreNativeSettings();
         void startNativeGoal(Goal goal);
         boolean ownsCustomGoal(Goal goal);
         void refreshNativeGoal(Goal goal);
+        default void observeRoute(List<Point> points, String event) {}
         void cancelNativeGoal(boolean hard, String reason);
         Goal activeGoal();
         boolean isPathing();
@@ -390,7 +394,14 @@ final class NativeBaritoneNavigator {
         // Synchronize entry transition: clear any C4 synthetic inputs/breaking before Baritone takes over.
         beforeBaritoneEntry.run();
         boolean reversible = isPickup ? !allowDescent : world.requiresReversibleTravel();
-        if (!port.acquireNativeSettings(reversible)) {
+        // Open terrain legs can use native non-editing jumps and swimming. Precision pickup,
+        // scaffold, HOME and Guard retain their existing profiles.
+        boolean travel = switch (purpose) {
+            case "NAV_TEST_PARKOUR", "GOAL_APPROACH", "GOAL_ORE_APPROACH", "GOAL_EXPLORE_CHUNK",
+                    "FOOD_APPROACH_BLOCK", "FOOD_APPROACH_BERRY" -> true;
+            default -> false;
+        };
+        if (!port.acquireNativeSettings(reversible, travel)) {
             lastFailure = "SETTINGS_OWNED_BY_GUARD";
             return rejectStart(lastFailure);
         }
@@ -440,6 +451,7 @@ final class NativeBaritoneNavigator {
                     Flight.event("RouteCandidate", "native", "candidate", i, "destination", toBlockPos(validPoints.get(i)));
             }
             port.startNativeGoal(goal);
+            port.observeRoute(activeGoalPoints, "SUBMITTED");
             Flight.event("RoutePublished", "native", "status", "SUBMITTED");
             log.info("MCAICORE N2 leg_started purpose={} legId={} taskId={} epoch={} goals={}",
                     purpose, legId, identity.taskId(), identity.controlEpoch(), goalCount);
@@ -572,6 +584,7 @@ final class NativeBaritoneNavigator {
                 advisoryCalcFailed = false;
                 advisoryCanceled = false;
                 port.startNativeGoal(activeLeg.goal());
+                port.observeRoute(activeGoalPoints, "RETRY");
                 return Result.MOVING;
             }
             // A native descent can finish in midair over its endpoint. Wait for the
@@ -584,6 +597,7 @@ final class NativeBaritoneNavigator {
                         landingCorrectionUsed = true;
                         planningStartTick = lastProgressTick = tick;
                         port.startNativeGoal(activeLeg.goal());
+                        port.observeRoute(activeGoalPoints, "RETRY");
                         return Result.MOVING;
                     }
                 }
@@ -667,6 +681,7 @@ final class NativeBaritoneNavigator {
     }
 
     private void clearStateWithoutRecancel(String reason) {
+        if (activeLeg != null) port.observeRoute(activeGoalPoints, reason);
         boolean hadLeg = activeLeg != null || inputOwner != InputOwner.NONE;
         activeLeg = null;
         activeGoalPoints = List.of();
@@ -693,6 +708,7 @@ final class NativeBaritoneNavigator {
     }
 
     private void clearStateAndCancel(boolean hard, String reason) {
+        if (activeLeg != null) port.observeRoute(activeGoalPoints, reason);
         boolean hadLeg = activeLeg != null || inputOwner != InputOwner.NONE;
         activeLeg = null;
         activeGoalPoints = List.of();
@@ -741,6 +757,16 @@ final class NativeBaritoneNavigator {
                 return "PATH_OUTSIDE_TRAVEL_BOUNDS";
             }
             if (pickupPurpose(activeLeg.purpose()) ? world.isProtectedForPickup(pos) : world.isProtected(pos)) return "PATH_IN_PROTECTED_AREA";
+            if (previous != null) {
+                int dx = pos.getX()-previous.getX(), dz = pos.getZ()-previous.getZ();
+                int span = Math.max(Math.abs(dx), Math.abs(dz));
+                for (int step=1; step<span; step++) {
+                    var over = previous.offset(dx*step/span, 0, dz*step/span);
+                    if (!world.isChunkLoaded(over)) return "PATH_CHUNK_UNLOADED";
+                    if (!world.isWithinTravelBounds(over)) return "PATH_OUTSIDE_TRAVEL_BOUNDS";
+                    if (world.isProtected(over)) return "PATH_IN_PROTECTED_AREA";
+                }
+            }
             if (pickupDeparture != null && !scaffoldDescentOverride && previous != null && previous.getY() - pos.getY() > 1
                     && !world.hasPickupExit(pos, pickupDeparture)) return "NO_PICKUP_EXIT";
             previous = pos;

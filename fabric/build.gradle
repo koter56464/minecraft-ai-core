@@ -20,6 +20,7 @@ loom {
 sourceSets {
     dev {
         java.srcDir('src/dev/java')
+        java.srcDir('../research-modules/src/main/java')
         compileClasspath += sourceSets.main.output + sourceSets.client.output + sourceSets.client.compileClasspath
         runtimeClasspath += sourceSets.main.output + sourceSets.client.output + sourceSets.client.runtimeClasspath
     }
@@ -115,7 +116,8 @@ if (manualTests) {
     }
     loom.runs.named('clientGameTest') {
         vmArg '-Dmcaicore.manualTestRunner=true'
-        runDir 'run/manual-gametest'
+        if (providers.gradleProperty('exercise').isPresent()) vmArg '-Dmcaicore.exercisePlaytests=true'
+        runDir providers.gradleProperty('manualRunDir').getOrElse('run/manual-gametest')
     }
 }
 

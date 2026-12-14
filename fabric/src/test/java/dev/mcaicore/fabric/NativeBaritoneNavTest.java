@@ -296,6 +296,23 @@ final class NativeBaritoneNavTest {
 
     // --------------------------------------------------------- tests
 
+    @Test void travelEnablesNonEditingMovesWithoutLeakingToGuard() {
+        var settings = new FakeSettings();
+        settings.allowParkour(false);
+        var scope = new BaritoneSettingsScope(settings);
+        assertTrue(scope.acquireForC4Native(true, true));
+        assertTrue(settings.allowParkour() && settings.allowSwimming());
+        assertFalse(settings.allowParkourAscend() || settings.allowParkourPlace());
+        assertFalse(settings.allowBreak() || settings.allowPlace());
+        assertEquals(1, settings.maxFallHeightNoWater());
+        scope.preemptForGuard();
+        assertTrue(scope.acquireForGuardTraversal());
+        assertFalse(settings.allowParkour() || settings.allowSwimming());
+        scope.releaseGuard();
+        assertFalse(settings.allowParkour());
+        assertTrue(settings.allowSwimming());
+    }
+
     @Test
     void nativeSprintFollowsPreferenceAndRestoresSpecialMovementSettings() {
         var settings = new FakeSettings();

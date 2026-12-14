@@ -47,7 +47,9 @@
       "RecordingGap","Wait","Incident","CaptureTiming","DropLinked","ProofObserved",
       "ActionSpan","DecisionAlternative","DecisionTrace","Failure","HomeRecorded","HomeRejected",
       "IdleTickSummary","Movement","PlacementAttempt","RouteRejected","SpatialReset","TargetSwitch",
-      "BaritonePath","BaritonePathStep","ManualTestState"
+      "BaritonePath","BaritonePathStep","ManualTestState",
+      "shadow.m2.prediction","shadow.m2.baritone_outcome","shadow.m3.prediction","shadow.m3.outcome",
+      "shadow.error","shadow.yield"
     ]},
     "payload":{"type":"object"}
   },

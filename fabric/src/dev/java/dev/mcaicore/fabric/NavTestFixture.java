@@ -33,7 +33,8 @@ final class NavTestFixture {
         CORNER_DESCENT,
         COLLINEAR_DESCENT,
         FLAT_CONTROL,
-        ASCENT_CONTROL
+        ASCENT_CONTROL,
+        PARKOUR
     }
 
     record Scenario(ScenarioId id, Point start, Point target, List<Point> expectedWaypoints,
@@ -79,6 +80,10 @@ final class NavTestFixture {
                 List.of(new Point(32, 69, -2), new Point(32, 69, -1), new Point(32, 69, 0),
                         new Point(32, 70, 1), new Point(32, 70, 2)),
                 -1, 0.0f));
+        SCENARIOS.put(ScenarioId.PARKOUR, new Scenario(ScenarioId.PARKOUR,
+                new Point(40,69,-3), new Point(40,69,4),
+                List.of(new Point(40,69,-3),new Point(40,69,-2),new Point(40,69,-1),
+                        new Point(40,69,2),new Point(40,69,3),new Point(40,69,4)), -1,0));
         GEOMETRY_SHA256 = computeGeometryHash();
     }
 
@@ -176,6 +181,11 @@ final class NavTestFixture {
         clearVolume(level, 14, 69, -3, 18, 73, 4);
         fillFloor(level, 14, 68, -3, 18, 4);
 
+        // Two-cell gap. A lower catch floor allows recovery without a void fall.
+        clearVolume(level,38,66,-5,42,74,6);
+        fillFloor(level,38,65,-5,42,6);
+        fillFloor(level,38,68,-5,42,-1);
+        fillFloor(level,38,68,2,42,6);
         // Lane E: ASCENT_CONTROL at x=32
         clearVolume(level, 30, 69, -3, 34, 73, 4);
         fillFloor(level, 30, 68, -3, 34, 4);

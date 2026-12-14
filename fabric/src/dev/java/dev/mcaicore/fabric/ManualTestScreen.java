@@ -11,7 +11,7 @@ import net.minecraft.util.FormattedCharSequence;
 final class ManualTestScreen extends AiCoreConfigScreen {
     private static final int LIGHT = 0xffe6edf5;
     private static final int MUTED = 0xffaebecd;
-    private final ManualTestRunner runner;
+    final ManualTestRunner runner;
     private CycleButton<ManualTestCatalog.Scenario> choice;
     private Button start, stop, repeat, next, pass, fail, skip, notes, previousPage, nextPage;
     private int x, y, w, textLines, page;
@@ -29,7 +29,7 @@ final class ManualTestScreen extends AiCoreConfigScreen {
         int right = x + w;
         choice = addRenderableWidget(CycleButton.builder(
                         (ManualTestCatalog.Scenario s) -> Component.literal(
-                                s.automated() ? s.label() : s.id() + (s.id().startsWith("R5/") ? "  " + s.label() : "")),
+                                s.automated() ? s.label() : s.id() + (s.id().startsWith("R5/") || s.id().startsWith("PLAY/") ? "  " + s.label() : "")),
                         runner.selected())
                 .withValues(runner.scenarios())
                 .displayOnlyValue()
