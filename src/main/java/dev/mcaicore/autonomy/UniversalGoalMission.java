@@ -631,6 +631,7 @@ public final class UniversalGoalMission {
         departureReserve = 0;
         if (replans >= MAX_REPLANS) return false;
         replans++;
+        Flight.plan("goal.replan", "attempt", replans, "reason", Flight.code(why), "step", stepIndex);
         PlanResult next = planner.plan(targetItem, targetCount,
                 inventory, actuator.hasNearbyCraftingTable(), actuator.hasNearbyFurnace(), actuator.availableSources(searchRadius));
         if (!next.ok()) {
