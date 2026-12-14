@@ -49,12 +49,24 @@ public final class NaturalPickupExitProbeGameTest implements FabricClientGameTes
                     .map(e -> e.blockPosition().immutable()).distinct().toList());
             LOG.info("EXIT_PROBE_INITIAL seed={} start={} final={} status={} reason={} drops={}",
                     SEED, start, actual, outcome.phase(), outcome.reason(), drops);
-            if (drops.isEmpty() || !actual.equals(start)) {
-                LOG.info("EXIT_PROBE_INCONCLUSIVE seeded fresh route did not leave an oak drop at departure");
-                return;
+            // The original FlightJournal encodes this landing relative to HOME
+            // (3,-2,-2). A separate oak-only success uses a different drop.
+            boolean exactDrop = actual.equals(start) && drops.contains(start.offset(3,-2,-2));
+            if (!actual.equals(start)) {
+                world.getServer().runCommand("tp @p 0.5 77 0.5 0 0");
+                ctx.waitFor(c -> c.player.onGround() && start.equals(c.player.blockPosition()), 100);
             }
-
-            var goal = drops.getFirst();
+            var goal = start.offset(3,-2,-2);
+            var cells = ctx.computeOnClient(c -> {
+                var out = new ArrayList<String>();
+                for (var p : BlockPos.betweenClosed(start.offset(-2,-4,-4), start.offset(5,1,2))) {
+                    var state = c.level.getBlockState(p);
+                    if (!state.isAir()) out.add(p.toShortString() + " " + state.getBlock());
+                }
+                return out;
+            });
+            LOG.info("EXIT_PROBE_GRID {}", JSON.toJson(Map.of("center",start.toShortString(),"cells",cells,
+                    "exactObservedDrop",exactDrop,"sampleDestination",goal.toShortString())));
             var baritone = BaritoneAPI.getProvider().getPrimaryBaritone();
             var settings = BaritoneAPI.getSettings();
             var scope = new BaritoneSettingsScope(new BaritoneSettingsScope.BaritoneSettingsAccess(settings));
@@ -80,12 +92,15 @@ public final class NaturalPickupExitProbeGameTest implements FabricClientGameTes
                 }
                 var pos = ctx.computeOnClient(c -> c.player.blockPosition());
                 int oak = ctx.computeOnClient(c -> c.player.getInventory().countItem(Items.OAK_LOG));
-                LOG.info("EXIT_PROBE_RAW {}", JSON.toJson(Map.of("seed",SEED, "input","same generated terrain after core",
+                LOG.info("EXIT_PROBE_RAW {}", JSON.toJson(Map.of("seed",SEED, "input","recreated seed; matching drop tracked separately",
                         "destination", List.of(goal.getX(),goal.getY(),goal.getZ()), "arrived", pos.equals(goal),
                         "inventoryOak",oak,"path",path)));
                 if (pos.equals(goal)) {
                     var homePath = new ArrayList<List<Integer>>();
-                    ctx.runOnClient(c -> baritone.getCustomGoalProcess().setGoalAndPath(new GoalBlock(start)));
+                    ctx.runOnClient(c -> {
+                        baritone.getPathingBehavior().cancelEverything();
+                        baritone.getCustomGoalProcess().setGoalAndPath(new GoalBlock(start));
+                    });
                     for (int i=0; i<140; i++) {
                         if (ctx.computeOnClient(c -> {
                             var route = baritone.getPathingBehavior().getCurrent();

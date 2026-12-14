@@ -60,7 +60,7 @@ def main(output):
                 world_index[e["worldTick"]].append(e)
         samples = collections.defaultdict(list)
         injections = {}
-        starts, passes, trials, natural, probe = [], [], [], [], []
+        starts, passes, trials, natural, probe, terrain = [], [], [], [], [], []
         n = {}
         current = None
         for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
@@ -84,6 +84,8 @@ def main(output):
                 injections[scenario] = {"tick": int(tick), "epoch": int(epoch), "task": task}
             if trial := decode_at(line, "STRESS_RESULT "):
                 trials.append(trial)
+            if result := decode_at(line, "TERRAIN_RESULT "):
+                terrain.append(result)
             if match := NATURAL.search(line):
                 ordinary, seed, start = match.groups()
                 n = {"scenario": current, "ordinary": ordinary == "true", "seed": int(seed), "start": start}
@@ -104,6 +106,14 @@ def main(output):
                                "elapsed_ticks": normal.get("ticks") if normal else None,
                                "terminal_reason": normal.get("reason") if normal else None,
                                "worker_rss_mb": entry.get("peakRssMb"), "worker_wall_s": entry.get("durationSeconds")})
+        for trial in terrain:
+            suite_rows.append({"run":name,"worker":worker.name,"test":trial["topology"],"seed":trial["seed"],
+                               "verdict":"GOAL_CONFIRMED" if trial["passGoal"] else "GOAL_NOT_CONFIRMED",
+                               "elapsed_ticks":trial["worldTicks"],"terminal_reason":trial.get("reason"),
+                               "inventory_coal":trial["serverCoal"],
+                               "first_observed_cut_ticks":trial["firstCutTick"],
+                               "first_client_inventory_ticks":trial["clientInventoryByTick"],
+                               "worker_rss_mb":entry.get("peakRssMb"),"worker_wall_s":entry.get("durationSeconds")})
         for trial in trials:
             seed, scenario = trial["seed"], trial["scenario"]
             terminal = trial["terminal"]
@@ -117,7 +127,7 @@ def main(output):
                       and e["payload"].get("executor") == "CREDITED"]
             first_credit = min((e["worldTick"] - trial["begin"] for e in linked), default=None)
             own = [e for e in timeline if e["kind"] == "OwnershipChanged"]
-            plan = [e for e in timeline if e["kind"] == "Plan"]
+            plan = [e for e in timeline if e["kind"] == "DecisionPlanned" and e["source"] == "ResourceDependencyPlanner"]
             cancellations = collections.Counter(e["payload"].get("reason","?") for e in timeline if e["kind"] == "RouteCancelled")
             timings = samples[seed, scenario]
             incomplete = any(not x["closed"] or x.get("dropped") or x.get("failure") for x in integrity)
@@ -141,7 +151,7 @@ def main(output):
         compact = [{"tick": e["worldTick"], "kind": e["kind"], "source": e["source"], "payload": e["payload"]}
                    for e in journal if natural and e["kind"] in {"LeaseEnded","MissionEnded","RouteRequested","RouteCandidate","RouteCancelled","Receipt"}]
         evidence_rows.append({"run":name,"worker":worker.name,"integrity":integrity,
-                              "natural":natural,"exitProbe":probe,"trials":trials,"naturalTimeline":compact})
+                              "natural":natural,"exitProbe":probe,"trials":trials,"terrain":terrain,"naturalTimeline":compact})
     fields = list(dict.fromkeys(k for row in suite_rows for k in row))
     with (output / "BENCHMARKS.csv").open("w",encoding="utf-8-sig",newline="") as stream:
         writer=csv.DictWriter(stream,fieldnames=fields)
