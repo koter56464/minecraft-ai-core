@@ -32,7 +32,11 @@ public final class NaturalPickupExitProbeGameTest implements FabricClientGameTes
             s.setSeed(Long.toString(SEED));
             s.setBonusChest(false);
         }).create()) {
-            var start = GameplayTestSupport.ready(ctx, world, core);
+            GameplayTestSupport.ready(ctx, world, core);
+            var start = new BlockPos(0,77,0);
+            world.getServer().runCommand("tp @p 0.5 77 0.5 0 0");
+            ctx.waitFor(c -> c.player.onGround() && c.player.blockPosition().equals(start),120);
+            ctx.waitTicks(8);
             ctx.runOnClient(c -> core.guiController().resetDefaults());
             ctx.waitTicks(12);
             GameplayTestSupport.command(ctx, "mcaicore goal oak_log 1 48");
@@ -57,7 +61,7 @@ public final class NaturalPickupExitProbeGameTest implements FabricClientGameTes
             ctx.waitTicks(30);
             var path = new ArrayList<List<Integer>>();
             ctx.runOnClient(c -> {
-                if (!scope.acquireForC4Native(false, true)) throw new AssertionError("Could not read safe travel scope");
+                if (!scope.acquireForC4Native(false, false)) throw new AssertionError("Could not read safe travel scope");
                 LOG.info("EXIT_PROBE_SCOPE allowBreak={} allowPlace={} allowParkour={} dropLimit={}",
                         settings.allowBreak.value, settings.allowPlace.value, settings.allowParkour.value,
                         settings.maxFallHeightNoWater.value);

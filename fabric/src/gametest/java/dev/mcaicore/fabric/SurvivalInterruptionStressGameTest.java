@@ -3,12 +3,8 @@ package dev.mcaicore.fabric;
 import com.google.gson.Gson;
 import com.mojang.blaze3d.platform.InputConstants;
 import dev.mcaicore.ControlManager.HumanHold;
-import dev.mcaicore.ControlOwner;
-import dev.mcaicore.TaskOutcome;
-import dev.mcaicore.autonomy.UniversalGoalMission.Phase;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Locale;
 import java.util.Random;
 import net.fabricmc.fabric.api.client.gametest.v1.FabricClientGameTest;
 import net.fabricmc.fabric.api.client.gametest.v1.context.ClientGameTestContext;
@@ -30,7 +26,7 @@ public final class SurvivalInterruptionStressGameTest implements FabricClientGam
 
     private enum Case {
         BASELINE, PREEXISTING, ROUTE_CHANGE, STOP_AND_THREAT, HUNGER_AND_THREAT, TOOL_LOSS,
-        PROTECTED_TARGET, HUMAN_AND_THREAT, CLOSED, RESPAWN, INVENTORY_CHANGED, RECOVERY
+        PROTECTED_TARGET, HUMAN_AND_THREAT, CLOSED, RESPAWN, INVENTORY_CHANGED, MINING_KNOCKBACK, RECOVERY
     }
 
     private record Sample(long tick, int x, int y, int z, Vec3 point, String state, String owner,
@@ -98,6 +94,7 @@ public final class SurvivalInterruptionStressGameTest implements FabricClientGam
             p.getFoodData().setFoodLevel(20);
             p.getFoodData().setSaturation(5f);
             p.setRemainingFireTicks(0);
+            p.stopUsingItem();
         });
         String blocks = "fill 14 100 " + Math.min(lane,3*lane) + " 14 100 " + Math.max(lane,3*lane) + " coal_ore";
         server.runCommand(blocks);
@@ -107,7 +104,10 @@ public final class SurvivalInterruptionStressGameTest implements FabricClientGam
             server.runCommand("fill 7 100 -1 7 102 1 stone");
         }
         ctx.waitFor(c -> c.player.onGround() && c.player.blockPosition().equals(HOME)
-                && c.player.getMainHandItem().is(Items.IRON_PICKAXE) && c.level.getBlockState(target).is(Blocks.COAL_ORE), 160);
+                && c.player.getInventory().getItem(0).is(Items.IRON_PICKAXE)
+                && c.level.getBlockState(target).is(Blocks.COAL_ORE), 160);
+        input.pressKey(InputConstants.KEY_1);
+        ctx.waitFor(c -> c.player.getMainHandItem().is(Items.IRON_PICKAXE), 50);
         ctx.waitTicks(28);
         ctx.runOnClient(c -> core.worldKnowledge().clearProtectedZones());
         var before = ctx.computeOnClient(c -> core.taskSnapshot());
@@ -151,7 +151,10 @@ public final class SurvivalInterruptionStressGameTest implements FabricClientGam
             }
 
             boolean owns = sample.activeTask() != null && sample.owner().equals("AGENT");
-            if (!injected && owns && (sample.route() || trial == Case.INVENTORY_CHANGED)) {
+            boolean trigger = trial == Case.MINING_KNOCKBACK
+                    ? ctx.computeOnClient(c -> c.gameMode.isDestroying())
+                    : sample.route() || trial == Case.INVENTORY_CHANGED;
+            if (!injected && owns && trigger) {
                 injected = inject(ctx, world, core, trial, lane, target);
                 if (injected) {
                     injectedTick = sample.tick();
@@ -244,6 +247,14 @@ public final class SurvivalInterruptionStressGameTest implements FabricClientGam
             }
             case RESPAWN -> server.runCommand("kill @p");
             case INVENTORY_CHANGED -> server.runCommand("item replace entity @p hotbar.5 with coal 3");
+            case MINING_KNOCKBACK -> server.runOnServer(s -> {
+                var player = s.getPlayerList().getPlayers().getFirst();
+                // Hurt packet and server-side impulse occur during the current break.
+                var type = s.registryAccess().lookupOrThrow(net.minecraft.core.registries.Registries.DAMAGE_TYPE)
+                        .getOrThrow(net.minecraft.world.damagesource.DamageTypes.MOB_ATTACK);
+                player.hurtServer(s.overworld(), new net.minecraft.world.damagesource.DamageSource(type,
+                        player.position().add(1,0,0)), 1.0f);
+            });
             default -> { return false; }
         }
         return true;
