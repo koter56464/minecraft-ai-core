@@ -15,6 +15,10 @@ import net.fabricmc.fabric.api.client.message.v1.ClientSendMessageEvents;
 import net.fabricmc.fabric.api.message.v1.ServerMessageEvents;
 import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.client.gui.screens.TitleScreen;
+import net.minecraft.client.gui.components.EditBox;
+import net.minecraft.client.gui.components.ObjectSelectionList;
+import net.minecraft.client.input.MouseButtonEvent;
+import net.minecraft.client.input.MouseButtonInfo;
 import net.minecraft.core.BlockPos;
 import net.minecraft.world.level.block.Blocks;
 import org.slf4j.LoggerFactory;
@@ -39,7 +43,18 @@ public final class ManualTestRunnerGameTest implements FabricClientGameTest {
             });
         }
 
-        context.clickScreenButton("Test Controller");
+        if (Boolean.getBoolean("mcaicore.manualTestRussian")) {
+            var language = context.computeOnClient(c -> {
+                c.getLanguageManager().setSelected("ru_ru");
+                return c.reloadResourcePacks();
+            });
+            context.waitFor(c -> language.isDone(), 200);
+            language.join();
+            if (!label(context, "title").equals("Контроллер испытаний")) {
+                throw new AssertionError("Russian resource pack did not localize the controller");
+            }
+        }
+        context.clickScreenButton(label(context, "title"));
         context.waitFor(c -> c.player != null && core.taskSnapshot() != null && core.taskSnapshot().inputReady()
                 && ManualTestFixture.hasController(c.player), 400);
         var server = context.computeOnClient(c -> c.getSingleplayerServer());
@@ -53,7 +68,7 @@ public final class ManualTestRunnerGameTest implements FabricClientGameTest {
                 exercise(context);
                 return;
             }
-            context.clickScreenButton("Close");
+            context.clickScreenButton(label(context, "button.close"));
             context.runOnClient(c -> {
                 for (int i = 0; i < 9; i++) {
                     if (ManualTestFixture.isController(c.player.getInventory().getItem(i))) {
@@ -65,25 +80,74 @@ public final class ManualTestRunnerGameTest implements FabricClientGameTest {
             });
             input.pressMouse(3);
             context.waitForScreen(ManualTestScreen.class);
-            // The fourth entry is the existing flat route, with other choices left in catalog order.
-            for (int i = 0; i < 3; i++) context.clickScreenButton("Next test");
-            clickEnabled(context, "Start");
+            verifyCatalog(context);
+            choose(context, "flat ground", "NAV/FLAT_CONTROL");
+            clickEnabled(context, label(context, "button.start"));
             var auto = awaitFile(context, root.resolve("attempts"), "attempt.json", "\"automatic\":\"PASS\"", 280);
             awaitFile(context, auto.getParent(), "attempt.json", "\"restored\":\"RESTORED\"", 200);
             input.pressKey(InputConstants.KEY_J);
             context.waitForScreen(ManualTestScreen.class);
-            context.clickScreenButton("FAIL"); // The recorded automated pass must survive a different manual verdict.
+            context.clickScreenButton(label(context, "button.FAIL")); // The recorded automated pass must survive a different manual verdict.
             awaitFile(context, auto.getParent(), "attempt.json", "\"manual\":\"FAIL\"", 60);
             if (!Files.readString(auto).contains("\"automatic\":\"PASS\"")) throw new AssertionError("Verdicts were coupled");
-            context.clickScreenButton("Next test"); // Ascent control.
-            context.clickScreenButton("Next test"); // Parkour.
-            for (int i=0; i<=Playtest.values().length; i++) context.clickScreenButton("Next test");
-            clickEnabled(context, "Start");
-            var manual = awaitFile(context, root.resolve("attempts"), "attempt.json", "\"phase\":\"RUNNING\"", 200);
+            choose(context, "player override", "PLAY/HUMAN");
+            clickEnabled(context, label(context, "button.start"));
+            context.waitFor(c -> core.taskSnapshot().baritone().pathing(), 160);
+            input.pressKey(InputConstants.KEY_J);
+            context.waitForScreen(ManualTestScreen.class);
+            var runner = context.computeOnClient(c -> ((ManualTestScreen)c.gui.screen()).runner);
+            choose(context, "save pickaxe", "PLAY/HAND");
+            clickEnabled(context, label(context, "button.switch"));
+            awaitFile(context, root.resolve("attempts"), "attempt.json", "\"reason\":\"SCENARIO_SWITCH\"", 100);
+            context.waitFor(c -> runner.activeScenario() != null && runner.activeScenario().id().equals("PLAY/HAND")
+                    && runner.selectedAttempt().phase == ManualTestEvidence.Phase.RUNNING, 260);
+            context.waitFor(c -> "GOAL_REACHED_AT_HOME".equals(core.taskSnapshot().lastTaskReason()), 280);
+            input.pressKey(InputConstants.KEY_J);
+            context.waitForScreen(ManualTestScreen.class);
+            clickEnabled(context, label(context, "button.PASS"));
+            awaitFile(context, root.resolve("attempts"), "attempt.json", "\"manual\":\"PASS\"", 100);
+            choose(context, "player override", "PLAY/HUMAN");
+            clickEnabled(context, label(context, "button.start"));
+            context.waitFor(c -> core.taskSnapshot().baritone().pathing(), 200);
+            input.pressKey(InputConstants.KEY_W);
+            context.waitFor(c -> core.taskSnapshot().hold() == ControlManager.HumanHold.CANCELLED, 40);
+            var interrupted = awaitFile(context, root.resolve("attempts"), "attempt.json", "\"reason\":\"HUMAN_INPUT\"", 60);
+            input.pressKey(InputConstants.KEY_J);
+            context.waitForScreen(ManualTestScreen.class);
+            clickEnabled(context, label(context, "button.cancel_wait"));
+            awaitFile(context, interrupted.getParent(), "attempt.json", "\"restored\":\"RESET_ON_NEXT_START\"", 60);
+            if (context.computeOnClient(c -> core.taskSnapshot().hold()) != ControlManager.HumanHold.CANCELLED) {
+                throw new AssertionError("Cancel waiting released ordinary human override");
+            }
+            input.pressKey(InputConstants.KEY_F9);
+            context.waitFor(c -> core.taskSnapshot().hold() == ControlManager.HumanHold.NONE, 60);
+            clickEnabled(context, label(context, "button.repeat"));
+            context.waitFor(c -> core.taskSnapshot().baritone().pathing(), 200);
             var changed = context.computeOnClient(c -> server.submit(
                     () -> server.overworld().setBlockAndUpdate(MARK, Blocks.GOLD_BLOCK.defaultBlockState())));
             context.waitFor(c -> changed.isDone(), 100);
             if (!changed.join()) throw new AssertionError("Could not place the fixture marker");
+
+            input.pressKey(InputConstants.KEY_J);
+            context.waitForScreen(ManualTestScreen.class);
+            input.pressKey(InputConstants.KEY_F8);
+            context.waitFor(c -> core.taskSnapshot().hold() == ControlManager.HumanHold.EMERGENCY_STOP, 40);
+            context.waitFor(c -> ((ManualTestScreen)c.gui.screen()).runner.restoring(), 60);
+            long heldEpoch = context.computeOnClient(c -> core.taskSnapshot().controlEpoch());
+            input.pressKey(InputConstants.KEY_F9);
+            context.waitFor(c -> core.taskSnapshot().hold() == ControlManager.HumanHold.NONE
+                    && core.taskSnapshot().controlEpoch() > heldEpoch, 60);
+            context.waitFor(c -> !((ManualTestScreen)c.gui.screen()).runner.restoring(), 100);
+            if (context.computeOnClient(c -> core.taskSnapshot().baritone().pathing()
+                    || core.taskSnapshot().activeTaskId() != null
+                    || !c.level.getBlockState(MARK).isAir())) throw new AssertionError("Stale resume or fixture not reset");
+
+            choose(context, "save pickaxe", "PLAY/HAND");
+            clickEnabled(context, label(context, "button.repeat"));
+            context.waitFor(c -> runner.selectedAttempt().phase == ManualTestEvidence.Phase.RUNNING, 200);
+            context.waitFor(c -> c.gui.screen() == null && "GOAL_REACHED_AT_HOME".equals(core.taskSnapshot().lastTaskReason())
+                    && core.taskSnapshot().owner() == dev.mcaicore.ControlOwner.NONE, 280);
+            var manual = awaitFile(context, root.resolve("attempts"), "attempt.json", "\"phase\":\"RUNNING\"", 200);
             long preRoll = System.nanoTime() + TimeUnit.SECONDS.toNanos(16);
             context.waitFor(c -> System.nanoTime() >= preRoll, 500);
 
@@ -101,32 +165,17 @@ public final class ManualTestRunnerGameTest implements FabricClientGameTest {
 
             input.pressKey(InputConstants.KEY_J);
             context.waitForScreen(ManualTestScreen.class);
-            input.pressKey(InputConstants.KEY_F8);
-            context.waitFor(c -> core.taskSnapshot().hold() == ControlManager.HumanHold.EMERGENCY_STOP, 40);
-            context.clickScreenButton("Stop");
+            clickEnabled(context, label(context, "button.stop"));
             awaitFile(context, manual.getParent(), "attempt.json", "\"phase\":\"STOPPED\"", 60);
-            if (context.computeOnClient(c -> core.taskSnapshot().hold()) != ControlManager.HumanHold.EMERGENCY_STOP) {
-                throw new AssertionError("Controller released F8 hold");
-            }
-            context.clickScreenButton("Close");
-            input.pressKey(InputConstants.KEY_F9);
             awaitFile(context, manual.getParent(), "attempt.json", "\"restored\":\"RESTORED\"", 200);
-            var wasReset = context.computeOnClient(c -> server.submit(
-                    () -> server.overworld().getBlockState(MARK).isAir()));
-            context.waitFor(c -> wasReset.isDone(), 100);
-            if (!wasReset.join()) {
-                throw new AssertionError("Fixture reset did not remove the marker block");
-            }
-            input.pressKey(InputConstants.KEY_J);
-            context.waitForScreen(ManualTestScreen.class);
-            clickEnabled(context, "Repeat");
+            clickEnabled(context, label(context, "button.repeat"));
             awaitFile(context, root.resolve("attempts"), "attempt.json", "\"phase\":\"RUNNING\"", 200);
             input.pressKey(InputConstants.KEY_J);
             context.waitForScreen(ManualTestScreen.class);
-            context.clickScreenButton("SKIP");
+            context.clickScreenButton(label(context, "button.SKIP"));
             awaitFile(context, root.resolve("attempts"), "attempt.json", "\"manual\":\"SKIP\"", 60);
             awaitFile(context, manual.getParent(), "note.json", "\"after\":\"CAPTURING\"", 40);
-            context.clickScreenButton("Export ZIP");
+            context.clickScreenButton(label(context, "button.export"));
             var note = awaitFile(context, manual.getParent(), "note.json", "\"after\":\"COMPLETE\"", 520);
             Path[] exported = {null};
             context.waitFor(c -> {
@@ -163,6 +212,51 @@ public final class ManualTestRunnerGameTest implements FabricClientGameTest {
             context.runOnClient(c -> c.disconnect(new TitleScreen(), false));
             context.waitForScreen(TitleScreen.class);
         }
+    }
+
+    private static String label(ClientGameTestContext context, String key) {
+        return context.computeOnClient(c -> ManualTestRunner.ui(key).getString());
+    }
+
+    private static void verifyCatalog(ClientGameTestContext context) {
+        context.runOnClient(c -> {
+            var screen = (ManualTestScreen)c.gui.screen();
+            var list = screen.children().stream().filter(ObjectSelectionList.class::isInstance)
+                    .map(ObjectSelectionList.class::cast).findFirst().orElseThrow();
+            if (list.children().size() != screen.runner.scenarios().size()
+                    || list.children().size() < 30) throw new AssertionError("Incomplete scenario list");
+            if (!list.mouseScrolled(list.getX() + 8, list.getY() + 8, 0, -4) || list.scrollAmount() <= 0) {
+                throw new AssertionError("Full catalog did not scroll");
+            }
+            LoggerFactory.getLogger(ManualTestRunnerGameTest.class).info("CONTROLLER_LANGUAGE {} title={}",
+                    c.getLanguageManager().getSelected(), screen.getTitle().getString());
+            for (var entry : screen.runner.scenarios()) {
+                if (entry.title().getString().startsWith("mcaicore.manual.")
+                        || entry.guide().getString().startsWith("mcaicore.manual.")) {
+                    throw new AssertionError("Missing localization for " + entry.id());
+                }
+            }
+        });
+    }
+
+    private static void choose(ClientGameTestContext context, String query, String id) {
+        context.runOnClient(c -> {
+            var screen = (ManualTestScreen)c.gui.screen();
+            var box = screen.children().stream().filter(EditBox.class::isInstance)
+                    .map(EditBox.class::cast).findFirst().orElseThrow();
+            if (c.getLanguageManager().getSelected().equals("ru_ru")) {
+                var wanted = screen.runner.scenarios().stream().filter(s -> s.id().equals(id)).findFirst().orElseThrow();
+                box.setValue(wanted.title().getString().toUpperCase(java.util.Locale.ROOT));
+            } else box.setValue(query);
+            var list = screen.children().stream().filter(ObjectSelectionList.class::isInstance)
+                    .map(ObjectSelectionList.class::cast).findFirst().orElseThrow();
+            if (list.children().size() != 1) throw new AssertionError("Search should return one row: " + query);
+            var entry = (ObjectSelectionList.Entry<?>)list.children().getFirst();
+            if (!screen.mouseClicked(new MouseButtonEvent(entry.getContentX() + 2, entry.getContentYMiddle(),
+                    new MouseButtonInfo(0, 0)), false) || !screen.runner.selected().id().equals(id)) {
+                throw new AssertionError("Failed to select " + id + " via search list");
+            }
+        });
     }
 
     private static void exercise(ClientGameTestContext ctx) {
