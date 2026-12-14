@@ -15,8 +15,12 @@ START_DONE = re.compile(r"MCAICORE_TEST (START|DONE) ([\w.]+)")
 SAMPLE = re.compile(r"STRESS_SAMPLE (\d+) (\w+) (\{.*\})")
 INJECT = re.compile(r"STRESS_INJECT scenario=(\w+) tick=(\d+) epoch=(\d+) task=(\S+)")
 NATURAL = re.compile(r"NATURAL_FIXTURE .*ordinary=(\w+) seed=(-?\d+) start=(.*?) mode=")
-RESULT = re.compile(r"NATURAL_SERVER elapsed=(\d+).* alive=(\w+).* ironPicks=(\d+) diamondPicks=(\d+).* outcome=(\w+)")
-AU = re.compile(r"NATURAL_PROGRESS .*reason=([\w]+)\]")
+RESULT = re.compile(
+    r"NATURAL_SERVER elapsed=(\d+) pos=(.*?) home=(.*?) onGround=(\w+) alive=(\w+) "
+    r"ironPicks=(\d+) diamondPicks=(\d+) rawIron=(\d+) diamonds=(\d+) food=(\d+) outcome=(\w+)"
+)
+PROGRESS = re.compile(r"NATURAL_PROGRESS elapsed=(\d+).*reason=([\w]+)\]")
+PROGRESS_TICK = re.compile(r"NATURAL_PROGRESS elapsed=(\d+)")
 
 def decode_at(line, marker):
     tail = line.split(marker, 1)
@@ -60,7 +64,7 @@ def main(output):
                 world_index[e["worldTick"]].append(e)
         samples = collections.defaultdict(list)
         injections = {}
-        starts, passes, trials, natural, probe, terrain = [], [], [], [], [], []
+        starts, passes, trials, natural, probe, terrain, water = [], [], [], [], [], [], []
         n = {}
         current = None
         for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
@@ -86,14 +90,20 @@ def main(output):
                 trials.append(trial)
             if result := decode_at(line, "TERRAIN_RESULT "):
                 terrain.append(result)
+            if direct := decode_at(line, "WATER_DIRECT "):
+                water.append(direct)
             if match := NATURAL.search(line):
                 ordinary, seed, start = match.groups()
                 n = {"scenario": current, "ordinary": ordinary == "true", "seed": int(seed), "start": start}
-            if n and (match := AU.search(line)):
-                n["reason"] = match[1]
+            if n and (match := PROGRESS_TICK.search(line)):
+                n["lastObservedTicks"] = int(match[1])
+            if n and (match := PROGRESS.search(line)):
+                n["reason"] = match[2]
             if n and (match := RESULT.search(line)):
-                ticks, alive, iron, diamond, outcome = match.groups()
-                n.update(ticks=int(ticks), alive=alive == "true", ironPicks=int(iron), diamondPicks=int(diamond), outcome=outcome)
+                ticks, position, home, grounded, alive, iron, diamond, raw_iron, diamonds, food, outcome = match.groups()
+                n.update(ticks=int(ticks), position=position, home=home, grounded=grounded == "true",
+                         alive=alive == "true", ironPicks=int(iron), diamondPicks=int(diamond),
+                         rawIron=int(raw_iron), diamonds=int(diamonds), food=int(food), outcome=outcome)
             if "EXIT_PROBE_" in line:
                 probe.append(line.split("EXIT_PROBE_", 1)[1])
         if n:
@@ -105,6 +115,9 @@ def main(output):
                                "seed": normal.get("seed") if normal else None,
                                "elapsed_ticks": normal.get("ticks") if normal else None,
                                "terminal_reason": normal.get("reason") if normal else None,
+                               "last_observed_ticks": normal.get("lastObservedTicks") if normal else None,
+                               "server_raw_iron": normal.get("rawIron") if normal else None,
+                               "server_diamonds": normal.get("diamonds") if normal else None,
                                "worker_rss_mb": entry.get("peakRssMb"), "worker_wall_s": entry.get("durationSeconds")})
         for trial in terrain:
             suite_rows.append({"run":name,"worker":worker.name,"test":trial["topology"],"seed":trial["seed"],
@@ -114,6 +127,14 @@ def main(output):
                                "first_observed_cut_ticks":trial["firstCutTick"],
                                "first_client_inventory_ticks":trial["clientInventoryByTick"],
                                "worker_rss_mb":entry.get("peakRssMb"),"worker_wall_s":entry.get("durationSeconds")})
+        for control in water:
+            suite_rows.append({
+                "run": name, "worker": worker.name, "test": "BARITONE_WATER_CONTROL",
+                "verdict": "REACHED" if control["reached"] else "NO_ROUTE_OBSERVED",
+                "seed": control["seed"], "elapsed_ticks": control["ticks"],
+                "baritone_open_travel": control["openTravel"],
+                "worker_rss_mb": entry.get("peakRssMb"), "worker_wall_s": entry.get("durationSeconds"),
+            })
         for trial in trials:
             seed, scenario = trial["seed"], trial["scenario"]
             terminal = trial["terminal"]
@@ -151,7 +172,7 @@ def main(output):
         compact = [{"tick": e["worldTick"], "kind": e["kind"], "source": e["source"], "payload": e["payload"]}
                    for e in journal if natural and e["kind"] in {"LeaseEnded","MissionEnded","RouteRequested","RouteCandidate","RouteCancelled","Receipt"}]
         evidence_rows.append({"run":name,"worker":worker.name,"integrity":integrity,
-                              "natural":natural,"exitProbe":probe,"trials":trials,"terrain":terrain,"naturalTimeline":compact})
+                              "natural":natural,"exitProbe":probe,"trials":trials,"terrain":terrain,"waterControl":water,"naturalTimeline":compact})
     fields = list(dict.fromkeys(k for row in suite_rows for k in row))
     with (output / "BENCHMARKS.csv").open("w",encoding="utf-8-sig",newline="") as stream:
         writer=csv.DictWriter(stream,fieldnames=fields)

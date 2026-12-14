@@ -24,12 +24,16 @@ def verify_archive(output, tools):
     manifest = {}
     files = [(f, str(f.relative_to(output).as_posix()))
              for f in output.rglob("*") if f.is_file() and include(f.relative_to(output))]
-    files += [(tool, "tools/"+tool.name) for tool in tools]
+    tools_root = Path(__file__).resolve().parents[1]
+    files += [(tool, "tools/" + tool.resolve().relative_to(tools_root).as_posix()) for tool in tools]
     with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED, compresslevel=5) as z:
         for path, name in sorted(files, key=lambda e:e[1]):
-            with path.open("rb") as stream:
-                manifest[name] = hashlib.file_digest(stream, "sha256").hexdigest()
-            z.write(path,name)
+            digest = hashlib.sha256()
+            with path.open("rb") as source, z.open(name, "w") as target:
+                while data := source.read(1024 * 1024):
+                    target.write(data)
+                    digest.update(data)
+            manifest[name] = digest.hexdigest()
         z.writestr("SHA256SUMS.txt", "".join(f"{h}  {name}\n" for name,h in manifest.items()))
     with zipfile.ZipFile(tmp) as z:
         for name, digest in manifest.items():
