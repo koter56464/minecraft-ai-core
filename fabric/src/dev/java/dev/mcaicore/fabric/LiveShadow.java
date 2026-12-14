@@ -32,6 +32,26 @@ final class LiveShadow {
     private final WorldKnowledgeStore knowledge;
     private final ClientWorldProtection policy;
     private final Supplier<BlockPos> home;
+    // Dev-only phase measurements. The counters are sampled outside the decision timer.
+    private static final boolean PROFILE = Boolean.getBoolean("mcaicore.shadow.profile");
+    private static final class Sample {
+        private static final java.lang.management.ClassLoadingMXBean CLASSES =
+                java.lang.management.ManagementFactory.getClassLoadingMXBean();
+        private static final com.sun.management.ThreadMXBean THREADS =
+                java.lang.management.ManagementFactory.getPlatformMXBean(com.sun.management.ThreadMXBean.class);
+        private final long classes = CLASSES.getTotalLoadedClassCount();
+        private final long bytes = allocated();
+        private static long allocated() {
+            return THREADS != null && THREADS.isThreadAllocatedMemorySupported()
+                    ? THREADS.getCurrentThreadAllocatedBytes() : -1;
+        }
+        void finish(int module, long time, long prep, long lookup) {
+            long cost = allocated() - bytes;
+            long loaded = CLASSES.getTotalLoadedClassCount() - classes;
+            System.out.println("SHADOW_COST " + module + " " + time + " " + prep + " " + lookup + " " + cost + " " + loaded);
+        }
+    }
+
     private final boolean observeM2 = Boolean.parseBoolean(System.getProperty("mcaicore.shadow.m2","true"));
     private final boolean observeM3 = Boolean.parseBoolean(System.getProperty("mcaicore.shadow.m3","true"));
     private final BaritoneCompatibleReachabilityCertifier m2 = new BaritoneCompatibleReachabilityCertifier();
@@ -109,6 +129,7 @@ final class LiveShadow {
             }
             finishRoute("CANCELLED");
             if (points.isEmpty()) return; // Entity-follow has no fixed target.
+            Sample sample=PROFILE ? new Sample() : null;
             long start=System.nanoTime();
             var h=header(s);
             var p=mc.player;
@@ -129,11 +150,13 @@ final class LiveShadow {
             var inv=inventory();
             var world=terrain(start+405_000);
             BaritoneReachabilityResult r=null;
+            long prepared=PROFILE ? System.nanoTime()-start : 0;
             try {
                 r=m2.analyze(new BaritoneReachabilityRequest(h,voxel(p.blockPosition()),new TargetSpec(target,0,0),
                         profile,inv,world.new RouteView(),12,2,2,new ComputeBudget(Math.max(1,start+375_000-System.nanoTime()),16000,192),0));
             } catch (ShadowTerrain.Timeout timeout) { /* abstain */ }
             long ns=System.nanoTime()-start;
+            if (sample!=null) sample.finish(2,ns,prepared,world.lookupNs);
             boolean expired=r==null || ns>500_000 || r.budgetExhausted();
             // A witness for one member suffices for an OR goal. A negative proof does not.
             boolean composite=points.size()!=1 && r!=null && r.verdict()==
@@ -207,6 +230,7 @@ final class LiveShadow {
             if (!observeM3) return;
             if (window!=null) window.sample(now);
             if (!p.isAlive()) return;
+            Sample sample=PROFILE ? new Sample() : null;
             long start=System.nanoTime();
             var mobs=mc.level.getEntitiesOfClass(LivingEntity.class,p.getBoundingBox().inflate(16),
                     e->e instanceof Enemy && e.isAlive() && e.distanceToSqr(p)<=256 && p.hasLineOfSight(e));
@@ -220,7 +244,7 @@ final class LiveShadow {
                 hostiles.add(h);
             }
             firstLit.keySet().retainAll(seen);
-            if (!hostiles.isEmpty() && (lit>0 || now%2==0)) analyze(s,start,hostiles,lit);
+            if (!hostiles.isEmpty() && (lit>0 || now%2==0)) analyze(s,start,hostiles,lit,sample);
         } catch (RuntimeException | LinkageError failure) { fault(failure); }
     }
 
@@ -244,7 +268,7 @@ final class LiveShadow {
         return st.is(Items.SHIELD)?st.getMaxDamage()-st.getDamageValue():0;
     }
 
-    private void analyze(StatusSnapshot s,long start,List<HostileEntity> mobs,int lit) {
+    private void analyze(StatusSnapshot s,long start,List<HostileEntity> mobs,int lit, Sample sample) {
         var p=mc.player;
         var h=header(s);
         var inv=inventory();
@@ -263,12 +287,14 @@ final class LiveShadow {
             zones.add(new ProtectedZone("protected",voxel(zone.center()),zone.radius(),1));
         var world=terrain(start+1_250_000);
         TacticalPlanResult r=null;
+        long prepared=PROFILE ? System.nanoTime()-start : 0;
         try {
             r=m3.plan(new TacticalRequest(h,player,mobs,zones,world,target,HORIZON,HardConstraintPolicy.DEFAULT,
                     UtilityWeights.DEFAULT,RewardWeights.DEFAULT,new ComputeBudget(
                     Math.max(1,start+1_100_000-System.nanoTime()),60_000,512)));
         } catch (ShadowTerrain.Timeout timeout) { /* no partial recommendation */ }
         long ns=System.nanoTime()-start;
+        if (sample!=null) sample.finish(3,ns,prepared,world.lookupNs);
         boolean expired=r==null || ns>1_500_000 || r.budgetExhausted();
         var u=r==null?null:r.utility();
         boolean usable=!expired && r.constraints().feasible() && !r.snapshotStale();
