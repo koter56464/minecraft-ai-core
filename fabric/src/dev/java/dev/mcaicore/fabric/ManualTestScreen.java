@@ -28,6 +28,7 @@ final class ManualTestScreen extends AiCoreConfigScreen {
     private String query = "";
     private enum Section { TESTS, ARCHIVE, DIAGNOSTICS }
     private Section section = Section.TESTS;
+    private boolean reportPage;
     private Button start, stop, sequence, skip;
     private int x, w, footer;
 
@@ -51,16 +52,27 @@ final class ManualTestScreen extends AiCoreConfigScreen {
                 .bounds(tab, 25, right - tab, 20)
                 .tooltip(net.minecraft.client.gui.components.Tooltip.create(close)).build());
         if (section == Section.DIAGNOSTICS) {
-            button("language", x, 56, w, () -> {
-                ManualTestLanguage.toggle();
+            button(reportPage ? "diagnostics" : "reports", x, 51, w, () -> {
+                reportPage = !reportPage;
                 rebuildWidgets();
             });
-            button(runner.notesEnabled() ? "notes_on" : "notes_off", x, 80, w, () -> {
-                runner.toggleNotes();
-                rebuildWidgets();
-            });
-            button("controller", x, 104, w, runner::giveController);
-            button("export", x, 128, w, runner::export);
+            if (reportPage) {
+                button("report_folder", x, 74, w, runner::openReports);
+                button("copy_zip", x, 97, w, runner::copyZip);
+                button("previous_note", x, 120, w, runner::previousRemark);
+                button("export", x, 143, w, runner::export);
+            } else {
+                button("language", x, 74, w, () -> {
+                    ManualTestLanguage.toggle();
+                    rebuildWidgets();
+                });
+                int half = (w - 4) / 2;
+                button(runner.notesEnabled() ? "notes_on" : "notes_off", x, 97, half, () -> {
+                    runner.toggleNotes();
+                    rebuildWidgets();
+                });
+                button("controller", x + half + 4, 97, half, runner::giveController);
+            }
             return;
         }
 
@@ -98,6 +110,7 @@ final class ManualTestScreen extends AiCoreConfigScreen {
 
     private void section(Section next) {
         section = next;
+        reportPage = false;
         query = "";
         category = Category.ALL;
         rebuildWidgets();
@@ -170,7 +183,12 @@ final class ManualTestScreen extends AiCoreConfigScreen {
         super.extractRenderState(graphics, mouseX, mouseY, delta);
         line(graphics, ui("title"), x, 10, w, ACCENT);
         if (section == Section.DIAGNOSTICS) {
-            paragraphs(graphics, runner.ownerInfo(), 155, MUTED, 3);
+            if (reportPage) paragraphs(graphics, runner.feedback(), 166, MUTED, 1);
+            else {
+                paragraphs(graphics, runner.ownerInfo(), 120, MUTED, 2);
+                paragraphs(graphics, runner.moduleInfo(), 142, LIGHT, 1);
+                paragraphs(graphics, runner.outcomeInfo(), 153, LIGHT, 2);
+            }
             return;
         }
         if (list.children().isEmpty()) line(graphics, ui("search_empty"), x + 8, 81, w - 16, MUTED);

@@ -206,5 +206,18 @@
   "mcaicore.manual.button.next": "Следующий тест",
   "mcaicore.manual.button.language": "Language: Русский → English",
   "mcaicore.manual.review.title": "Как прошло испытание?",
-  "mcaicore.manual.review.progress": "Испытание %s из %s · оценка запустит следующее"
+  "mcaicore.manual.review.progress": "Испытание %s из %s · оценка запустит следующее",
+  "mcaicore.manual.observer.controls": "Камера: стрелки — движение, PgUp/PgDn — высота, Home — слежение, End — ракурс, Ins/Del — скорость, мышь — обзор в свободном режиме.",
+  "mcaicore.manual.observer.speed": "Скорость камеры: %s",
+  "mcaicore.manual.button.reports": "Отчёты",
+  "mcaicore.manual.button.report_folder": "Открыть папку отчётов",
+  "mcaicore.manual.button.copy_zip": "Копировать путь к последнему ZIP",
+  "mcaicore.manual.button.previous_note": "Замечание к предыдущему тесту",
+  "mcaicore.manual.reports.no_previous": "Включите запись чата и завершите ещё одно испытание.",
+  "mcaicore.manual.reports.note_target": "Следующее замечание в чате сохранится к предыдущему тесту.",
+  "mcaicore.manual.reports.failed": "Не удалось открыть отчёты. Подробности в журнале.",
+  "mcaicore.manual.reports.no_zip": "ZIP ещё не сохранён.",
+  "mcaicore.manual.reports.copied": "Путь к ZIP скопирован.",
+  "mcaicore.manual.reports.modules": "M2 %s   ·   M3 %s",
+  "mcaicore.manual.reports.outcome": "Цель: %s · тики спринта: %s · прыжки: %s"
 }

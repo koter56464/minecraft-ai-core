@@ -82,6 +82,9 @@ final class ManualTestRunner {
     private boolean sequence;
     private boolean openOnEntry;
     private Attempt review;
+    private Attempt previousNote;
+    private ManualTestMetrics metrics;
+    private ManualTestMetrics.Summary lastMetrics;
     private boolean showReview;
     private long observeUntil;
     private net.minecraft.client.tutorial.TutorialSteps previousTutorial;
@@ -89,6 +92,7 @@ final class ManualTestRunner {
     ManualTestRunner(NavTestHarness navigation) { this.navigation = navigation; }
 
     void register() {
+        TestObserverCamera.attach(this);
         ManualTestLanguage.initialize(FabricLoader.getInstance().getConfigDir());
         var open = KeyMappingHelper.registerKeyMapping(new KeyMapping("mcaicore.manual.title", InputConstants.Type.KEYBOARD,
                 InputConstants.KEY_J, KeyMapping.Category.MISC));
@@ -168,6 +172,7 @@ final class ManualTestRunner {
             if (!NavFlightRecorder.observeBehavior(event -> {
                 if (inFixture()) {
                     evidence.capture(event);
+                    if (metrics != null && active != null && active.phase == Phase.RUNNING) metrics.observe(event);
                     navigation.observeFact(event);
                 }
             })) throw new IOException("Behavioral recorder unavailable");
@@ -218,8 +223,9 @@ final class ManualTestRunner {
 
     private boolean allowChat(String message) {
         if (!notesEnabled || !inFixture() || evidence == null) return true;
-        Attempt attempt = active == null ? selectedAttempt() : active;
         if (isBaritoneCommand(message)) return true;
+        Attempt attempt = previousNote == null ? (active == null ? selectedAttempt() : active) : previousNote;
+        previousNote = null;
         if (attempt == null) {
             report(client, ui("message.note_no_attempt"));
             return false;
@@ -277,6 +283,7 @@ final class ManualTestRunner {
             finish(Phase.INTERRUPTED, Automatic.INTERRUPTED, "HUMAN_INPUT");
             return;
         }
+        if (metrics != null && active.phase == Phase.RUNNING) metrics.sample(client.level.getGameTime(), client.player, status);
         if (active.phase == Phase.PREPARING) {
             tickPrepare(status);
         } else if (operation != null) {
@@ -447,10 +454,12 @@ final class ManualTestRunner {
     }
 
     private void begin(ManualTestCatalog.Scenario scenario, StatusSnapshot status) {
+        TestObserverCamera.reset();
         openOnEntry = false;
         review = null;
         showReview = false;
         active = new Attempt(scenario, status);
+        metrics = new ManualTestMetrics();
         activeScenario = scenario;
         routeQueued = false;
         goalSubmitted = false;
@@ -491,6 +500,7 @@ final class ManualTestRunner {
     }
 
     private void finish(Phase phase, Automatic result, String reason) {
+        TestObserverCamera.reset();
         if (operation != null) operation.cancel(false);
         operation = null;
         Attempt finished = active;
@@ -501,6 +511,11 @@ final class ManualTestRunner {
         finished.reason = reason;
         finished.restored = "PENDING";
         evidence.navigation(finished, navigation.manualNavigationEvidence(finished.id));
+        if (metrics != null) {
+            lastMetrics = metrics.finish(finished, engine.statusSnapshot(), goalSubmitted);
+            evidence.metrics(finished, lastMetrics);
+            metrics = null;
+        }
         evidence.finish(finished);
         restore = finished;
         if (!reason.equals("SCENARIO_SWITCH") && !reason.equals("LEFT_FIXTURE")) {
@@ -603,6 +618,9 @@ final class ManualTestRunner {
     }
 
     void disconnect() {
+        TestObserverCamera.reset();
+        previousNote = null;
+        lastMetrics = null;
         if (fixture != null) openOnEntry = false;
         if (previousTutorial != null && client != null) {
             client.options.tutorialStep = previousTutorial;
@@ -753,6 +771,53 @@ final class ManualTestRunner {
 
     boolean notesEnabled() { return notesEnabled; }
     void toggleNotes() { notesEnabled = !notesEnabled; }
+
+    void previousRemark() {
+        var previous = evidence.previousFinished(active != null ? active : selectedAttempt());
+        if (previous == null || !notesEnabled) {
+            feedback = ui("reports.no_previous");
+        } else {
+            previousNote = previous;
+            feedback = ui("reports.note_target");
+            report(client, feedback);
+        }
+    }
+
+    void openReports() {
+        try {
+            var folder = evidence.reportFolder();
+            Files.createDirectories(folder);
+            java.awt.Desktop.getDesktop().open(folder.toFile());
+        } catch (IOException | RuntimeException failure) {
+            LOG.warn("Cannot open report folder", failure);
+            feedback = ui("reports.failed");
+        }
+    }
+
+    void copyZip() {
+        try {
+            var file = evidence.latestZip();
+            if (file == null) feedback = ui("reports.no_zip");
+            else {
+                client.keyboardHandler.setClipboard(file.toAbsolutePath().toString());
+                feedback = ui("reports.copied");
+            }
+        } catch (IOException | RuntimeException failure) {
+            LOG.warn("Cannot copy report path", failure);
+            feedback = ui("reports.failed");
+        }
+    }
+
+    Component moduleInfo() {
+        var modes = ManualTestMetrics.moduleModes();
+        return ui("reports.modules", modes.get("M2"), modes.get("M3"));
+    }
+
+    Component outcomeInfo() {
+        if (lastMetrics == null) return Component.empty();
+        return ui("reports.outcome", ui("automatic." + lastMetrics.automaticGoalResult()),
+                lastMetrics.sprintTicks(), lastMetrics.jumps().size());
+    }
 
     void export() {
         if (exportRequested) return;

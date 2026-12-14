@@ -52,6 +52,7 @@ public final class ManualTestRunnerGameTest implements FabricClientGameTest {
                 return;
             }
             var runner = context.computeOnClient(c -> ((ManualTestScreen)c.gui.screen()).runner);
+            if (Boolean.getBoolean("mcaicore.navBaseline")) BaritoneBaseline.run(context, runner);
             context.runOnClient(c -> {
                 if (c.options.tutorialStep != net.minecraft.client.tutorial.TutorialSteps.NONE) {
                     throw new AssertionError("Tutorial enabled in the fixture");
@@ -94,9 +95,39 @@ public final class ManualTestRunnerGameTest implements FabricClientGameTest {
             context.waitForScreen(ManualTestReview.class);
             open(context, "button.tests");
 
+            open(context, "button.close");
+            var idle = context.computeOnClient(c -> core.taskSnapshot());
+            var position = context.computeOnClient(c -> c.player.position());
+            input.pressKey(InputConstants.KEY_F6);
+            context.waitFor(c -> c.gameRenderer.mainCamera().isDetached(), 50);
+            input.pressKey(InputConstants.KEY_END);
+            context.waitFor(c -> c.gameRenderer.mainCamera().position().y - c.player.getEyeY() > 5, 50);
+            input.pressKey(InputConstants.KEY_HOME);
+            var view = context.computeOnClient(c -> c.gameRenderer.mainCamera().position());
+            input.holdKey(InputConstants.KEY_UP);
+            context.waitFor(c -> c.gameRenderer.mainCamera().position().distanceTo(view) > .3, 60);
+            input.releaseKey(InputConstants.KEY_UP);
+            context.runOnClient(c -> {
+                var state = core.taskSnapshot();
+                if (state.controlEpoch() != idle.controlEpoch() || state.manualMovementActive()
+                        || state.activeTaskId() != null || c.player.position().distanceTo(position) > .01
+                        || c.getCameraEntity() != c.player) throw new AssertionError("Observer sent gameplay input");
+            });
+            input.pressKey(InputConstants.KEY_J);
+            context.waitForScreen(ManualTestScreen.class);
             choose(context, "PLAY/HUMAN");
             open(context, "button.start");
             context.waitFor(c -> core.taskSnapshot().baritone().pathing(), 160);
+            var running = context.computeOnClient(c -> core.taskSnapshot());
+            input.pressKey(InputConstants.KEY_F6);
+            context.waitFor(c -> c.gameRenderer.mainCamera().isDetached(), 50);
+            context.runOnClient(c -> {
+                var state = core.taskSnapshot();
+                if (state.controlEpoch() != running.controlEpoch() || state.manualMovementActive()
+                        || !running.activeTaskId().equals(state.activeTaskId())) {
+                    throw new AssertionError("Observer interrupted an active route");
+                }
+            });
             input.pressKey(InputConstants.KEY_F8);
             context.waitFor(c -> core.taskSnapshot().hold() == ControlManager.HumanHold.EMERGENCY_STOP, 60);
             long epoch = context.computeOnClient(c -> core.taskSnapshot().controlEpoch());
@@ -104,10 +135,17 @@ public final class ManualTestRunnerGameTest implements FabricClientGameTest {
             context.waitForScreen(ManualTestReview.class);
             context.runOnClient(c -> {
                 var state = core.taskSnapshot();
-                if (state.controlEpoch() <= epoch || state.baritone().pathing() || state.activeTaskId() != null) {
+                if (state.controlEpoch() <= epoch || state.baritone().pathing() || state.activeTaskId() != null
+                        || c.gameRenderer.mainCamera().isDetached()) {
                     throw new AssertionError("F9 resurrected the route");
                 }
             });
+            open(context, "button.tests");
+            String previousAttempt = context.computeOnClient(c -> runner.selectedAttempt().id);
+            choose(context, "PLAY/HAND");
+            open(context, "button.diagnostics");
+            open(context, "button.reports");
+            open(context, "button.previous_note");
             open(context, "button.tests");
             choose(context, "PLAY/HAND");
             open(context, "button.start");
@@ -127,14 +165,15 @@ public final class ManualTestRunnerGameTest implements FabricClientGameTest {
             open(context, "button.SKIP");
             open(context, "button.next");
             context.waitFor(c -> runner.activeScenario() != null && runner.activeScenario().id().equals("PLAY/PICKUP"), 160);
-            var note = awaitFile(context, root.resolve("attempts"), "note.json", REMARK, 600);
+            var note = awaitFile(context, root.resolve("attempts").resolve(previousAttempt), "note.json", REMARK, 600);
             Path[] exported = {null};
             context.waitFor(c -> {
                 if (!Files.isDirectory(root.resolve("exports"))) return false;
                 try (var files=Files.list(root.resolve("exports"))) {
                     for (var path : files.filter(f -> f.toString().endsWith(".zip")).toList()) {
                         try (var zip = new ZipFile(path.toFile())) {
-                            if (zip.getEntry(root.relativize(note).toString().replace((char)92,'/')) != null) {
+                            if (zip.getEntry(root.relativize(note).toString().replace((char)92,'/')) != null
+                                    && zip.stream().anyMatch(e -> e.getName().endsWith("/metrics.json"))) {
                                 exported[0] = path;
                                 return true;
                             }
@@ -143,6 +182,33 @@ public final class ManualTestRunnerGameTest implements FabricClientGameTest {
                 } catch (java.io.IOException e) { throw new java.io.UncheckedIOException(e); }
                 return false;
             }, 620);
+            context.waitForScreen(ManualTestReview.class);
+            open(context, "button.tests");
+            open(context, "button.diagnostics");
+            open(context, "button.reports");
+            open(context, "button.copy_zip");
+            context.runOnClient(c -> {
+                var copied = Path.of(c.keyboardHandler.getClipboard());
+                if (!copied.startsWith(root.resolve("exports")) || !Files.isRegularFile(copied)) {
+                    throw new AssertionError("Wrong ZIP path on clipboard");
+                }
+            });
+            open(context, "button.close");
+            input.pressKey(InputConstants.KEY_F6);
+            context.waitFor(c -> c.gameRenderer.mainCamera().isDetached(), 50);
+            var priorLife = context.computeOnClient(c -> c.player);
+            context.runOnClient(c -> {
+                var server = c.getSingleplayerServer();
+                var id = c.player.getUUID();
+                server.execute(() -> {
+                    var player = server.getPlayerList().getPlayer(id);
+                    if (player != null) player.kill(server.overworld());
+                });
+            });
+            context.waitFor(c -> !c.player.isAlive(), 60);
+            context.runOnClient(c -> c.player.respawn());
+            context.waitFor(c -> c.player != priorLife && c.player.isAlive()
+                    && !c.gameRenderer.mainCamera().isDetached() && c.getCameraEntity() == c.player, 100);
             LoggerFactory.getLogger(getClass()).info("MANUAL_TEST_CONTROLLER_UX_PASSED {}", exported[0]);
         } catch (Exception failure) {
             throw new AssertionError("Manual Test Runner UX failed", failure);

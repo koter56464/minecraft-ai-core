@@ -116,6 +116,7 @@ if (manualTests) {
     }
     loom.runs.named('clientGameTest') {
         vmArg '-Dmcaicore.manualTestRunner=true'
+        if (providers.gradleProperty('navBaseline').isPresent()) vmArg '-Dmcaicore.navBaseline=true'
         if (providers.gradleProperty('exercise').isPresent()) vmArg '-Dmcaicore.exercisePlaytests=true'
         runDir providers.gradleProperty('manualRunDir').getOrElse('run/manual-gametest')
     }
@@ -124,8 +125,13 @@ if (manualTests) {
 processResources {
     inputs.property 'version', project.version
     inputs.property 'baritone_version', project.baritone_version
+    inputs.property 'devHarness', includeDevHarness
     filesMatching('fabric.mod.json') {
         expand version: project.version, baritone_version: project.baritone_version
+        if (includeDevHarness) {
+            filter { line -> line.replace('"mcaicore.c4.mixins.json"',
+                    '"mcaicore.c4.mixins.json", "mcaicore.observer.mixins.json"') }
+        }
     }
 }
 

@@ -206,5 +206,18 @@
   "mcaicore.manual.button.next": "Next test",
   "mcaicore.manual.button.language": "Язык: English → Русский",
   "mcaicore.manual.review.title": "How did the test go?",
-  "mcaicore.manual.review.progress": "Test %s of %s · a rating starts the next test"
+  "mcaicore.manual.review.progress": "Test %s of %s · a rating starts the next test",
+  "mcaicore.manual.observer.controls": "Observer: arrows move, PgUp/PgDn rise/fall, Home follow/free, End view, Ins/Del speed, mouse turns in free mode.",
+  "mcaicore.manual.observer.speed": "Camera speed: %s",
+  "mcaicore.manual.button.reports": "Reports",
+  "mcaicore.manual.button.report_folder": "Open reports folder",
+  "mcaicore.manual.button.copy_zip": "Copy latest ZIP path",
+  "mcaicore.manual.button.previous_note": "Remark on the previous test",
+  "mcaicore.manual.reports.no_previous": "Enable chat notes and finish another test first.",
+  "mcaicore.manual.reports.note_target": "The next chat remark goes to the previous test.",
+  "mcaicore.manual.reports.failed": "Could not access reports. See the game log.",
+  "mcaicore.manual.reports.no_zip": "No ZIP has been exported yet.",
+  "mcaicore.manual.reports.copied": "ZIP path copied.",
+  "mcaicore.manual.reports.modules": "M2 %s   ·   M3 %s",
+  "mcaicore.manual.reports.outcome": "Goal: %s · sprint ticks: %s · jumps: %s"
 }

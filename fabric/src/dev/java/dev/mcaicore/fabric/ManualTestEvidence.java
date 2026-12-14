@@ -109,6 +109,7 @@ final class ManualTestEvidence {
     private final long origin;
     private final ArrayDeque<Sample> ring = new ArrayDeque<>();
     private final List<Note> notes = new ArrayList<>();
+    private Attempt lastFinished, precedingFinished;
     private final Map<String,Attempt> latest = new LinkedHashMap<>();
     private final AtomicInteger pendingBatches = new AtomicInteger();
     private Trace attemptTrace;
@@ -150,6 +151,7 @@ final class ManualTestEvidence {
             attempt.ended = Instant.now().toString();
             save(attempt);
         }
+        remember(attempt);
         latest.merge(attempt.scenario, attempt, (a, b) -> a.started.compareTo(b.started) > 0 ? a : b);
         Path noteDir = dir.resolve("notes");
         if (!Files.isDirectory(noteDir)) return;
@@ -171,6 +173,36 @@ final class ManualTestEvidence {
     }
 
     private long now() { return clock.getAsLong() - origin; }
+    private void remember(Attempt attempt) {
+        if (attempt.ended == null) return;
+        if (lastFinished == null || attempt.started.compareTo(lastFinished.started) > 0) {
+            precedingFinished = lastFinished;
+            lastFinished = attempt;
+        } else if (precedingFinished == null || attempt.started.compareTo(precedingFinished.started) > 0) {
+            precedingFinished = attempt;
+        }
+    }
+
+    Attempt previousFinished(Attempt current) {
+        return current == lastFinished ? precedingFinished : lastFinished;
+    }
+
+    Path reportFolder() { return root.resolve("exports"); }
+
+    Path latestZip() throws IOException {
+        var folder = reportFolder();
+        if (!Files.isDirectory(folder)) return null;
+        try (var files = Files.list(folder)) {
+            return files.filter(p -> Files.isRegularFile(p) && p.getFileName().toString().endsWith(".zip"))
+                    .map(p -> p.toFile()).max(java.util.Comparator.comparingLong(java.io.File::lastModified))
+                    .map(java.io.File::toPath).orElse(null);
+        }
+    }
+
+    void metrics(Attempt attempt, ManualTestMetrics.Summary summary) {
+        write(attempt.path().resolve("metrics.json"), summary);
+    }
+
     String selection() { return selection; }
     String error() { return error; }
     boolean hasOpenNotes() { return !notes.isEmpty(); }
@@ -193,6 +225,7 @@ final class ManualTestEvidence {
         attempt.eventsDropped = attemptTrace.dropped;
         attemptTrace = null;
         attempt.ended = Instant.now().toString();
+        remember(attempt);
         save(attempt);
     }
 
