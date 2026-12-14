@@ -231,8 +231,14 @@ final class FoodSurvivalExecutor {
     boolean hasLocalSupply(long tick, int target) {
         if (client.player == null || client.level == null || world.recordedHome() == null) return false;
         currentTick = tick;
-        return FoodPolicy.calculateFoodPotential(world.collectPlayerFoodCandidates(), world.inventorySnapshot()) >= target
-                || findBestFoodDrop() != null || findBestFoodMob() != null || scanFoodBlocks().any();
+        boolean previous = localSupplyOnly;
+        localSupplyOnly = true;
+        try {
+            boolean available = FoodPolicy.calculateFoodPotential(world.collectPlayerFoodCandidates(), world.inventorySnapshot()) >= target
+                    || findBestFoodDrop() != null || findBestFoodMob() != null || scanFoodBlocks().any();
+            log.info("MCAICORE departure_supply target={} available={} margin={}", target, available, supplyMargin());
+            return available;
+        } finally { localSupplyOnly = previous; }
     }
     private int partialFloor = Integer.MAX_VALUE;
     void partialReserveFloor(int minimum) { partialFloor = minimum; }
@@ -682,14 +688,15 @@ final class FoodSurvivalExecutor {
     private ItemEntity findBestFoodDrop() {
         var area = client.player.getBoundingBox().inflate(SEARCH_RADIUS, 12, SEARCH_RADIUS);
         return client.level.getEntitiesOfClass(ItemEntity.class, area, e -> {
-                    if (!e.isAlive() || e.isRemoved() || dropCooldowns.isOnCooldown(e.getUUID(), currentTick)) return false;
-                    if (!isLoaded(e.blockPosition())) return false;
+                    if (!e.isAlive() || e.isRemoved() || dropCooldowns.isOnCooldown(e.getUUID(), currentTick, e.getX(),e.getY(),e.getZ(),3.0)) return false;
+                    if (!isLoaded(e.blockPosition()) || !withinFoodBounds(e.blockPosition())) return false;
                     String id = ClientCraftingExecutor.itemIdOf(e.getItem());
                     return FOOD_DROP_ITEMS.contains(id);
                 })
                 .stream()
                 .min(Comparator.<ItemEntity>comparingInt(e -> e.getUUID().equals(targetDropId) ? 0 : 1)
-                        .thenComparingDouble(e -> e.distanceToSqr(client.player)))
+                        .thenComparingDouble(e -> e.distanceToSqr(client.player)
+                                / dropCooldowns.peekSuccessProbability(e.getUUID(),currentTick)))
                 .orElse(null);
     }
 
@@ -718,7 +725,7 @@ final class FoodSurvivalExecutor {
             if (dropPickupDeadline == 0) dropPickupDeadline = tick + 20;
             idleTracker.idle(tick, IdleReason.PICKUP_VANILLA_DELAY, "food_touch");
             if (tick >= dropPickupDeadline) {
-                dropCooldowns.recordFailure(targetDropId, tick);
+                dropCooldowns.recordFailure(targetDropId, tick,drop.getX(),drop.getY(),drop.getZ());
                 targetDropId = null;
             }
             return StepTickResult.RUNNING;
@@ -750,7 +757,7 @@ final class FoodSurvivalExecutor {
                 || !nativeNav.startLeg("FOOD_PICKUP", legGoals,
                         cell -> legGoals.contains(cell) && (!drop.isAlive() || PickupTerrain.touching(client, drop)),
                         tick, C4SegmentedRoute.PLANNING_TIMEOUT)) {
-            dropCooldowns.recordFailure(targetDropId, tick);
+            dropCooldowns.recordFailure(targetDropId, tick,drop.getX(),drop.getY(),drop.getZ());
             targetDropId = null;
         }
         return StepTickResult.RUNNING;
@@ -769,8 +776,23 @@ final class FoodSurvivalExecutor {
                 && state.getValue(SweetBerryBushBlock.AGE) >= 2;
     }
 
+    private int supplyMargin() {
+        var food = client.player.getFoodData();
+        return Math.max(0,food.getFoodLevel() - configSupplier.get().autoEatFoodThreshold())
+                + Math.clamp((int)food.getSaturationLevel(),0,4);
+    }
+
+    // Only opportunistic trips must fit the current out-and-back margin.
+    private boolean affordableSupply(BlockPos pos) {
+        if (!localSupplyOnly) return true;
+        BlockPos from = client.player.blockPosition();
+        int effort = 2 * (Math.abs(pos.getX()-from.getX()) + Math.abs(pos.getZ()-from.getZ()))
+                + 5 * Math.abs(pos.getY()-from.getY());
+        return effort <= 40 * supplyMargin();
+    }
+
     private boolean withinFoodBounds(BlockPos pos) {
-        return ExecutionBounds.contains(world.recordedHome() != null ? world.recordedHome() : startAnchor, pos);
+        return affordableSupply(pos) && ExecutionBounds.contains(world.recordedHome() != null ? world.recordedHome() : startAnchor, pos);
     }
 
     private boolean validFoodBlock(BlockPos pos) {

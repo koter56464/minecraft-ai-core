@@ -365,12 +365,26 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         }
         BlockPos player = client.player.blockPosition();
         BlockPos home = world.recordedHome();
-        int trail = returnDistance(home, homeTrail, player);
+        int recorded = returnDistance(home, homeTrail, player);
+        int trail = recorded;
+        // A trip to a distant resource and back may miss the last sparse HOME sample.
+        // Only discount the old trace when an exact, loaded return is verified.
+        if (recorded > 24 && isOre(step.gatherSource()) && player.distSqr(home) <= 144
+                && world.isHomeCandidate(home) && client.player.onGround()
+                && PickupTerrain.connected(player, 16, 768,
+                    cell -> homeTravelAllowed(cell) && standable(toPoint(cell))
+                            && PickupTerrain.walkable(client,toPoint(cell))
+                            && client.level.getFluidState(cell).isEmpty(),
+                    cell -> isLoaded(cell) && clear(toPoint(cell)), home::equals)) {
+            trail = 24; // upper bound for 16 reversible horizontal steps with vertical changes
+        }
         var budget = MiningBudget.estimate(tier, step.targetAmount(), isOre(step.gatherSource()), radius,
                 trail, Math.max(0, home.getY() - player.getY()), qualified, all,
                 client.player.getFoodData().getFoodLevel(), configSupplier.get().autoEatFoodThreshold(),
-                FoodPolicy.calculateCleanFoodScore(world.collectPlayerFoodCandidates()));
-        log.info("MCAICORE mining_budget item={} estimate={} reserve={}", step.outputItem(), budget, budget.reserveTarget());
+                FoodPolicy.calculateCleanFoodScore(world.collectPlayerFoodCandidates()),
+                client.player.getFoodData().getSaturationLevel());
+        log.info("MCAICORE mining_budget item={} estimate={} reserve={} recordedTrail={} saturation={}",
+                step.outputItem(), budget, budget.reserveTarget(),recorded,client.player.getFoodData().getSaturationLevel());
         return budget;
     }
 

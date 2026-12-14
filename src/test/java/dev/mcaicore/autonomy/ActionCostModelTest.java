@@ -84,4 +84,12 @@ final class ActionCostModelTest {
             Flight.attach(null);
         }
     }
+
+    @Test void longFailureHistoryRemainsBounded() {
+        var map = new FailureCooldownMap<Integer>();
+        for (int i=0; i<1_000_000; i++) map.recordFailure(i, i);
+        assertEquals(512, map.size());
+        assertTrue(map.isOnCooldown(999999, 1000000));
+        assertFalse(map.isOnCooldown(0, 1000000));
+    }
 }

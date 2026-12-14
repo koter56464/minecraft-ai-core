@@ -229,8 +229,16 @@ final class PickupTerrain {
     static boolean hasExit(BlockPos landing, BlockPos departure, Predicate<BlockPos> safe,
                            Predicate<BlockPos> clear) {
         if (landing.getY() >= departure.getY()) return true;
+        return connected(landing, 36, 1536, safe, clear, cell -> cell.equals(departure)
+                || (cell.getY() >= departure.getY()
+                    && Math.abs(cell.getX() - departure.getX()) <= 12
+                    && Math.abs(cell.getZ() - departure.getZ()) <= 12));
+    }
+
+    static boolean connected(BlockPos landing, int depth, int nodes, Predicate<BlockPos> safe,
+                             Predicate<BlockPos> clear, Predicate<BlockPos> destination) {
         boolean[] found = {false};
-        BlockPos.breadthFirstTraversal(landing, 36, 1536, (from, enqueue) -> {
+        BlockPos.breadthFirstTraversal(landing, depth, nodes, (from, enqueue) -> {
             for (var dir : Direction.Plane.HORIZONTAL) {
                 var next = from.relative(dir);
                 enqueue.accept(next);
@@ -239,10 +247,7 @@ final class PickupTerrain {
             }
         }, cell -> {
             if (!safe.test(cell)) return BlockPos.TraversalNodeStatus.SKIP;
-            if (cell.equals(departure)
-                    || (cell.getY() >= departure.getY()
-                        && Math.abs(cell.getX() - departure.getX()) <= 12
-                        && Math.abs(cell.getZ() - departure.getZ()) <= 12)) {
+            if (destination.test(cell)) {
                 found[0] = true;
                 return BlockPos.TraversalNodeStatus.STOP;
             }

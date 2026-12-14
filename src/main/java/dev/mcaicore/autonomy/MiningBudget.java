@@ -9,6 +9,12 @@ public record MiningBudget(ToolTier tier, int cuts, int tierUses, int totalUses,
     public static MiningBudget estimate(ToolTier tier, int cuts, boolean ore, int radius,
                                         int trail, int climb, int tierUses, int totalUses,
                                         int food, int threshold, int carriedFood) {
+        return estimate(tier,cuts,ore,radius,trail,climb,tierUses,totalUses,food,threshold,carriedFood,0);
+    }
+
+    public static MiningBudget estimate(ToolTier tier, int cuts, boolean ore, int radius,
+                                        int trail, int climb, int tierUses, int totalUses,
+                                        int food, int threshold, int carriedFood, float saturation) {
         // Reversible travel normally costs no cuts. Allow a small contingency for
         // changes to the corridor, separate from the tier-specific harvest.
         boolean longLeg = ore && tier.satisfies(ToolTier.STONE)
@@ -19,6 +25,8 @@ public record MiningBudget(ToolTier tier, int cuts, int tierUses, int totalUses,
         // Conservative nutrition points for a sprinting route with jumps.
         int home = longLeg ? Math.ceilDiv(trail + search + 3 * climb, 40) : 0;
         int work = longLeg ? 2 + Math.ceilDiv(search + cuts + approach, 20) : 0;
+        // Saturation is spent first. Discount only outbound work, never exit food.
+        work -= Math.clamp((int)saturation, 0, Math.min(4, Math.max(0, work-1)));
         return new MiningBudget(tier, cuts, tierUses, totalUses, approach, exit,
                 work, home, carriedFood, food - threshold, trail, climb);
     }

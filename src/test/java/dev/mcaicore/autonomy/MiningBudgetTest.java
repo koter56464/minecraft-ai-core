@@ -48,4 +48,17 @@ final class MiningBudgetTest {
         var joined = List.of(early, pick, furnace);
         assertEquals(3, StepPreparation.at(joined, 0, "target").liveQuota(Map.of(stone, 8)));
     }
+
+    @Test void sparseTrailAt8257AndVerifiedLocalReturn() {
+        var recorded = MiningBudget.estimate(ToolTier.IRON, 3, true, 48, 264, 0, 248, 392, 16, 12, 0);
+        assertEquals(8, recorded.returnFood());
+        assertEquals(12, recorded.reserveTarget());
+        assertTrue(recorded.missingExitFood());
+        var local = MiningBudget.estimate(ToolTier.IRON, 3, true, 48, 24, 0, 248, 392, 16, 12, 0);
+        assertEquals(2, local.returnFood());
+        assertFalse(local.missingExitFood());
+        var full = MiningBudget.estimate(ToolTier.IRON, 3, true, 48, 264, 0, 248, 392, 16, 12, 0, 20);
+        assertTrue(full.missingExitFood());
+        assertEquals(4, recorded.workFood() - full.workFood());
+    }
 }
