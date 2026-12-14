@@ -1140,6 +1140,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         // a distant frontier or another ore batch. Never preempt a pickup, descent or active cut.
         if (!breaking && isOre(step.gatherSource()) && (explorationLegActive || !oreApproaches.isEmpty()
                 || excavationLanding != null) && activeDescentPlan == null && routedDrop == null
+                && !drops.reservedForPickup(excavationLanding)
                 && client.player.onGround() && tick % 3 == 0 && stepOwner != null && stepOwner.equals(tokenSupplier.get())) {
             BlockPos face = preplanNextInReachBlock(step.gatherSource(), null, tick);
             if (face != null && !oreApproaches.contains(face) && world.miningAllowed(face)

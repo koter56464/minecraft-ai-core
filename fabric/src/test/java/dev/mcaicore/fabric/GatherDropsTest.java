@@ -192,4 +192,23 @@ final class GatherDropsTest {
         assertFalse(PickupTerrain.hasExit(block, home, cells::contains, p -> !p.equals(block.above(2))));
         assertTrue(PickupTerrain.hasExit(block, home, cells::contains, p -> true));
     }
+
+    @Test
+    void visibleOreCannotPreemptTheReservedPickupLanding() {
+        var drops = new GatherDrops();
+        var pending = new GatherDrops.Pending(block, 0, 0);
+        drops.pendingDrops.put(java.util.UUID.randomUUID(), pending);
+        pending.recordLocalFailure("STOPPED_WITHOUT_VERIFIED_ARRIVAL", 0);
+        pending.recordLocalFailure("STOPPED_WITHOUT_VERIFIED_ARRIVAL", 10);
+        pending.recoveringAt(block.east());
+        assertTrue(drops.reservedForPickup(block.east()));
+        assertFalse(drops.reservedForPickup(block));
+        assertFalse(pending.waitingForContact(block, 25));
+        assertEquals(2, pending.attempts);
+        assertTrue(drops.reservedForPickup(block.east()));
+        assertTrue(pending.waitingForContact(block.east(), 26));
+        assertFalse(drops.reservedForPickup(block.east()));
+        assertEquals(0, pending.attempts);
+        assertEquals(1, pending.excavations);
+    }
 }

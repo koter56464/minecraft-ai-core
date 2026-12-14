@@ -73,6 +73,17 @@ final class GatherDrops {
     }
 
     final Map<UUID, Pending> pendingDrops = new LinkedHashMap<>();
+
+    // The failed pickup leg has released its route, but the drop still owns
+    // this specific recovery landing until contact is checked or it is retired.
+    boolean reservedForPickup(BlockPos landing) {
+        if (landing == null) return false;
+        for (Pending pending : pendingDrops.values()) {
+            if (!pending.abandonedUnsafe && landing.equals(pending.recoveryLanding)) return true;
+        }
+        return false;
+    }
+
     private final Map<BlockPos, Long> attempts = new HashMap<>();
     // Step-local, including across pauses. A lost item is neither a receipt nor permission
     // to mine every adjacent block into the same unreachable pocket.
