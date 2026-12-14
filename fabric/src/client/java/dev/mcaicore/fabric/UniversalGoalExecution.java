@@ -2361,7 +2361,9 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
             }
             List<Point> approaches = approachCellsFor(pos);
             if (approaches.isEmpty()) {
-                defer(pos,tick,false);
+                // A missing stand cell is not a failed route. A permitted vein can
+                // still be opened by the bounded, supported excavation fallback.
+                if (!isOre(source) || !veinHints.contains(pos)) defer(pos,tick,false);
                 if (diag != null && diag.size() < 5) diag.add(new CandidateEval(pos.toShortString(), costCache.get(pos), "NO_APPROACH_CELL"));
                 continue;
             }
