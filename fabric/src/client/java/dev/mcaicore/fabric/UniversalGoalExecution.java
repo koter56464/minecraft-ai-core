@@ -138,7 +138,8 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
     private final java.util.LinkedHashMap<BlockPos, Deferred> deferred = new java.util.LinkedHashMap<>();
     private int failedGatherApproaches;
     private int failedLocalRoutes;
-    private BlockPos failedFrom;
+    private int unproductiveFrontiers;
+    private boolean switchingApproach;
     private int lastTools;
 
     private int availableTools() {
@@ -153,14 +154,6 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         return mask;
     }
 
-    private void noteFailedRoute() {
-        var here = client.player.blockPosition();
-        if (failedFrom == null || failedFrom.distSqr(here) > 16) {
-            failedFrom = here;
-            failedLocalRoutes = 0;
-        }
-        failedLocalRoutes++;
-    }
     private boolean singleTargetRoutes;
     private int singleTargetBudget;
     private final FailureCooldownMap<BlockPos> blockCooldowns = new FailureCooldownMap<>();
@@ -341,7 +334,9 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
                 progressHint = null;
                 lastReceiptTick = tick;
                 confirmedOrigin = pickup.origin();
+                unproductiveFrontiers = 0;
                 failedLocalRoutes = 0;
+                switchingApproach = false;
                 if (pickup.origin().equals(targetBlock) || targetBlock == null) pickupWaitUntil = 0;
                 pending.remove();
                 log.info("MCAICORE autonomy_pickup_observed item={} amount={} total={}",
@@ -911,7 +906,8 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         this.approachSettleRetries = 0;
         this.failedGatherApproaches = 0;
         failedLocalRoutes = 0;
-        failedFrom = null;
+        switchingApproach = false;
+        unproductiveFrontiers = 0;
         lastTools = availableTools();
         this.singleTargetRoutes = false;
         this.singleTargetBudget = 0;
@@ -1258,7 +1254,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
                     }
                     oreApproaches = List.of();
                     if (nativeNav.fatalFailure() != null) return StepTickResult.failed(nativeNav.fatalFailure());
-                    noteFailedRoute();
+                    failedLocalRoutes++;
                     return StepTickResult.blocked(new UniversalGoalMission.AccessFailure(
                             UniversalGoalMission.Access.UNKNOWN, nativeNav.failureOr("APPROACH_FAILED"),
                             oreCandidates.size(), failedFrontiers, 0,
@@ -1320,11 +1316,19 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
                         boolean ore = isOre(step.gatherSource());
                         revisitDeferred(tick);
                         if (failedLocalRoutes >= MAX_FAILED_APPROACHES && !oreCandidates.isEmpty()) {
-                            log.info("MCAICORE local_routes_exhausted item={} attempts={} remaining={}",
-                                    step.outputItem(), failedLocalRoutes, oreCandidates.size());
-                            if (ore && startExcavation(step.gatherSource(), tick, null)) {
-                                failedLocalRoutes = 0;
-                                return StepTickResult.RUNNING;
+                            // Partial paths and a move to dry land are not a successful approach.
+                            // Keep the safe excavation strategy until a live hit, a changed
+                            // obstruction, or a new search area, even if the player moved.
+                            if (!switchingApproach) {
+                                switchingApproach = true;
+                                log.info("MCAICORE local_routes_exhausted item={} attempts={} remaining={}",
+                                        step.outputItem(), failedLocalRoutes, oreCandidates.size());
+                            }
+                            if (ore && startExcavation(step.gatherSource(), tick, null)) return StepTickResult.RUNNING;
+                            if (++unproductiveFrontiers >= 4) {
+                                return StepTickResult.blocked(new UniversalGoalMission.AccessFailure(
+                                        UniversalGoalMission.Access.UNKNOWN, "NO_RESOURCE_PROGRESS",
+                                        0, unproductiveFrontiers, 0, false));
                             }
                             return exploreGatherFrontier(tick);
                         }
@@ -1736,6 +1740,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
             if (changed) {
                 blockCooldowns.clearKey(pos);
                 failedLocalRoutes = 0;
+                switchingApproach = false;
                 excavationVisited.clear();
                 progressHint = null;
                 blockedSince = -1;
@@ -1988,6 +1993,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         oreChunks.clear();
         oreCandidates.clear();
         failedLocalRoutes = 0;
+        switchingApproach = false;
         singleTargetRoutes = false;
         failedGatherApproaches = 0;
         return StepTickResult.RUNNING;
@@ -2403,7 +2409,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
                 oreApproaches = List.copyOf(ores);
                 return true;
             }
-            noteFailedRoute();
+            failedLocalRoutes++;
             if (ores.size() > 1) {
                 singleTargetRoutes = true;
                 singleTargetBudget = ores.size();
