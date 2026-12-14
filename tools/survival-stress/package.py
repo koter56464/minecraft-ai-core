@@ -13,6 +13,8 @@ def include(relative):
         return False
     if len(relative.parts) == 1:
         return relative.suffix in {".md", ".csv", ".log", ".json", ".txt", ".zip", ".patch"}
+    if relative.parts[0] == "junit" and relative.name.startswith("TEST-") and relative.suffix == ".xml":
+        return True
     if relative.name in WORKER_ARTIFACTS:
         return True
     if "mcaicore-flight" in relative.parts:

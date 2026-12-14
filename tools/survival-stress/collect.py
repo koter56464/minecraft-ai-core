@@ -7,6 +7,7 @@ import math
 from pathlib import Path
 import re
 import sys
+import zipfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "stage-a"))
 import replay
@@ -40,6 +41,46 @@ def segments(path):
         "highBytes": manifest.get("highBytes"), "largestSegmentBytes": largest,
         "failure": manifest.get("failure"), "events": len(rows),
     }
+
+def shadow_runs(output, suite_rows):
+    results = {}
+    for mode, stem in (("SHADOW", "Shadow-on"), ("OFF", "Shadow-off")):
+        report = output / f"{stem}.json"
+        archive = output / f"{stem}.zip"
+        if not report.exists() or not archive.exists():
+            continue
+        result = json.loads(report.read_text(encoding="utf-8-sig"))
+        results[mode] = result
+        for module, count in (("m2", "predictions"), ("m3", "calls")):
+            stats = result[module]
+            times = stats["elapsedUs"]
+            suite_rows.append({
+                "run": stem, "test": module.upper(), "verdict": mode,
+                "shadow_samples": stats[count],
+                "shadow_p99_ms": times["p99"] / 1000 if times else None,
+            })
+        with zipfile.ZipFile(archive) as evidence:
+            for name in evidence.namelist():
+                if not name.endswith("/attempt.json"):
+                    continue
+                attempt = json.loads(evidence.read(name))
+                if attempt["scenario"] != "NAV/PARKOUR":
+                    continue
+                prefix = name.removesuffix("attempt.json")
+                nav = json.loads(evidence.read(prefix + "navigation.json"))
+                frames = nav["frames"]
+                takeoff = next((i for i in range(1, len(frames))
+                                if frames[i - 1]["ground"] and not frames[i]["ground"]), None)
+                before = [] if takeoff is None else frames[max(0, takeoff - 3):takeoff]
+                speed = [round(math.hypot(frame["vel"][0], frame["vel"][2]), 5) for frame in before]
+                suite_rows.append({
+                    "run": stem, "test": "NAV/PARKOUR", "verdict": attempt["automatic"],
+                    "attempt_id": attempt["id"], "elapsed_ticks": nav["frameCount"],
+                    "takeoff_frame": frames[takeoff]["t"] if takeoff is not None else None,
+                    "pre_jump_velocity_blocks_per_tick": "/".join(map(str, speed)),
+                    "geometry_sha256": nav["geometrySha256"],
+                })
+    return results
 
 def main(output):
     suite_rows, evidence_rows, issues = [], [], []
@@ -173,13 +214,14 @@ def main(output):
                    for e in journal if natural and e["kind"] in {"LeaseEnded","MissionEnded","RouteRequested","RouteCandidate","RouteCancelled","Receipt"}]
         evidence_rows.append({"run":name,"worker":worker.name,"integrity":integrity,
                               "natural":natural,"exitProbe":probe,"trials":trials,"terrain":terrain,"waterControl":water,"naturalTimeline":compact})
+    shadow = shadow_runs(output, suite_rows)
     fields = list(dict.fromkeys(k for row in suite_rows for k in row))
     with (output / "BENCHMARKS.csv").open("w",encoding="utf-8-sig",newline="") as stream:
         writer=csv.DictWriter(stream,fieldnames=fields)
         if fields:
             writer.writeheader()
             writer.writerows(suite_rows)
-    (output / "EVIDENCE.json").write_text(json.dumps({"workers":evidence_rows,"validationErrors":issues},indent=2),
+    (output / "EVIDENCE.json").write_text(json.dumps({"workers":evidence_rows,"shadow":shadow,"validationErrors":issues},indent=2),
                                           encoding="utf-8")
     print(f"{len(suite_rows)} benchmark rows, {len(evidence_rows)} workers, {len(issues)} journal validation errors")
 
