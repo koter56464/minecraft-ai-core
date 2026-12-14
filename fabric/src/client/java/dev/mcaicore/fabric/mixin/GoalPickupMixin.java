@@ -10,6 +10,27 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
 @Mixin(ClientPacketListener.class)
 abstract class GoalPickupMixin {
+    @org.spongepowered.asm.mixin.Unique
+    private static final boolean mcaicore$observeCombat = Boolean.getBoolean("mcaicore.manualTestRunner");
+
+    @Inject(method = "handleExplosion", at = @At("RETURN"))
+    private void mcaicore$blast(net.minecraft.network.protocol.game.ClientboundExplodePacket packet, CallbackInfo ci) {
+        if (mcaicore$observeCombat) dev.mcaicore.Flight.event("ServerFact","shadow.explosion",
+                "blockCount",packet.blockCount(),"radius",packet.radius());
+    }
+
+    @Inject(method = "handleDamageEvent", at = @At("RETURN"))
+    private void mcaicore$damage(net.minecraft.network.protocol.game.ClientboundDamageEventPacket packet, CallbackInfo ci) {
+        if (!mcaicore$observeCombat) return;
+        var player = net.minecraft.client.Minecraft.getInstance().player;
+        if (player == null || player.getId() != packet.entityId()) return;
+        var type = packet.sourceType();
+        String kind = type.is(net.minecraft.tags.DamageTypeTags.IS_EXPLOSION) ? "BLAST"
+                : type.is(net.minecraft.tags.DamageTypeTags.IS_PROJECTILE) ? "RANGED"
+                : type.is(net.minecraft.world.damagesource.DamageTypes.MOB_ATTACK) ? "MELEE" : "OTHER";
+        dev.mcaicore.Flight.event("ServerFact","shadow.damage","kind",kind);
+    }
+
     @Inject(method = "handleBlockChangedAck", at = @At("RETURN"))
     private void mcaicore$ack(net.minecraft.network.protocol.game.ClientboundBlockChangedAckPacket packet,
                               CallbackInfo callback) {

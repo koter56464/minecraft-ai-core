@@ -174,9 +174,49 @@ public final class ManualTestRunnerGameTest implements FabricClientGameTest {
             ctx.waitFor(c->runner.canStart(),300);
             ctx.runOnClient(c->{runner.select(trial);runner.start();});
             ctx.waitFor(c->runner.selectedAttempt().phase!=ManualTestEvidence.Phase.PREPARING,400);
-            ctx.waitTicks(trial.id().equals("PLAY/PICKUP")?150:trial.id().equals("PLAY/HUMAN")?12:85);
+            var core = FabricLoader.getInstance().getEntrypoints("client", ClientModInitializer.class).stream()
+                    .filter(MinecraftAiCoreClient.class::isInstance).map(MinecraftAiCoreClient.class::cast).findFirst().orElseThrow();
+            if (trial.id().equals("PLAY/PICKUP") || trial.id().equals("PLAY/HAND") || trial.id().equals("PLAY/ORE")) {
+                var previous=ctx.computeOnClient(c->runner.selectedAttempt().initialState.lastTaskId());
+                ctx.waitFor(c->{
+                    var state=core.taskSnapshot();
+                    return state.activeTaskId()==null && !java.util.Objects.equals(previous,state.lastTaskId())
+                            && state.lastTaskOutcome()==dev.mcaicore.TaskOutcome.COMPLETED_CONFIRMED
+                            && "GOAL_REACHED_AT_HOME".equals(state.lastTaskReason());
+                }, 300);
+            } else if (!trial.id().equals("PLAY/HUMAN")) ctx.waitTicks(85);
+            if (trial.id().equals("PLAY/HUMAN")) {
+                for (int i=0;i<10;i++) {
+                    if (i>0) {
+                        ctx.waitFor(c->runner.canStart(),300);
+                        ctx.runOnClient(c->runner.start());
+                    }
+                    ctx.waitFor(c->core.taskSnapshot().owner()==dev.mcaicore.ControlOwner.AGENT
+                            && core.taskSnapshot().baritone().pathing(),160);
+                    long epoch=ctx.computeOnClient(c->core.taskSnapshot().controlEpoch());
+                    ctx.getInput().pressKey(InputConstants.KEY_F8);
+                    ctx.waitFor(c->core.taskSnapshot().hold()==ControlManager.HumanHold.EMERGENCY_STOP,40);
+                    ctx.waitTicks(2);
+                    ctx.getInput().pressKey(InputConstants.KEY_F9);
+                    ctx.waitFor(c->core.taskSnapshot().hold()==ControlManager.HumanHold.NONE,40);
+                    ctx.runOnClient(c->{
+                        var status=core.taskSnapshot();
+                        if (status.activeTaskId()!=null || status.baritone().pathing() || status.controlEpoch()<=epoch)
+                            throw new AssertionError("Stale resume after F9");
+                        runner.stop("SAMPLE_END");
+                    });
+                }
+            }
             ctx.runOnClient(c->{
                 var a=runner.selectedAttempt();
+                if (trial.id().equals("NAV/PARKOUR")) {
+                    var terrain=new ShadowTerrain(c.level,new ClientWorldProtection(c,null),null,null,
+                            System.nanoTime()+100_000_000L);
+                    var route=terrain.new RouteView();
+                    if (!Double.isNaN(route.standingSurfaceY(40,69,0,false))
+                            || route.standingSurfaceY(40,69,4,false)!=69 || terrain.supportTopY(40,69,0)!=0)
+                        throw new AssertionError("M2 must not treat air over a gap as a walkable surface");
+                }
                 var inv=c.player.getInventory();
                 int damage=-1,iron=0,dirt=0;
                 for (int i=0;i<36;i++) {
@@ -190,9 +230,18 @@ public final class ManualTestRunnerGameTest implements FabricClientGameTest {
                     a.automatic,a.reason,c.player.blockPosition(),c.player.getHealth(),damage,iron,dirt);
                 if (a.phase==ManualTestEvidence.Phase.INTERRUPTED && !trial.automated())
                     throw new AssertionError("Playtest interrupted "+a.reason);
+                if (a.scenario.equals("NAV/PARKOUR") && a.automatic != ManualTestEvidence.Automatic.PASS
+                        || a.scenario.equals("PLAY/ORE") && (iron != 1 || damage != 1
+                            || !c.level.getBlockState(new BlockPos(57,69,0)).isAir()
+                            || !c.level.getBlockState(new BlockPos(61,69,2)).is(Blocks.IRON_ORE))
+                        || a.scenario.equals("PLAY/HAND") && (damage!=0 || dirt!=2)
+                        || a.scenario.equals("PLAY/PICKUP") && iron!=3)
+                    throw new AssertionError("Playtest behavior mismatch "+a.scenario);
                 runner.stop("SAMPLE_END");
+                if (!c.player.isAlive()) c.player.respawn();
             });
             ctx.waitTicks(10);
+            ctx.runOnClient(c->{if (c.player!=null && c.player.isAlive() && c.gui.screen() instanceof net.minecraft.client.gui.screens.DeathScreen) c.gui.setScreen(null);});
         }
         ctx.runOnClient(c->runner.export());
         ctx.waitTicks(50);

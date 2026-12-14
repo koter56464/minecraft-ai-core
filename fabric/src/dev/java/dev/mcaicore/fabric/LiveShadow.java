@@ -60,6 +60,8 @@ final class LiveShadow {
     private void fence(StatusSnapshot s) {
         if (epoch!=s.controlEpoch() || lastLevel!=mc.level || lastPlayer!=mc.player || human(s) && !yielding) {
             finishRoute("CANCELLED");
+            if (window!=null && !human(s) && mc.level==lastLevel && mc.player==lastPlayer && mc.player!=null
+                    && !mc.player.isAlive()) window.sample(mc.level.getGameTime());
             if (window!=null) window.close(false);
             firstLit.clear();
             m2.clearCache();
@@ -73,6 +75,17 @@ final class LiveShadow {
             Flight.event("shadow.yield","shadow","reason","YIELD_TO_HUMAN","ops",0,"controlEpoch",epoch);
         yielding=human(s);
     }
+    void fact(FlightJournal.Event event) {
+        if (window == null || yielding) return;
+        if ("shadow.explosion".equals(event.source())) {
+            window.explosions++;
+            window.blocks += (int) event.fields()[1];
+        } else if ("shadow.damage".equals(event.source())) {
+            String cause = (String) event.fields()[1];
+            window.cause = window.cause == null || cause.equals(window.cause) ? cause : "AMBIGUOUS";
+        }
+    }
+
     private void fault(Throwable e) {
         Flight.event("shadow.error","shadow","type",e.getClass().getSimpleName(),"count",++errors);
         if (errors==1) org.slf4j.LoggerFactory.getLogger(getClass()).warn("Shadow observation skipped",e);
@@ -100,26 +113,37 @@ final class LiveShadow {
             var h=header(s);
             var p=mc.player;
             Point point=points.getFirst();
+            double best=Double.POSITIVE_INFINITY;
+            for (var candidate:points) {
+                double d=p.distanceToSqr(candidate.x()+0.5,candidate.y(),candidate.z()+0.5);
+                if (d<best) {
+                    point=candidate;
+                    best=d;
+                }
+            }
             target=new VoxelPos(point.x(),point.y(),point.z());
             goalId=h.snapshotRevision();
             dispatched=h.worldTick();
             moves.clear();
             var profile=profile();
             var inv=inventory();
-            var world=terrain(start+470_000);
+            var world=terrain(start+405_000);
             BaritoneReachabilityResult r=null;
             try {
                 r=m2.analyze(new BaritoneReachabilityRequest(h,voxel(p.blockPosition()),new TargetSpec(target,0,0),
-                        profile,inv,world,12,2,2,new ComputeBudget(Math.max(1,start+425_000-System.nanoTime()),16000,192),0));
+                        profile,inv,world.new RouteView(),12,2,2,new ComputeBudget(Math.max(1,start+375_000-System.nanoTime()),16000,192),0));
             } catch (ShadowTerrain.Timeout timeout) { /* abstain */ }
             long ns=System.nanoTime()-start;
             boolean expired=r==null || ns>500_000 || r.budgetExhausted();
-            boolean composite=points.size()!=1;
+            // A witness for one member suffices for an OR goal. A negative proof does not.
+            boolean composite=points.size()!=1 && r!=null && r.verdict()==
+                    dev.mcaicore.research.reachability.ReachabilityContracts.ReachabilityVerdict.UNREACHABLE;
             Flight.event("shadow.m2.prediction","shadow","goalId",goalId,"sessionId",h.sessionId(),"controlEpoch",epoch,
                     "tick",dispatched,"profileId",profile.id(),"foodLevel",inv.foodLevel(),"bestToolTier",inv.bestToolTier(),
                     "scaffoldBlocks",inv.disposableScaffoldBlocks(),"hasWaterBucket",inv.hasWaterBucket(),
                     "verdict",expired || composite?"UNKNOWN":r.verdict().name(),
                     "incompletenessCause",expired?"COMPUTE_BUDGET_EXHAUSTED":composite?"COMPOSITE_TARGET":r.incompletenessCause().name(),
+                    "goalCount",points.size(),"reason",r==null?"ADAPTER_DEADLINE":r.reason(),
                     "witnessPathLen",r==null?0:r.witnessPath().size(),"componentSize",r==null?0:r.componentSize(),
                     "witnessCount",r==null?0:r.boundaryWitnessCount(),"cacheHit",r!=null && r.cacheHit(),
                     "budgetExhausted",expired,"elapsedUs",ns/1000.0,"worldLookupUs",world.lookupNs/1000.0);
@@ -153,7 +177,7 @@ final class LiveShadow {
         for (int i=0;i<10;i++) {
             var st=i==9?mc.player.getOffhandItem():mc.player.getInventory().getItem(i);
             if (st.is(Items.WATER_BUCKET)) bucket=true;
-            if (st.is(Items.DIRT) || st.is(Items.COBBLESTONE) || st.is(Items.COBBLED_DEEPSLATE)) blocks+=st.getCount();
+            if (PickupDescentPolicy.isDisposableScaffold(st)) blocks+=st.getCount();
             if (!st.is(ItemTags.PICKAXES) || !UniversalGoalExecution.canKeepMining(st)) continue;
             var t=st.is(Items.NETHERITE_PICKAXE) || st.is(Items.DIAMOND_PICKAXE)?ToolTier.DIAMOND:
                     st.is(Items.IRON_PICKAXE)?ToolTier.IRON:st.is(Items.STONE_PICKAXE)?ToolTier.STONE:ToolTier.WOOD;
@@ -237,12 +261,12 @@ final class LiveShadow {
         String dim=mc.level.dimension().identifier().toString();
         for (var zone:knowledge.observedZones()) if (zone.dimension().equals(dim))
             zones.add(new ProtectedZone("protected",voxel(zone.center()),zone.radius(),1));
-        var world=terrain(start+1_425_000);
+        var world=terrain(start+1_250_000);
         TacticalPlanResult r=null;
         try {
             r=m3.plan(new TacticalRequest(h,player,mobs,zones,world,target,HORIZON,HardConstraintPolicy.DEFAULT,
                     UtilityWeights.DEFAULT,RewardWeights.DEFAULT,new ComputeBudget(
-                    Math.max(1,start+1_275_000-System.nanoTime()),60_000,512)));
+                    Math.max(1,start+1_100_000-System.nanoTime()),60_000,512)));
         } catch (ShadowTerrain.Timeout timeout) { /* no partial recommendation */ }
         long ns=System.nanoTime()-start;
         boolean expired=r==null || ns>1_500_000 || r.budgetExhausted();
@@ -270,7 +294,9 @@ final class LiveShadow {
         final TacticalActionType predicted;
         final Vec3 origin=mc.player.position();
         final int durability=shield();
-        float hp=mc.player.getHealth(), damage;
+        float hp=mc.player.getHealth(), damage, blast, ranged, melee, other;
+        int explosions, blocks, disabled;
+        String cause;
         boolean moved,swung,raised,missed;
         long previous;
         Window(SnapshotHeader h,TacticalActionType predicted) {
@@ -285,7 +311,18 @@ final class LiveShadow {
             moved|=origin.distanceToSqr(p.position())>.09;
             swung|=p.isSwinging();
             raised|=p.getUseItem().is(Items.SHIELD);
-            damage+=Math.max(0,hp-p.getHealth());
+            float loss=Math.max(0,hp-p.getHealth());
+            damage+=loss;
+            if (loss>0) {
+                switch (cause==null?"UNKNOWN":cause) {
+                    case "BLAST" -> blast+=loss;
+                    case "RANGED" -> ranged+=loss;
+                    case "MELEE" -> melee+=loss;
+                    default -> other+=loss;
+                }
+                cause=null;
+            }
+            if (p.getCooldowns().isOnCooldown(Items.SHIELD.getDefaultInstance())) disabled++;
             hp=p.getHealth();
             if (!p.isAlive() || now-h.worldTick()>=HORIZON) close(true);
         }
@@ -295,6 +332,8 @@ final class LiveShadow {
             boolean match=complete && !missed && predicted==TacticalActionType.HOLD_SAFE && action.equals("HOLD_SAFE");
             Flight.event("shadow.m3.outcome","shadow","predictionId",h.snapshotRevision(),"controlEpoch",h.controlEpoch(),
                     "actualActionTaken",action,"actionMatchedShadow",match,"actualTotalDmg",damage,
+                    "actualBlastDmg",blast,"actualRangedDmg",ranged,"actualMeleeDmg",melee,"unattributedDmg",other,
+                    "actualExplosionPackets",explosions,"actualCraterBlockCount",blocks,"actualShieldDisabledTicks",disabled,
                     "actualShieldDurUsed",complete?Math.max(0,durability-shield()):null,"playerDied",complete && !mc.player.isAlive(),
                     "complete",complete && !missed,"ticks",previous-h.worldTick(),"damageSource","OBSERVED_HP_DELTAS");
         }

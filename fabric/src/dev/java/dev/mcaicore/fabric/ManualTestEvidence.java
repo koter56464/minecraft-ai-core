@@ -18,7 +18,8 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
-import java.util.concurrent.CompletableFuture;
+import com.google.common.util.concurrent.SettableFuture;
+import com.google.common.util.concurrent.MoreExecutors;
 import java.util.concurrent.Executor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -110,7 +111,6 @@ final class ManualTestEvidence {
     private final List<Note> notes = new ArrayList<>();
     private final Map<String,Attempt> latest = new LinkedHashMap<>();
     private final AtomicInteger pendingBatches = new AtomicInteger();
-    private CompletableFuture<Void> writes = CompletableFuture.completedFuture(null);
     private Trace attemptTrace;
     private long attachedAt, ringBytes, lastBudgetEviction, lastFlush;
     private String selection;
@@ -123,7 +123,7 @@ final class ManualTestEvidence {
 
     ManualTestEvidence(Path root, String fallback, Executor io, LongSupplier clock) throws IOException {
         this.root = root;
-        this.io = io;
+        this.io = MoreExecutors.newSequentialExecutor(io);
         this.clock = clock;
         this.origin = clock.getAsLong();
         Files.createDirectories(root);
@@ -347,14 +347,14 @@ final class ManualTestEvidence {
         }
     }
 
-    CompletableFuture<Path> export(ManualTestCatalog catalog, Map<String,?> build) {
+    com.google.common.util.concurrent.ListenableFuture<Path> export(ManualTestCatalog catalog, Map<String,?> build) {
         if (attemptTrace != null) attemptTrace.flush();
         for (Note note : notes) {
             note.trace.flush();
             note.eventsDropped = note.trace.dropped;
             save(note);
         }
-        var result = new CompletableFuture<Path>();
+        var result = SettableFuture.<Path>create();
         enqueue(() -> {
             try {
                 Path target = root.resolve("exports").resolve("tests-" + UUID.randomUUID() + ".zip");
@@ -374,9 +374,9 @@ final class ManualTestEvidence {
                         }
                     }
                 });
-                result.complete(target);
+                result.set(target);
             } catch (Exception failure) {
-                result.completeExceptionally(failure);
+                result.setException(failure);
                 throw failure;
             }
         });
@@ -426,20 +426,21 @@ final class ManualTestEvidence {
     private interface Work { void run() throws IOException; }
 
     private void enqueue(Work work) {
-        writes = writes.handleAsync((ignored, previous) -> {
+        io.execute(() -> {
             try {
                 work.run();
             } catch (IOException | RuntimeException failure) {
                 error = "Evidence write failed: " + failure.getClass().getSimpleName();
                 LoggerFactory.getLogger(ManualTestEvidence.class).error("Manual test evidence write failed", failure);
             }
-            return null;
-        }, io);
+        });
     }
 
     void awaitWrites() {
         try {
-            writes.get(2, TimeUnit.SECONDS);
+            var barrier = new java.util.concurrent.CountDownLatch(1);
+            io.execute(barrier::countDown);
+            if (!barrier.await(2, TimeUnit.SECONDS)) throw new java.util.concurrent.TimeoutException();
         } catch (InterruptedException stopped) {
             Thread.currentThread().interrupt();
         } catch (Exception failure) {

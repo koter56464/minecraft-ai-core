@@ -68,7 +68,7 @@ enum Playtest {
             }
             case RUN,HUMAN -> level.setBlockAndUpdate(new BlockPos(62,69,0),Blocks.IRON_ORE.defaultBlockState());
             case COVER -> {
-                for (var pos:BlockPos.betweenClosed(56,69,-1,57,70,1))
+                for (var pos:BlockPos.betweenClosed(56,69,-1,57,69,1))
                     level.setBlockAndUpdate(pos,Blocks.DIRT.defaultBlockState());
             }
             default -> {}
@@ -83,7 +83,7 @@ enum Playtest {
             case COLLATERAL -> new String[]{"creeper 59 69 0.5 {ignited:1b}", "zombie 59 69 1.5"};
             case CROSS -> new String[]{"creeper 59 69 0.5 {ignited:1b}", "creeper 52 69 0.5 {ignited:1b}"};
             case COVER -> new String[]{"creeper 58.5 69 0.5 {ignited:1b,Fuse:18s,NoAI:1b}",
-                    "creeper 59.5 69 1.5 {ignited:1b,Fuse:46s,NoAI:1b}"};
+                    "creeper 59.5 69 3.5 {ignited:1b,Fuse:46s,NoAI:1b}"};
             case RUN -> new String[]{"zombie 59 69 3", "zombie 60 69 -2"};
             case MIXED -> new String[]{"creeper 59 69 0.5", "skeleton 51 69 3", "zombie 56 69 -4"};
             default -> new String[0];

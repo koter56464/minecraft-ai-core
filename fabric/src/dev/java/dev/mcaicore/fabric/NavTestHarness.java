@@ -261,6 +261,9 @@ public final class NavTestHarness implements DevNavHarnessBridge {
     }
 
     private LiveShadow shadow;
+    void observeFact(FlightJournal.Event event) {
+        if (shadow != null && event.kind().equals("ServerFact")) shadow.fact(event);
+    }
 
     @Override public void observeRoutes(FabricBaritonePort port, WorldKnowledgeStore knowledge,
                                         java.util.function.Supplier<net.minecraft.core.BlockPos> home,

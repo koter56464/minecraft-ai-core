@@ -13,7 +13,7 @@ import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.CompletableFuture;
+import com.google.common.util.concurrent.SettableFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.function.BiPredicate;
 import java.util.function.BooleanSupplier;
@@ -66,7 +66,7 @@ final class ManualTestRunner {
     private ManualTestFixture.Identity evidenceFixture;
     private Attempt active;
     private Attempt restore;
-    private CompletableFuture<Boolean> operation;
+    private SettableFuture<Boolean> operation;
     private long prepareDeadline;
     private long prepareEpoch;
     private boolean routeQueued, exporting, exportRequested;
@@ -151,7 +151,10 @@ final class ManualTestRunner {
             }
             evidence.attach();
             if (!NavFlightRecorder.observeBehavior(event -> {
-                if (inFixture()) evidence.capture(event);
+                if (inFixture()) {
+                    evidence.capture(event);
+                    navigation.observeFact(event);
+                }
             })) throw new IOException("Behavioral recorder unavailable");
             giveController();
             feedback = "J or right-click the Test Controller.";
@@ -185,9 +188,11 @@ final class ManualTestRunner {
     }
 
     void giveController() {
-        if (allowed()) worldAction((player, valid) -> valid.getAsBoolean() && ManualTestFixture.giveController(player)).thenAccept(ok -> {
-            if (!ok) client.execute(() -> report(client, "Could not add Test Controller. Check for an empty slot."));
-        });
+        if (!allowed()) return;
+        var give = worldAction((player, valid) -> valid.getAsBoolean() && ManualTestFixture.giveController(player));
+        give.addListener(() -> {
+            if (!give.resultNow()) report(client, "Could not add Test Controller. Check for an empty slot.");
+        }, client);
     }
 
     private boolean allowChat(String message) {
@@ -217,7 +222,10 @@ final class ManualTestRunner {
 
     void tick(StatusSnapshot status) {
         if (!allowed()) {
-            // A death is itself test evidence. The world remains scoped until the life resets.
+            if (inFixture() && !client.player.isAlive() && active != null) {
+                finish(Phase.FINISHED, Automatic.FAIL, "PLAYER_DIED");
+                export();
+            }
             if (fixture != null && (client.getSingleplayerServer() != server || server.isPublished())) disconnect();
             if (evidence != null) {
                 evidence.tick();
@@ -236,7 +244,7 @@ final class ManualTestRunner {
         if (active.phase == Phase.PREPARING) {
             tickPrepare(status);
         } else if (operation != null && operation.isDone()) {
-            boolean ok = operation.getNow(false);
+            boolean ok = operation.resultNow();
             operation = null;
             if (!ok) stop("SPAWN_FAILED");
         } else if (active.automatic == Automatic.PENDING) {
@@ -272,9 +280,8 @@ final class ManualTestRunner {
     }
 
     private void tickPrepare(StatusSnapshot status) {
-        if (status.hold() == ControlManager.HumanHold.EMERGENCY_STOP
-                || (operation == null && status.controlEpoch() != prepareEpoch)
-                || (operation != null && status.manualMovementActive())) {
+        if (status.hold() != ControlManager.HumanHold.NONE || status.owner() == ControlOwner.HUMAN
+                || status.manualMovementActive() || status.controlEpoch() != prepareEpoch) {
             stop("HUMAN_INPUT");
             return;
         }
@@ -290,7 +297,7 @@ final class ManualTestRunner {
             return;
         }
         if (!operation.isDone()) return;
-        if (!operation.getNow(false)) {
+        if (!operation.resultNow()) {
             operation = null;
             finish(Phase.INTERRUPTED, Automatic.INTERRUPTED, "FIXTURE_PREPARE_FAILED");
             return;
@@ -345,8 +352,8 @@ final class ManualTestRunner {
                 || floor.is(net.minecraft.world.level.block.Blocks.SMOOTH_STONE);
     }
 
-    private CompletableFuture<Boolean> worldAction(BiPredicate<ServerPlayer, BooleanSupplier> action) {
-        var result = new CompletableFuture<Boolean>();
+    private SettableFuture<Boolean> worldAction(BiPredicate<ServerPlayer, BooleanSupplier> action) {
+        var result = SettableFuture.<Boolean>create();
         var integrated = server;
         var identity = fixture;
         var playerId = client.player.getUUID();
@@ -354,10 +361,10 @@ final class ManualTestRunner {
             try {
                 ServerPlayer player = ManualTestFixture.authorizedPlayer(integrated, identity, playerId);
                 if (result.isCancelled()) return;
-                result.complete(player != null && action.test(player, () -> !result.isCancelled() && !integrated.isPublished()));
+                result.set(player != null && action.test(player, () -> !result.isCancelled() && !integrated.isPublished()));
             } catch (RuntimeException failure) {
                 LOG.error("Disposable fixture operation failed", failure);
-                result.complete(false);
+                result.set(false);
             }
         });
         return result;
@@ -406,7 +413,7 @@ final class ManualTestRunner {
         if (finished == null) return;
         active = null;
         finished.phase = phase;
-        if (finished.automatic == Automatic.PENDING) finished.automatic = result;
+        if (finished.automatic == Automatic.PENDING || "PLAYER_DIED".equals(reason)) finished.automatic = result;
         finished.reason = reason;
         finished.restored = "PENDING";
         evidence.navigation(finished, navigation.manualNavigationEvidence(finished.id));
@@ -414,7 +421,7 @@ final class ManualTestRunner {
         restore = finished;
         // A live fixture mob can keep Guard busy forever and thus prevent the normal idle reset.
         // Remove only test stimuli on Stop, without revoking Guard or moving the player.
-        if (finished.scenario.startsWith("PLAY/") && Playtest.of(selected()).combat() && allowed()) {
+        if (finished.scenario.startsWith("PLAY/") && Playtest.of(selected()).combat() && inFixture()) {
             worldAction((player, valid) -> {
                 if (!valid.getAsBoolean()) return false;
                 for (var mob : player.level().getEntities(player, new net.minecraft.world.phys.AABB(47,66,-8,64,77,9),
@@ -438,7 +445,7 @@ final class ManualTestRunner {
             return;
         }
         if (!operation.isDone()) return;
-        restore.restored = operation.getNow(false) ? "RESTORED" : "RESTORE_FAILED";
+        restore.restored = operation.resultNow() ? "RESTORED" : "RESTORE_FAILED";
         evidence.save(restore);
         restore = null;
         operation = null;
@@ -540,11 +547,14 @@ final class ManualTestRunner {
         var build = Map.of("mod", mod.getMetadata().getVersion().getFriendlyString(),
                 "minecraft", "26.3", "baritone", "5bb372ef", "fixture", NavTestFixture.FIXTURE_ID,
                 "geometrySha256", NavTestFixture.geometrySha256(), "testWorld", fixture.id().toString());
-        evidence.export(catalog, build).whenComplete((path, failure) -> minecraft.execute(() -> {
+        var zip = evidence.export(catalog, build);
+        zip.addListener(() -> {
             exporting = false;
-            feedback = failure == null ? "ZIP saved: " + path.getFileName() : "ZIP export failed.";
-            report(minecraft, failure == null ? "Test evidence: " + path : feedback);
-        }));
+            var path = zip.state() == java.util.concurrent.Future.State.SUCCESS ? zip.resultNow() : null;
+            feedback = path != null ? "ZIP saved: " + path.getFileName() : "ZIP export failed.";
+            report(minecraft, path != null ? "Test evidence: " + path : feedback);
+            completeExportRequest();
+        }, minecraft);
     }
 
     private static void report(Minecraft client, String message) {

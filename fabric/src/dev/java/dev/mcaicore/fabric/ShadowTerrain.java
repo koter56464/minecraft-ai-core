@@ -2,6 +2,7 @@ package dev.mcaicore.fabric;
 
 import dev.mcaicore.research.baritone.BaritoneWorldView;
 import dev.mcaicore.research.blast.BlastWorldView;
+import dev.mcaicore.research.reachability.ReachabilityWorldView.ToolTier;
 import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.core.BlockPos;
@@ -13,7 +14,30 @@ import net.minecraft.world.phys.Vec3;
 import net.minecraft.world.phys.shapes.VoxelShape;
 
 /** Synchronous, tick-local lazy snapshot. Never loads a missing chunk or writes knowledge. */
-final class ShadowTerrain implements BaritoneWorldView, BlastWorldView {
+final class ShadowTerrain implements BlastWorldView {
+    // M2 and M3 use different conventions for air. For M2 zero would be a
+    // walkable floor at the bottom of every empty voxel, even over a ravine.
+    final class RouteView implements BaritoneWorldView {
+        public boolean isLoaded(int x,int y,int z) { return ShadowTerrain.this.isLoaded(x,y,z); }
+        public boolean isWithinTravelBounds(int x,int y,int z) { return ShadowTerrain.this.isWithinTravelBounds(x,y,z); }
+        public boolean isProtected(int x,int y,int z) { return ShadowTerrain.this.isProtected(x,y,z); }
+        public boolean isUnmodeledInteractiveBlock(int x,int y,int z) {
+            return ShadowTerrain.this.isUnmodeledInteractiveBlock(x,y,z);
+        }
+        public boolean isHazardFreeSpace(int x,int y,int z) {
+            var c=cell(x,y,z);
+            return c!=null && c.safe && (c.state.getFluidState().isEmpty() || c.state.is(Blocks.WATER));
+        }
+        public boolean isLiquid(int x,int y,int z) { return ShadowTerrain.this.isLiquid(x,y,z); }
+        public double supportTopY(int x,int y,int z) {
+            double yTop=ShadowTerrain.this.supportTopY(x,y,z);
+            return yTop==0 ? Double.NaN : yTop;
+        }
+        public double ceilingBottomY(int x,int y,int z) { return ShadowTerrain.this.ceilingBottomY(x,y,z); }
+        public boolean isSolidBlock(int x,int y,int z) { return ShadowTerrain.this.isSolidBlock(x,y,z); }
+        public ToolTier requiredToolTierToMine(int x,int y,int z) { return ShadowTerrain.this.requiredToolTierToMine(x,y,z); }
+        public int voxelStateCode(int x,int y,int z) { return ShadowTerrain.this.voxelStateCode(x,y,z); }
+    }
     static final class Timeout extends RuntimeException {
         Timeout() { super(null, null, false, false); }
     }
@@ -50,7 +74,7 @@ final class ShadowTerrain implements BaritoneWorldView, BlastWorldView {
         if (!level.isInsideBuildHeight(pos) || !level.hasChunkAt(pos)) return null;
         var s = level.getBlockState(pos);
         var shape = s.getCollisionShape(level,pos);
-        boolean safe = !PickupTerrain.hazard(s) && !ClientWorldProtection.isPortalBlock(s);
+        boolean safe = !PickupTerrain.hazard(s) && !s.is(Blocks.LAVA) && !ClientWorldProtection.isPortalBlock(s);
         int type = OCCLUDER_NONE;
         if (safe && !shape.isEmpty()) {
             type = OCCLUDER_CUSTOM_BOX;
@@ -94,7 +118,7 @@ final class ShadowTerrain implements BaritoneWorldView, BlastWorldView {
     }
     public boolean isHazardFreeSpace(int x,int y,int z) {
         var c=cell(x,y,z);
-        return c!=null && c.safe && (c.state.getFluidState().isEmpty() || c.state.is(Blocks.WATER));
+        return c!=null && c.safe && c.state.getFluidState().isEmpty();
     }
     public boolean isLiquid(int x,int y,int z) {
         var c=cell(x,y,z);
