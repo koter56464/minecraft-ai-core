@@ -1,5 +1,6 @@
 package dev.mcaicore.fabric;
 
+import com.mojang.blaze3d.platform.InputConstants;
 import dev.mcaicore.ControlOwner;
 import dev.mcaicore.TaskOutcome;
 import dev.mcaicore.autonomy.UniversalGoalMission.Phase;
@@ -17,7 +18,7 @@ public final class AdaptiveAccessGameTest implements FabricClientGameTest {
     @Override public void runTest(ClientGameTestContext ctx) {
         var failures = new java.util.ArrayList<String>();
         try {
-            for (String name : java.util.List.of("alternative", "several", "opening", "sealed", "water", "deficit", "supply")) {
+            for (String name : java.util.List.of("alternative", "several", "opening", "sealed", "water", "deficit", "supply", "human", "stop")) {
                 if (!exercise(ctx,name)) failures.add(name);
             }
         } finally { ctx.restoreDefaultGameOptions(); }
@@ -68,6 +69,30 @@ public final class AdaptiveAccessGameTest implements FabricClientGameTest {
             long start=ctx.computeOnClient(c -> c.level.getGameTime());
             System.out.println("ACCESS_BEGIN "+name);
             GameplayTestSupport.command(ctx,food ? "mcaicore goal raw_iron 1 48" : "mcaicore goal coal 1 24");
+            if (name.equals("human") || name.equals("stop")) {
+                ctx.waitTicks(48);
+                boolean stop = name.equals("stop");
+                long epoch = ctx.computeOnClient(c -> core.taskSnapshot().controlEpoch());
+                boolean active = ctx.computeOnClient(c -> core.universalGoal().active());
+                if (stop) ctx.getInput().pressKey(InputConstants.KEY_F8);
+                else ctx.getInput().holdKey(InputConstants.KEY_W);
+                ctx.waitTicks(3);
+                var held = ctx.computeOnClient(c -> core.taskSnapshot());
+                if (!stop) ctx.getInput().releaseKey(InputConstants.KEY_W);
+                ctx.waitTicks(12);
+                ctx.getInput().pressKey(InputConstants.KEY_F9);
+                ctx.waitTicks(10);
+                var released = ctx.computeOnClient(c -> core.taskSnapshot());
+                boolean ok = active && held.controlEpoch()>epoch && held.owner()==ControlOwner.HUMAN
+                        && held.hold().name().equals(stop ? "EMERGENCY_STOP" : "CANCELLED")
+                        && !held.baritone().issued() && !held.baritone().pathing()
+                        && released.owner()==ControlOwner.NONE && released.hold().name().equals("NONE")
+                        && !released.baritone().issued() && !released.baritone().pathing()
+                        && ctx.computeOnClient(c -> !core.universalGoal().active())
+                        && server.computeOnServer(s -> s.getPlayerList().getPlayers().getFirst().getInventory().countItem(Items.COAL)==0);
+                System.out.println("ACCESS_RESULT "+name+" "+ok+" held="+held.hold()+" released="+released.owner());
+                return ok;
+            }
             if (name.equals("opening")) {
                 ctx.waitTicks(48);
                 server.runCommand("fill 7 100 -1 7 102 1 air");
