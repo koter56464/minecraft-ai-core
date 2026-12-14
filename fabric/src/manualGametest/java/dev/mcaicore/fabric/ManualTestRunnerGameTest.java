@@ -255,12 +255,14 @@ public final class ManualTestRunnerGameTest implements FabricClientGameTest {
         var scenarios=ctx.computeOnClient(c->runner.scenarios().stream().filter(s->s.id().startsWith("PLAY/")
                 || s.id().equals("NAV/PARKOUR")).toList());
         if (scenarios.size()!=12) throw new AssertionError("Missing playtests");
+        var core = FabricLoader.getInstance().getEntrypoints("client", ClientModInitializer.class).stream()
+                .filter(MinecraftAiCoreClient.class::isInstance).map(MinecraftAiCoreClient.class::cast).findFirst().orElseThrow();
         for (var trial:scenarios) {
-            ctx.waitFor(c->runner.canStart(),300);
-            ctx.runOnClient(c->{runner.select(trial);runner.start();});
-            ctx.waitFor(c->runner.selectedAttempt().phase!=ManualTestEvidence.Phase.PREPARING,400);
-            var core = FabricLoader.getInstance().getEntrypoints("client", ClientModInitializer.class).stream()
-                    .filter(MinecraftAiCoreClient.class::isInstance).map(MinecraftAiCoreClient.class::cast).findFirst().orElseThrow();
+            ctx.runOnClient(c->runner.select(trial));
+            ctx.waitFor(c->!runner.restoring() && runner.canStart(),400);
+            ctx.runOnClient(c->runner.start());
+            ctx.waitFor(c->runner.latest(trial) != null
+                    && runner.latest(trial).phase!=ManualTestEvidence.Phase.PREPARING,400);
             if (trial.id().equals("PLAY/PICKUP") || trial.id().equals("PLAY/HAND") || trial.id().equals("PLAY/ORE")) {
                 var previous=ctx.computeOnClient(c->runner.selectedAttempt().initialState.lastTaskId());
                 ctx.waitFor(c->{
@@ -273,7 +275,7 @@ public final class ManualTestRunnerGameTest implements FabricClientGameTest {
             if (trial.id().equals("PLAY/HUMAN")) {
                 for (int i=0;i<10;i++) {
                     if (i>0) {
-                        ctx.waitFor(c->runner.canStart(),300);
+                        ctx.waitFor(c->!runner.restoring() && runner.canStart(),300);
                         ctx.runOnClient(c->runner.start());
                     }
                     ctx.waitFor(c->core.taskSnapshot().owner()==dev.mcaicore.ControlOwner.AGENT
