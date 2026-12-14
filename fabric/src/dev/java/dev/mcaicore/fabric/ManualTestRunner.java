@@ -51,7 +51,7 @@ import static dev.mcaicore.fabric.ManualTestEvidence.*;
 
 final class ManualTestRunner {
     private static final Logger LOG = LoggerFactory.getLogger(ManualTestRunner.class);
-    private static final Component TITLE = ui("title");
+
     private static final long PREPARE_TIMEOUT_NS = TimeUnit.SECONDS.toNanos(15);
     private final NavTestHarness navigation;
 
@@ -79,10 +79,17 @@ final class ManualTestRunner {
     private Component feedback = Component.empty();
     private long stateTick;
     private boolean notesEnabled = true;
+    private boolean sequence;
+    private boolean openOnEntry;
+    private Attempt review;
+    private boolean showReview;
+    private long observeUntil;
+    private net.minecraft.client.tutorial.TutorialSteps previousTutorial;
 
     ManualTestRunner(NavTestHarness navigation) { this.navigation = navigation; }
 
     void register() {
+        ManualTestLanguage.initialize(FabricLoader.getInstance().getConfigDir());
         var open = KeyMappingHelper.registerKeyMapping(new KeyMapping("mcaicore.manual.title", InputConstants.Type.KEYBOARD,
                 InputConstants.KEY_J, KeyMapping.Category.MISC));
         ClientTickEvents.END_CLIENT_TICK.register(c -> {
@@ -92,7 +99,7 @@ final class ManualTestRunner {
         });
         ScreenEvents.AFTER_INIT.register((c, screen, width, height) -> {
             if (!(screen instanceof TitleScreen)) return;
-            Screens.getWidgets(screen).add(Button.builder(TITLE, b -> launch(c, screen))
+            Screens.getWidgets(screen).add(Button.builder(ui("title"), b -> launch(c, screen))
                     .bounds(6, 6, 150, 20).build());
         });
         UseItemCallback.EVENT.register((player, world, hand) -> useController(player, player.getItemInHand(hand)));
@@ -116,6 +123,7 @@ final class ManualTestRunner {
             report(client, feedback);
             return;
         }
+        openOnEntry = true;
         try {
             if (Files.notExists(ManualTestFixture.expected(client))) {
                 ManualTestFixture.reserve(client);
@@ -154,6 +162,9 @@ final class ManualTestRunner {
                 evidenceFixture = fixture;
             }
             evidence.attach();
+            if (previousTutorial == null) previousTutorial = client.options.tutorialStep;
+            client.options.tutorialStep = net.minecraft.client.tutorial.TutorialSteps.NONE;
+            client.getTutorial().stop();
             if (!NavFlightRecorder.observeBehavior(event -> {
                 if (inFixture()) {
                     evidence.capture(event);
@@ -187,8 +198,14 @@ final class ManualTestRunner {
         return InteractionResult.PASS;
     }
 
-    private void open() {
-        if (allowed() && evidence != null) client.gui.setScreen(new ManualTestScreen(this));
+    void open() {
+        if (!allowed() || evidence == null) return;
+        openOnEntry = false;
+        if (review != null && queuedScenario == null) {
+            openReview();
+        } else {
+            client.gui.setScreen(new ManualTestScreen(this));
+        }
     }
 
     void giveController() {
@@ -237,6 +254,11 @@ final class ManualTestRunner {
             }
             return;
         }
+        if (openOnEntry && client.gui.screen() == null && status.inputReady()) {
+            openOnEntry = false;
+            if (!selected().runnable()) select(runnableScenarios().getFirst());
+            openCatalog();
+        }
         evidence.tick();
         completeExportRequest();
         if (active != null || restore != null || status.baritone().pathing() || lastPath != null) sampleState(status);
@@ -244,7 +266,12 @@ final class ManualTestRunner {
             tickRestore(status);
         }
         if (queuedScenario != null) tickQueued(status);
-        if (active == null) return;
+        if (active == null) {
+            if (showReview && queuedScenario == null && client.gui.screen() == null
+                    && status.hold() == ControlManager.HumanHold.NONE && status.owner() != ControlOwner.HUMAN
+                    && !status.manualMovementActive()) openReview();
+            return;
+        }
         if (active.phase != Phase.PREPARING && (status.hold() != ControlManager.HumanHold.NONE
                 || status.owner() == ControlOwner.HUMAN)) {
             finish(Phase.INTERRUPTED, Automatic.INTERRUPTED, "HUMAN_INPUT");
@@ -267,6 +294,17 @@ final class ManualTestRunner {
                         result.startsWith("FAILED:") || result.startsWith("HARNESS_TIMEOUT:") ? Automatic.FAIL :
                                 Automatic.INTERRUPTED;
                 finish(verdict == Automatic.INTERRUPTED ? Phase.INTERRUPTED : Phase.FINISHED, verdict, result);
+            }
+        } else if (activeScenario.runnable()) {
+            var trial = Playtest.of(activeScenario);
+            boolean goalEnded = goalSubmitted && status.lastTaskId() != null
+                    && !java.util.Objects.equals(active.initialState.lastTaskId(), status.lastTaskId())
+                    && status.activeTaskId() == null;
+            boolean combatWindowEnded = trial != null && trial.combat()
+                    && status.activeWorldTick() >= observeUntil;
+            if ((goalEnded && (trial == null || !trial.combat())) || combatWindowEnded) {
+                cancelScenarioMission();
+                finish(Phase.FINISHED, Automatic.NOT_APPLICABLE, "OBSERVATION_COMPLETE");
             }
         }
     }
@@ -344,6 +382,7 @@ final class ManualTestRunner {
                 prepareDeadline = System.nanoTime() + PREPARE_TIMEOUT_NS;
             }
         }
+        observeUntil = status.activeWorldTick() + 160;
         active.phase = Phase.RUNNING;
         evidence.save(active);
         feedback = ui("message.running", activeScenario.title());
@@ -388,19 +427,29 @@ final class ManualTestRunner {
     }
 
     void start() {
+        sequence = false;
+        startSelected();
+    }
+
+    private void startSelected() {
         var scenario = selected();
         if (!canStart()) return;
-        if (active != null || restore != null || !navigation.availableForManual(engine.statusSnapshot())) {
+        showReview = false;
+        if (active != null || restore != null || engine.pendingSettlement() || !idle(engine.statusSnapshot())) {
             if (active != null) stopActive("SCENARIO_SWITCH");
             queuedScenario = scenario;
             queuedEpoch = engine.statusSnapshot().controlEpoch();
             queuedDeadline = System.nanoTime() + PREPARE_TIMEOUT_NS;
+            client.gui.setScreen(null);
             return;
         }
         begin(scenario, engine.statusSnapshot());
     }
 
     private void begin(ManualTestCatalog.Scenario scenario, StatusSnapshot status) {
+        openOnEntry = false;
+        review = null;
+        showReview = false;
         active = new Attempt(scenario, status);
         activeScenario = scenario;
         routeQueued = false;
@@ -413,6 +462,7 @@ final class ManualTestRunner {
     }
 
     void stop(String reason) {
+        sequence = false;
         if (active != null) {
             stopActive(reason);
         } else if (queuedScenario != null || restore != null) {
@@ -453,6 +503,11 @@ final class ManualTestRunner {
         evidence.navigation(finished, navigation.manualNavigationEvidence(finished.id));
         evidence.finish(finished);
         restore = finished;
+        if (!reason.equals("SCENARIO_SWITCH") && !reason.equals("LEFT_FIXTURE")) {
+            review = finished;
+            showReview = phase == Phase.FINISHED || phase == Phase.INTERRUPTED;
+            if (phase != Phase.FINISHED || reason.equals("PLAYER_DIED")) sequence = false;
+        }
         restoreDeadline = System.nanoTime() + PREPARE_TIMEOUT_NS;
         // A live fixture mob can keep Guard busy forever and thus prevent the normal idle reset.
         // Remove only test stimuli on Stop, without revoking Guard or moving the player.
@@ -524,7 +579,10 @@ final class ManualTestRunner {
                 || status.hold() != ControlManager.HumanHold.NONE || status.owner() == ControlOwner.HUMAN
                 || System.nanoTime() >= queuedDeadline) {
             queuedScenario = null;
+            sequence = false;
             feedback = ui("message.switch_cancelled");
+            if (review != null) showReview = true;
+            else if (client.gui.screen() == null) client.gui.setScreen(new ManualTestScreen(this));
         } else if (restore == null && !engine.pendingSettlement() && idle(status)) {
             var next = queuedScenario;
             queuedScenario = null;
@@ -534,7 +592,9 @@ final class ManualTestRunner {
 
     void controlRevoked(String reason) {
         if (!reason.startsWith("HUMAN_")) return;
+        if (queuedScenario != null && active == null) showReview = review != null;
         queuedScenario = null;
+        sequence = false;
         if (active != null && active.phase == Phase.PREPARING) finish(Phase.INTERRUPTED, Automatic.INTERRUPTED, reason);
         if (restore != null && operation != null && !operation.isDone()) {
             operation.cancel(false);
@@ -543,6 +603,14 @@ final class ManualTestRunner {
     }
 
     void disconnect() {
+        if (fixture != null) openOnEntry = false;
+        if (previousTutorial != null && client != null) {
+            client.options.tutorialStep = previousTutorial;
+            previousTutorial = null;
+        }
+        sequence = false;
+        review = null;
+        showReview = false;
         NavFlightRecorder.observeBehavior(null);
         if (operation != null) operation.cancel(false);
         operation = null;
@@ -582,7 +650,7 @@ final class ManualTestRunner {
         if (status.hold() != ControlManager.HumanHold.NONE || status.owner() == ControlOwner.HUMAN
                 || status.manualMovementActive()) return false;
         if (active != null) return activeScenario != selected();
-        return restore == null && idle(status) && !engine.pendingSettlement();
+        return restore != null || idle(status);
     }
 
     Component feedback() {
@@ -634,6 +702,55 @@ final class ManualTestRunner {
         export();
     }
 
+    List<ManualTestCatalog.Scenario> runnableScenarios() {
+        return scenarios().stream().filter(ManualTestCatalog.Scenario::runnable).toList();
+    }
+
+    private void openReview() {
+        if (review == null) return;
+        showReview = false;
+        select(scenarios().stream().filter(s -> s.id().equals(review.scenario)).findFirst().orElseThrow());
+        client.gui.setScreen(new ManualTestReview(this));
+    }
+
+    void openCatalog() {
+        sequence = false;
+        review = null;
+        showReview = false;
+        client.gui.setScreen(new ManualTestScreen(this));
+    }
+
+    boolean canRunSequence() { return !canStop() && idle(engine.statusSnapshot()); }
+
+    void runSequence() {
+        if (!canRunSequence()) return;
+        sequence = true;
+        select(runnableScenarios().getFirst());
+        startSelected();
+    }
+
+    boolean sequencing() { return sequence; }
+
+    int positionInSequence() { return runnableScenarios().indexOf(selected()) + 1; }
+
+    boolean hasNext() {
+        int position = positionInSequence();
+        return position > 0 && position < runnableScenarios().size();
+    }
+
+    void next() {
+        if (!hasNext() || !canStart()) return;
+        select(runnableScenarios().get(positionInSequence()));
+        startSelected();
+    }
+
+    void repeat() { startSelected(); }
+
+    void reviewGrade(Manual verdict) {
+        grade(verdict);
+        if (sequence && hasNext()) next();
+    }
+
     boolean notesEnabled() { return notesEnabled; }
     void toggleNotes() { notesEnabled = !notesEnabled; }
 
@@ -665,12 +782,12 @@ final class ManualTestRunner {
     }
 
     static Component ui(String key, Object... args) {
-        return Component.translatable("mcaicore.manual." + key, args);
+        return ManualTestLanguage.text(key, args);
     }
 
     private static void report(Minecraft client, Component message) {
         if (client.player != null) client.player.sendSystemMessage(message);
         else if (client.gui.screen() != null) client.gui.setScreen(new net.minecraft.client.gui.screens.AlertScreen(
-                () -> client.gui.setScreen(new TitleScreen()), TITLE, message));
+                () -> client.gui.setScreen(new TitleScreen()), ui("title"), message));
     }
 }

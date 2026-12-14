@@ -26,7 +26,9 @@ final class ManualTestScreen extends AiCoreConfigScreen {
     private EditBox search;
     private Category category = Category.ALL;
     private String query = "";
-    private Button start, stop, repeat, pass, fail, skip, notes;
+    private enum Section { TESTS, ARCHIVE, DIAGNOSTICS }
+    private Section section = Section.TESTS;
+    private Button start, stop, sequence, skip;
     private int x, w, footer;
 
     ManualTestScreen(ManualTestRunner runner) {
@@ -37,40 +39,74 @@ final class ManualTestScreen extends AiCoreConfigScreen {
     @Override protected void init() {
         w = Math.min(530, width - 18);
         x = (width - w) / 2;
-        footer = Math.max(85, height - 118);
+        footer = Math.max(109, height - 84);
         int right = x + w;
-        int filterWidth = Math.min(122, w / 3);
-        button("close", right - 70, 5, 70, this::onClose);
-        search = addRenderableWidget(new EditBox(font, x, 29, w - filterWidth - 4, 20, ui("search")));
+        int tab = x;
+        tab += tab("tests", tab, () -> section(Section.TESTS));
+        tab += tab("archive", tab, () -> section(Section.ARCHIVE));
+        tab += tab("diagnostics", tab, () -> section(Section.DIAGNOSTICS));
+        var close = ui("button.close");
+        boolean compact = right - tab < font.width(close) + 6;
+        addRenderableWidget(Button.builder(compact ? Component.literal("\u00d7") : close, b -> onClose())
+                .bounds(tab, 25, right - tab, 20)
+                .tooltip(net.minecraft.client.gui.components.Tooltip.create(close)).build());
+        if (section == Section.DIAGNOSTICS) {
+            button("language", x, 56, w, () -> {
+                ManualTestLanguage.toggle();
+                rebuildWidgets();
+            });
+            button(runner.notesEnabled() ? "notes_on" : "notes_off", x, 80, w, () -> {
+                runner.toggleNotes();
+                rebuildWidgets();
+            });
+            button("controller", x, 104, w, runner::giveController);
+            button("export", x, 128, w, runner::export);
+            return;
+        }
+
+        int filterWidth = Math.min(115, w / 3);
+        search = addRenderableWidget(new EditBox(font, x, 51, w - filterWidth - 4, 20, ui("search")));
         search.setHint(ui("search"));
         search.setMaxLength(80);
         search.setValue(query);
         var categories = CycleButton.builder((Category value) -> ui("category." + value.name()), category)
                 .withValues(Category.values()).displayOnlyValue()
-                .create(right - filterWidth, 29, filterWidth, 20, ui("category"),
-                        (button, value) -> {
-                            category = value;
-                            filter(false);
-                        });
+                .create(right - filterWidth, 51, filterWidth, 20, ui("category"), (button, value) -> {
+                    category = value;
+                    filter(false);
+                });
         addRenderableWidget(categories);
-        list = addRenderableWidget(new ScenarioList(Math.max(28, footer - 57)));
+        list = addRenderableWidget(new ScenarioList(Math.max(34, footer - 74)));
         search.setResponder(value -> {
             query = value;
             filter(false);
+            updateButtons();
         });
         filter(true);
-
-        int cell = (w - 8) / 3;
-        start = button("start", x, footer + 52, cell, runner::start);
-        stop = button("stop", x + cell + 4, footer + 52, cell, () -> runner.stop("MANUAL_STOP"));
-        repeat = button("repeat", x + 2 * (cell + 4), footer + 52, cell, runner::start);
-        pass = button("PASS", x, footer + 73, cell, () -> runner.grade(ManualTestEvidence.Manual.PASS));
-        fail = button("FAIL", x + cell + 4, footer + 73, cell, () -> runner.grade(ManualTestEvidence.Manual.FAIL));
-        skip = button("SKIP", x + 2 * (cell + 4), footer + 73, cell, () -> runner.grade(ManualTestEvidence.Manual.SKIP));
-        notes = button("notes_on", x, footer + 94, cell, runner::toggleNotes);
-        button("controller", x + cell + 4, footer + 94, cell, runner::giveController);
-        button("export", x + 2 * (cell + 4), footer + 94, cell, runner::export);
+        int part = (w - 8) / 3;
+        start = button("start", x, footer + 42, part, runner::start);
+        stop = button("stop", x + part + 4, footer + 42, part, () -> {
+            boolean running = runner.activeScenario() != null;
+            runner.stop("MANUAL_STOP");
+            if (running) runner.open();
+            else updateButtons();
+        });
+        sequence = button("sequence", right - part, footer + 42, part, runner::runSequence);
+        skip = button("SKIP", x, footer + 42, part, () -> runner.grade(ManualTestEvidence.Manual.SKIP));
         updateButtons();
+    }
+
+    private void section(Section next) {
+        section = next;
+        query = "";
+        category = Category.ALL;
+        rebuildWidgets();
+    }
+
+    private int tab(String key, int left, Runnable action) {
+        int tabWidth = font.width(ui("button." + key)) + 8;
+        button(key, left, 25, tabWidth, action);
+        return tabWidth + 4;
     }
 
     private Button button(String key, int left, int top, int width, Runnable clicked) {
@@ -83,6 +119,7 @@ final class ManualTestScreen extends AiCoreConfigScreen {
         var rows = new ArrayList<Row>();
         Row selected = null;
         for (var scenario : runner.scenarios()) {
+            if (scenario.runnable() != (section == Section.TESTS)) continue;
             if (!scenario.in(category) || !normalized(scenario.title().getString()).contains(needle)) continue;
             var row = new Row(scenario);
             rows.add(row);
@@ -99,19 +136,20 @@ final class ManualTestScreen extends AiCoreConfigScreen {
     }
 
     private void updateButtons() {
-        var attempt = runner.selectedAttempt();
-        boolean visible = list.getSelected() != null;
-        boolean switching = runner.activeScenario() != null && !runner.selected().equals(runner.activeScenario());
+        if (section == Section.DIAGNOSTICS) return;
+        boolean selected = list.getSelected() != null;
+        boolean running = runner.activeScenario() != null;
+        boolean switching = running && !runner.selected().equals(runner.activeScenario());
         start.setMessage(ui(switching ? "button.switch" : "button.start"));
-        start.active = visible && runner.canStart();
-        repeat.active = start.active && !switching && attempt != null;
-        stop.active = runner.canStop();
-        stop.setMessage(ui(runner.activeScenario() == null ? "button.cancel_wait" : "button.stop"));
-        pass.active = visible && !switching && attempt != null && attempt.phase != ManualTestEvidence.Phase.PREPARING
-                && runner.selected().runnable();
-        fail.active = pass.active;
-        skip.active = visible && !switching && (attempt == null || attempt.phase != ManualTestEvidence.Phase.PREPARING);
-        notes.setMessage(ui(runner.notesEnabled() ? "button.notes_on" : "button.notes_off"));
+        start.visible = section == Section.TESTS && selected && (!running || switching) && !runner.switching();
+        start.active = start.visible && runner.canStart();
+        stop.visible = runner.canStop();
+        stop.active = stop.visible;
+        stop.setMessage(ui(running ? "button.stop" : "button.cancel_wait"));
+        sequence.visible = section == Section.TESTS && runner.canRunSequence();
+        sequence.active = sequence.visible;
+        skip.visible = section == Section.ARCHIVE && selected && !running;
+        skip.active = skip.visible;
     }
 
     @Override public void tick() {
@@ -124,30 +162,29 @@ final class ManualTestScreen extends AiCoreConfigScreen {
 
     @Override public void extractBackground(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float delta) {
         super.extractBackground(graphics, mouseX, mouseY, delta);
-        graphics.fill(x - 4, 2, x + w + 4, Math.min(height, footer + 116), PANEL);
-        graphics.outline(x - 4, 2, w + 8, Math.min(height, footer + 116) - 2, BORDER);
+        graphics.fill(x - 4, 2, x + w + 4, Math.min(height, footer + 68), PANEL);
+        graphics.outline(x - 4, 2, w + 8, Math.min(height, footer + 68) - 2, BORDER);
     }
 
     @Override public void extractRenderState(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float delta) {
         super.extractRenderState(graphics, mouseX, mouseY, delta);
-        line(graphics, getTitle(), x, 11, w - 76, ACCENT);
-        if (list.children().isEmpty()) line(graphics, ui("search_empty"), x + 8, 63, w - 16, MUTED);
-        var row = list.getSelected();
-        if (row != null) {
-            var a = runner.selectedAttempt();
-            var state = runner.switching() ? ui("phase.QUEUED") : runner.restoring() ? ui("phase.RESTORING")
-                    : ui("phase." + (a == null ? "READY" : a.phase.name()));
-            if (!row.scenario.runnable()) state = ui("phase.ARCHIVED");
-            line(graphics, ui("summary", state, a == null ? ui("verdict.NONE") : ui("automatic." + a.automatic.name())),
-                    x, footer, w, ACCENT);
+        line(graphics, ui("title"), x, 10, w, ACCENT);
+        if (section == Section.DIAGNOSTICS) {
+            paragraphs(graphics, runner.ownerInfo(), 155, MUTED, 3);
+            return;
         }
-        line(graphics, runner.feedback(), x, footer + 10, w, LIGHT);
-        line(graphics, runner.ownerInfo(), x, footer + 20, w, MUTED);
-        if (row != null) {
-            var guide = font.split(row.scenario.guide(), w);
-            for (int i = 0; i < Math.min(guide.size(), 2); i++) {
-                graphics.text(font, guide.get(i), x, footer + 30 + 10 * i, LIGHT);
-            }
+        if (list.children().isEmpty()) line(graphics, ui("search_empty"), x + 8, 81, w - 16, MUTED);
+        var row = list.getSelected();
+        if (row != null) paragraphs(graphics, row.scenario.guide(), footer + 2, LIGHT, 2);
+        if (runner.canStop() || !runner.canStart() && section == Section.TESTS) {
+            paragraphs(graphics, runner.feedback(), footer + 23, MUTED, 2);
+        }
+    }
+
+    private void paragraphs(GuiGraphicsExtractor graphics, Component text, int top, int color, int maxLines) {
+        var lines = font.split(text, w);
+        for (int i = 0; i < Math.min(lines.size(), maxLines); i++) {
+            graphics.text(font, lines.get(i), x, top + 10 * i, color);
         }
     }
 
@@ -157,8 +194,8 @@ final class ManualTestScreen extends AiCoreConfigScreen {
 
     private final class ScenarioList extends ObjectSelectionList<Row> {
         ScenarioList(int listHeight) {
-            super(ManualTestScreen.this.minecraft, w, listHeight, 53, 19);
-            updateSizeAndPosition(w, listHeight, x, 53);
+            super(ManualTestScreen.this.minecraft, w, listHeight, 74, 32);
+            updateSizeAndPosition(w, listHeight, x, 74);
             centerListVertically = false;
         }
 
@@ -187,17 +224,17 @@ final class ManualTestScreen extends AiCoreConfigScreen {
 
         @Override public void extractContent(GuiGraphicsExtractor graphics, int mouseX, int mouseY,
                                              boolean hovered, float delta) {
-            var status = status();
-            int statusWidth = font.width(status) + 4;
             int color = verdict() == null ? MUTED : switch (verdict()) {
                 case PASS -> 0xff7cfc9a;
                 case FAIL -> 0xffff6b6b;
                 case SKIP -> 0xffffd369;
             };
             var title = scenario.equals(runner.activeScenario()) ? ui("row_running", scenario.title()) : scenario.title();
-            line(graphics, title, getContentX(), getContentYMiddle() - 4,
-                    getContentWidth() - statusWidth - 4, LIGHT);
-            graphics.text(font, status, getContentRight() - statusWidth, getContentYMiddle() - 4, color);
+            var titleLines = font.split(title, getContentWidth());
+            for (int i = 0; i < Math.min(titleLines.size(), 2); i++) {
+                graphics.text(font, titleLines.get(i), getContentX(), getContentYMiddle() - 13 + 9 * i, LIGHT);
+            }
+            line(graphics, status(), getContentX(), getContentYMiddle() + 6, getContentWidth(), color);
         }
 
         @Override public boolean mouseClicked(MouseButtonEvent event, boolean doubleClick) {
