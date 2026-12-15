@@ -28,6 +28,15 @@ final class GatherDrops {
         Vec3 destination;
         private BlockPos recoveryLanding;
         private long settleUntil;
+        private long geometryDeadline = -1;
+
+        // A missing contact cell can be a transient pose/replication issue.
+        // One observation window per linked entity; retargeting cannot renew it.
+        boolean reobserveGeometry(long tick) {
+            if (geometryDeadline < 0) geometryDeadline = tick + SPAWN_GRACE;
+            return tick < geometryDeadline;
+        }
+
 
         boolean recoveryOutstanding() {
             return recoveryLanding != null;

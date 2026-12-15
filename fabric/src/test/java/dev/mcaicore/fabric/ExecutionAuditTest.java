@@ -5,6 +5,14 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 final class ExecutionAuditTest {
+    @Test void changingGeometryCannotRenewTheObservationWindow() {
+        var pending = new GatherDrops.Pending(BlockPos.ZERO, 0, 0);
+        assertTrue(pending.reobserveGeometry(5));
+        assertFalse(pending.reobserveGeometry(5 + GatherDrops.SPAWN_GRACE));
+        pending.resetRouteFailures();
+        assertFalse(pending.reobserveGeometry(200));
+    }
+
     @Test void tiedOutboundStepTurnsInsteadOfExtendingTheSameTunnel() {
         var target = new BlockPos(0, -50, 0);
         double turn = UniversalGoalExecution.staircaseTieBreak(new BlockPos(1, 0, 1), target, 3);

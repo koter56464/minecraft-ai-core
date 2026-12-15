@@ -2790,6 +2790,42 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         return null;
     }
 
+    // Approximate free flight to the first solid collision. This only permits
+    // earlier planning; contact and receipts always use the live entity.
+    private boolean predictsLevelLanding(ItemEntity item, BlockPos expected) {
+        Vec3 pos = item.position();
+        Vec3 velocity = item.getDeltaMovement();
+        for (int i = 0; i < 12; i++) {
+            velocity = velocity.add(0, -0.04, 0);
+            Vec3 next = pos.add(velocity);
+            BlockPos cell = BlockPos.containing(next);
+            if (!isLoaded(cell) || !client.level.getFluidState(cell).isEmpty()
+                    || velocity.lengthSqr() > 1) return false;
+            var hit = client.level.clip(new ClipContext(pos, next, ClipContext.Block.COLLIDER,
+                    ClipContext.Fluid.NONE, item));
+            if (hit.getType() != HitResult.Type.MISS)
+                return hit.getDirection() == Direction.UP && hit.getBlockPos().above().equals(expected);
+            pos = next;
+            velocity = velocity.scale(0.98);
+        }
+        return false;
+    }
+
+    private boolean recoverDrop(ItemEntity item, ItemRecipe.GatherSource source,
+                                GatherDrops.Pending pending, long tick) {
+        BlockPos drop = item.blockPosition();
+        BlockPos departure = client.player.blockPosition();
+        if (pending.recoveryOutstanding() || pending.excavations >= PickupTerrain.MAX_RECESS_EXCAVATIONS
+                || !item.isAlive() || !item.onGround() || item.isInWater() || world.hasHostileThreat()
+                || departure.distSqr(drop) > 16 || Math.abs(drop.getY() - departure.getY()) > 1
+                || !isLoaded(drop) || !ExecutionBounds.contains(world.recordedHome(), drop)
+                || protection.isProtectedForTravel(drop) || world.validateHomeGround(drop, true) != null
+                || !world.hasUsablePickaxe() || !startExcavation(source, tick, drop)) return false;
+        pending.recoveringAt(excavationLanding);
+        log.info("MCAICORE pickup_open_contact item={} drop={} landing={}", source.itemId(), drop, excavationLanding);
+        return true;
+    }
+
     private StepTickResult collectGatherDrop(ItemEntity item, ItemRecipe.GatherSource source, long tick) {
         var pending = drops.pendingDrops.get(item.getUUID());
         boolean touching = PickupTerrain.touching(client, item);
@@ -2797,7 +2833,8 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         // Start walking while the item falls only over a known level, solid floor.
         var floorCell = item.blockPosition().atY(client.player.getBlockY());
         if (falling && item.getY() >= floorCell.getY() && item.getY() < floorCell.getY() + 2.3
-                && PickupTerrain.walkable(client, toPoint(floorCell)) && client.player.onGround())
+                && PickupTerrain.walkable(client, toPoint(floorCell)) && client.player.onGround()
+                && predictsLevelLanding(item, floorCell))
             falling = false;
         if (nativeNav.isActive()) {
             // Preserve an active Origin-Catch step onto a safe vacated ledge block while the popped item
@@ -2899,16 +2936,8 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
                     && !client.level.getBlockState(drop.above()).getCollisionShape(client.level, drop.above()).isEmpty();
             if (PickupTerrain.shouldOpenRecessContact(
                         goals, playerCell, touching, drop.getY() == departure.getY(), dropCeilingSolid, pending.excavations)
-                    && isOre(source) && !pending.recoveryOutstanding()
-                    && item.onGround() && !item.isInWater()
-                    && departure.distSqr(drop) <= 16 && !world.hasHostileThreat()
-                    && isLoaded(drop) && ExecutionBounds.contains(world.recordedHome(), drop)
-                    && !protection.isProtectedForTravel(drop) && world.validateHomeGround(drop, true) == null
-                    && startExcavation(source, tick, drop)) {
-                pending.recoveringAt(excavationLanding);
-                log.info("MCAICORE pickup_open_contact drop={} landing={}", drop, excavationLanding);
-                return StepTickResult.RUNNING;
-            }
+                    && recoverDrop(item, source, pending, tick)) return StepTickResult.RUNNING;
+            if (goals.isEmpty() && pending.reobserveGeometry(tick)) return StepTickResult.RUNNING;
             boolean protect = configSupplier.get().protectStructures();
             var descentPlan = PickupDescentPolicy.evaluate(
                     client, protection, protect, world.hasHostileThreat(),
@@ -2947,13 +2976,12 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
                         && PickupTerrain.walkable(client, dropPt)
                         && drop.getY() >= departure.getY() - 1) {
                     navGoals = List.of(dropPt);
-                } else if (isOre(source) && !pending.recoveryOutstanding()
-                        && pending.excavations < PickupTerrain.MAX_RECESS_EXCAVATIONS
-                        && departure.distSqr(drop) <= 16 && !world.hasHostileThreat()
-                        && drop.getY() >= departure.getY() - 1
-                        && startExcavation(source, tick, drop)) {
-                    pending.recoveringAt(excavationLanding);
-                    log.info("MCAICORE pickup_open_contact_degenerate drop={} landing={}", drop, excavationLanding);
+                } else {
+                    if (recoverDrop(item, source, pending, tick) || pending.reobserveGeometry(tick))
+                        return StepTickResult.RUNNING;
+                    // Reissuing the same occupied cell cannot produce a new contact.
+                    recordPrimaryStepFailure("PICKUP_NO_DISTINCT_CONTACT");
+                    drops.abandon(pending, drop);
                     return StepTickResult.RUNNING;
                 }
             }
@@ -3003,14 +3031,8 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
             }
             return StepTickResult.RUNNING;
         }
-        // Only excavate for same-level blocked drops (never horizontal dy=0 pacing on an upper platform!).
-        if (isOre(source) && !pending.recoveryOutstanding()
-                && pending.excavations < PickupTerrain.MAX_RECESS_EXCAVATIONS
-                && item.distanceToSqr(client.player) <= 16
-                && item.blockPosition().getY() >= client.player.blockPosition().getY() - 1
-                && startExcavation(source, tick, item.blockPosition())) {
-            pending.recoveringAt(excavationLanding);
-        } else if (pending.exhaustedLocalPath()) {
+        if (recoverDrop(item, source, pending, tick)) return StepTickResult.RUNNING;
+        if (pending.exhaustedLocalPath()) {
             Flight.event("Rejected", "goal.pickup", "origin", pending.origin, "reason", "LOCAL_CALC_FAILED");
             drops.abandon(pending, item.blockPosition());
         } else {
