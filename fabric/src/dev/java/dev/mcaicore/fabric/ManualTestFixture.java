@@ -105,7 +105,7 @@ final class ManualTestFixture {
 
     static ItemStack controller() {
         var item = new ItemStack(Items.COMPASS);
-        item.set(DataComponents.CUSTOM_NAME, Component.literal("Test Controller"));
+        item.set(DataComponents.CUSTOM_NAME, ManualTestRunner.ui("title"));
         item.set(DataComponents.CUSTOM_DATA, CustomData.of(ITEM_MARKER.copy()));
         return item;
     }
@@ -118,28 +118,40 @@ final class ManualTestFixture {
     }
 
     static boolean giveController(ServerPlayer player) {
-        return hasController(player) || player.getInventory().add(controller());
+        var inv = player.getInventory();
+        for (int i = 0; i < inv.getContainerSize(); i++) {
+            var stack = inv.getItem(i);
+            if (isController(stack)) {
+                stack.set(DataComponents.CUSTOM_NAME, ManualTestRunner.ui("title"));
+                return true;
+            }
+        }
+        return inv.add(controller());
     }
 
-    static void restore(ServerLevel level) {
+    static boolean restore(ServerLevel level, BooleanSupplier valid) {
         for (AABB area : TEST_AREAS) {
+            if (!valid.getAsBoolean()) return false;
             for (var entity : level.getEntities((net.minecraft.world.entity.Entity) null, area, e -> !(e instanceof Player))) {
                 entity.discard();
             }
         }
+        if (!valid.getAsBoolean()) return false;
         NavTestFixture.buildAllLanes(level);
         for (BlockPos pos : BlockPos.betweenClosed(47, 66, -8, 63, 76, 8)) {
+            if (!valid.getAsBoolean()) return false;
             var block = pos.getY() == 68 || (pos.getX() >= 59 && pos.getY() <= 71) ? Blocks.STONE : Blocks.AIR;
             var state = block.defaultBlockState();
             if (level.getBlockState(pos) != state) level.setBlockAndUpdate(pos, state);
         }
+        return true;
     }
 
     static boolean prepare(IntegratedServer server, ServerPlayer player, ManualTestCatalog.Scenario scenario,
                            BooleanSupplier valid) {
         var level = server.getLevel(Level.OVERWORLD);
         if (level == null || !player.isAlive() || !valid.getAsBoolean()) return false;
-        restore(level);
+        if (!restore(level, valid)) return false;
         if (!valid.getAsBoolean()) return false;
         player.stopUsingItem();
         player.removeAllEffects();

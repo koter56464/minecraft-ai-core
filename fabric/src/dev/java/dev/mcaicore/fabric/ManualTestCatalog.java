@@ -9,6 +9,9 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.regex.Pattern;
+import net.minecraft.network.chat.Component;
+
+import static dev.mcaicore.fabric.ManualTestRunner.ui;
 
 /** Adapts the repo's executable fixtures and published runbooks without copying their case text. */
 final class ManualTestCatalog {
@@ -19,8 +22,31 @@ final class ManualTestCatalog {
     private static final List<String> SOURCES = List.of(STAGE_B, ROUND_5, J6, J7);
     private static final Pattern CASE = Pattern.compile("^(?:\\d+\\. |- )\\*\\*(CASE_\\d+)(?: и CASE_\\d+)?[.]*\\*\\*\\s*(.+)$");
 
+    enum Category { ALL, MINING, NAVIGATION, TOOLS, SURVIVAL, CONTROL, SHADOW }
+
     record Scenario(String id, String label, String source, String instructions, NavTestFixture.Scenario route) {
         boolean automated() { return route != null; }
+        boolean runnable() { return automated() || source.equals("Playtest"); }
+        private String key() { return "scenario." + id.toLowerCase(Locale.ROOT).replace('/', '.'); }
+        Component title() { return ui(key() + ".title"); }
+        Component guide() { return ui(key() + ".guide"); }
+
+        boolean in(Category category) {
+            if (category == Category.ALL) return true;
+            if (category == Category.SHADOW) return automated() || id.equals("PLAY/PICKUP")
+                    || (Playtest.of(this) != null && Playtest.of(this).combat());
+            if (automated()) return category == Category.NAVIGATION;
+            return category == switch (id) {
+                case "PLAY/ORE", "PLAY/PICKUP", "B-08", "B-09", "CASE_13", "CASE_14",
+                        "R5/authoritative-resource-source", "R5/chest-5-mined-1", "R5/partial-pickup",
+                        "R5/two-block-merge", "R5/disconnected-server-thread" -> Category.MINING;
+                case "PLAY/HAND", "B-05", "CASE_04" -> Category.TOOLS;
+                case "B-06", "B-10a" -> Category.NAVIGATION;
+                case "PLAY/SHIELD", "PLAY/KNOCKBACK", "PLAY/COLLATERAL", "PLAY/CROSS", "PLAY/COVER",
+                        "PLAY/RUN", "PLAY/MIXED", "B-01", "B-02", "B-03", "B-04", "B-10", "CASE_22" -> Category.SURVIVAL;
+                default -> Category.CONTROL;
+            };
+        }
     }
 
     private final Map<String,String> sources = new LinkedHashMap<>();

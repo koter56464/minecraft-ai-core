@@ -1,0 +1,7 @@
+{
+  "required": true,
+  "package": "dev.mcaicore.fabric.observer",
+  "compatibilityLevel": "JAVA_25",
+  "client": ["ObserverCameraMixin", "ObserverKeyboardMixin", "ObserverMouseMixin"],
+  "injectors": {"defaultRequire": 1}
+}
