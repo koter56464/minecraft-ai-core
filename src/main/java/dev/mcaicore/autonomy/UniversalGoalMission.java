@@ -166,6 +166,15 @@ public final class UniversalGoalMission {
         return p != null ? p : reason;
     }
 
+    public String firstFailureReason() {
+        String f = failureChain.firstCode();
+        return f != null ? f : reason;
+    }
+
+    public String lastStepFailureReason() {
+        return failureChain.lastBlockerCode();
+    }
+
     public String causalFailureDiagnostic() {
         return failureChain.formatDiagnostic(reason);
     }
@@ -574,6 +583,7 @@ public final class UniversalGoalMission {
             switch (res.outcome()) {
                 case RUNNING -> { return; }
                 case STEP_COMPLETED -> {
+                    failureChain.clearStepBlocker();
                     actuator.stop();
                     stepIndex++;
                     stepStarted = false;
@@ -734,6 +744,9 @@ public final class UniversalGoalMission {
             }
             engine.forgetGoal(missionId);
             Flight.event("MissionEnded", "GOAL", "executor", terminal, "reason", Flight.code(why),
+                    "firstCause", Flight.code(failureChain.firstCode() != null ? failureChain.firstCode() : why),
+                    "lastCause", Flight.code(failureChain.lastBlockerCode() != null ? failureChain.lastBlockerCode() : why),
+                    "terminalCause", Flight.code(why),
                     "primaryCause", Flight.code(failureChain.primaryCode() != null ? failureChain.primaryCode() : why),
                     "mode", engine.provenanceMode(), "proof", closed ? engine.proofLevel() : "UNCONFIRMED",
                     "credited", closed ? settled.lastTaskConfirmedDelta() : 0,

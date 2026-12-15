@@ -1355,8 +1355,9 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
             }
             if (!universalGoal.active()) {
                 var st = universalGoal.state();
-                LOG.info("MCAICORE goal_terminal phase={} target={} count={}/{} reason={} primaryCause={} causal={} mode={} proof={}",
+                LOG.info("MCAICORE goal_terminal phase={} target={} count={}/{} reason={} firstCause={} lastCause={} primaryCause={} causal={} mode={} proof={}",
                         st.phase(), st.targetItem(), st.currentCount(), st.targetCount(), st.reason(),
+                        universalGoal.firstFailureReason(), universalGoal.lastStepFailureReason(),
                         universalGoal.primaryFailureReason(), universalGoal.causalFailureDiagnostic(),
                         engine.provenanceMode(), engine.proofLevel());
                 sendClientChat(client, "MCAICORE goal " + st.phase() + ": " + st.targetItem()

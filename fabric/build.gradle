@@ -87,6 +87,42 @@ java {
     withSourcesJar()
 }
 
+def generatedBuildMetadataDir = layout.buildDirectory.dir('generated/resources/buildMetadata')
+def generateBuildMetadata = tasks.register('generateBuildMetadata') {
+    outputs.dir(generatedBuildMetadataDir)
+    outputs.upToDateWhen { false }
+    doLast {
+        def runGit = { List<String> args ->
+            try {
+                def proc = new ProcessBuilder(['git'] + args)
+                        .directory(rootProject.projectDir.parentFile)
+                        .redirectErrorStream(true)
+                        .start()
+                def out = proc.inputStream.getText('UTF-8').trim()
+                return proc.waitFor() == 0 && !out.isEmpty() ? out : 'unknown'
+            } catch (Exception ignored) {
+                return 'unknown'
+            }
+        }
+        def commit = runGit(['rev-parse', 'HEAD'])
+        def rev = commit != 'unknown' && commit.length() >= 12 ? commit.substring(0, 12) : commit
+        def dirty = runGit(['status', '--porcelain'])
+        if (dirty != 'unknown' && !dirty.isEmpty()) rev = rev + '-dirty'
+        def digest = MessageDigest.getInstance('SHA-256')
+        digest.update((commit + ':' + dirty + ':' + project.version).getBytes('UTF-8'))
+        def buildHash = digest.digest().encodeHex().toString().substring(0, 16)
+        def outDir = generatedBuildMetadataDir.get().asFile
+        outDir.mkdirs()
+        new File(outDir, 'mcaicore-build.properties').setText(
+                "git.revision=${rev}\ngit.commit=${commit}\nbuild.hash=${buildHash}\n", 'UTF-8')
+    }
+}
+
+tasks.named('processResources', ProcessResources) {
+    dependsOn(generateBuildMetadata)
+    from(generatedBuildMetadataDir)
+}
+
 tasks.named('processDevResources', ProcessResources) {
     from('../docs') {
         include 'STAGE_B_IN_GAME_CHECKLIST.md', 'ROUND5_ARBITER_IN_GAME_ADDENDUM.md',

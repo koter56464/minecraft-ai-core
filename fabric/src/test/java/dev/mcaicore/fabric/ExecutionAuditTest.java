@@ -106,4 +106,24 @@ final class ExecutionAuditTest {
         // Drops <= 3 remain within the safe no-damage drop policy.
         assertFalse(PickupTerrain.requiresFlushStanceOrVerifiedExit(3, 4L, false));
     }
+
+    @Test void buildMetadataLoadsRealGitRevisionInsteadOfHardcodedConstant() {
+        assertNotEquals("e77ffc5", BuildMetadata.gitRevision());
+        assertNotEquals("unknown", BuildMetadata.gitRevision());
+        assertNotEquals("unknown", BuildMetadata.gitCommit());
+        assertNotEquals("unknown", BuildMetadata.buildHash());
+    }
+
+    @Test void failureCausalChainSeparatesFirstRecoveredFailureFromLaterStepAndTerminalCauses() {
+        var chain = new dev.mcaicore.autonomy.ExecutionContract.FailureCausalChain();
+        chain.recordPrimaryBlocker("PICKUP_NO_CANDIDATE_CELL", "actuator", "oak", 100);
+        // Step 1 recovered and completed cleanly -> clearStepBlocker prevents stale pollution.
+        chain.clearStepBlocker();
+        chain.recordPrimaryBlocker("PICKUP_RETRY_EXHAUSTED", "actuator", "coal", 5846);
+        chain.recordTerminal("FRONTIER_EXHAUSTED", "mission", "coal", 5900);
+        assertEquals("PICKUP_NO_CANDIDATE_CELL", chain.firstCode());
+        assertEquals("PICKUP_RETRY_EXHAUSTED", chain.lastBlockerCode());
+        assertEquals("PICKUP_RETRY_EXHAUSTED", chain.primaryCode());
+        assertEquals("FRONTIER_EXHAUSTED", chain.terminalCode());
+    }
 }

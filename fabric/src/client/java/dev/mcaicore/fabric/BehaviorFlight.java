@@ -44,7 +44,11 @@ final class BehaviorFlight implements Flight.Sink {
     void open(AiCoreConfig config) {
         if (persistent) journal.start();
         Flight.attach(this);
-        Flight.event("RunStarted", "NavFlightRecorder", "baseline", "e77ffc5", "minecraft", "26.3",
+        Flight.event("RunStarted", "NavFlightRecorder",
+                "baseline", BuildMetadata.gitRevision(),
+                "gitCommit", BuildMetadata.gitCommit(),
+                "buildHash", BuildMetadata.buildHash(),
+                "minecraft", "26.3",
                 "baritone", "5bb372ef", "policy", 1, "autonomy", config.autonomyEnabled(),
                 "background", config.backgroundAutonomy(), "protection", config.protectStructures(),
                 "autoEat", config.autoEatEnabled());

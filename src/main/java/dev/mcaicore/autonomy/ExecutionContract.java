@@ -45,14 +45,21 @@ public final class ExecutionContract {
      * Preserves primary failure cause separately from secondary fallback exhaustion causes.
      */
     public static final class FailureCausalChain {
-        private FailureEvent primary;
+        private FailureEvent first;
+        private FailureEvent lastBlocker;
         private FailureEvent terminal;
         private final List<FailureEvent> history = new ArrayList<>(8);
 
         public void clear() {
-            primary = null;
+            first = null;
+            lastBlocker = null;
             terminal = null;
             history.clear();
+        }
+
+        /** Marks a step as cleanly completed so an earlier recovered step blocker cannot pollute later steps. */
+        public void clearStepBlocker() {
+            lastBlocker = null;
         }
 
         public void record(String code, String subsystem, String detail, FailureSeverity severity, long tick) {
@@ -61,15 +68,15 @@ public final class ExecutionContract {
             if (history.size() < 16) {
                 history.add(ev);
             }
-            if (primary == null && severity.ordinal() >= FailureSeverity.RECOVERABLE_STEP.ordinal()) {
-                primary = ev;
-            } else if (primary != null
-                    && primary.severity() == FailureSeverity.RECOVERABLE_STEP
-                    && severity.ordinal() >= FailureSeverity.PRIMARY_STEP_BLOCKER.ordinal()
+            if (first == null && severity.ordinal() >= FailureSeverity.RECOVERABLE_STEP.ordinal()) {
+                first = ev;
+            }
+            if (severity.ordinal() >= FailureSeverity.RECOVERABLE_STEP.ordinal()
                     && severity != FailureSeverity.TERMINAL_EXHAUSTION) {
-                // Promote first true step blocker over an earlier recovered hiccup,
-                // but NEVER let TERMINAL_EXHAUSTION overwrite an earlier primary blocker.
-                primary = ev;
+                if (lastBlocker == null
+                        || severity.ordinal() >= lastBlocker.severity().ordinal()) {
+                    lastBlocker = ev;
+                }
             }
             terminal = ev;
         }
@@ -83,23 +90,41 @@ public final class ExecutionContract {
         }
 
         public boolean hasPrimary() {
-            return primary != null;
+            return lastBlocker != null || first != null;
         }
 
         public FailureEvent primary() {
-            return primary;
+            return lastBlocker != null ? lastBlocker : first;
+        }
+
+        public FailureEvent first() {
+            return first;
+        }
+
+        public FailureEvent lastBlocker() {
+            return lastBlocker;
         }
 
         public FailureEvent terminal() {
             return terminal;
         }
 
+        public String firstCode() {
+            return first != null ? first.code() : terminalCode();
+        }
+
+        public String lastBlockerCode() {
+            return lastBlocker != null ? lastBlocker.code() : null;
+        }
+
         public String primaryCode() {
-            return primary != null ? primary.code() : (terminal != null ? terminal.code() : null);
+            if (lastBlocker != null) return lastBlocker.code();
+            if (terminal != null) return terminal.code();
+            return first != null ? first.code() : null;
         }
 
         public String terminalCode() {
-            return terminal != null ? terminal.code() : (primary != null ? primary.code() : null);
+            return terminal != null ? terminal.code() : (lastBlocker != null ? lastBlocker.code() : null);
         }
 
         public List<FailureEvent> events() {
@@ -113,11 +138,12 @@ public final class ExecutionContract {
         public String formatDiagnostic(String fallbackTerminalCode) {
             String term = fallbackTerminalCode != null ? fallbackTerminalCode : terminalCode();
             if (term == null) return primaryCode();
-            if (primary == null || primary.code().equals(term)) {
+            FailureEvent p = primary();
+            if (p == null || p.code().equals(term)) {
                 return term;
             }
-            return term + " [PRIMARY=" + primary.code()
-                    + (primary.detail().isEmpty() ? "" : "(" + primary.detail() + ")") + "]";
+            return term + " [PRIMARY=" + p.code()
+                    + (p.detail().isEmpty() ? "" : "(" + p.detail() + ")") + "]";
         }
     }
 
