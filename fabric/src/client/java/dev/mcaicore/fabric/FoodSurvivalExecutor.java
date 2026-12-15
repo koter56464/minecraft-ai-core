@@ -72,7 +72,7 @@ import org.slf4j.Logger;
 final class FoodSurvivalExecutor {
     private static final int SEARCH_RADIUS = 32;
     private static final int STATION_SCAN_RADIUS = 16;
-    private static final int MAX_EXPLORE_LEGS = 16;
+    private static final int MAX_EXPLORE_LEGS = 8;
     private static final int MAX_HOME_DISTANCE = ExecutionBounds.RADIUS;
 
     private static final Set<String> FOOD_DROP_ITEMS = Set.of(
@@ -822,7 +822,7 @@ final class FoodSurvivalExecutor {
                 if (!client.level.getChunkSource().hasChunk(x, z)) continue;
                 for (BlockPos pos : scanner.scanChunk(baritone.getPlayerContext(), foodFilter, new ChunkPos(x, z), -1, -1)) {
                     int dx = pos.getX() - origin.getX(), dz = pos.getZ() - origin.getZ();
-                    if (Math.abs(pos.getY() - origin.getY()) > 6 || dx * dx + dz * dz > SEARCH_RADIUS * SEARCH_RADIUS
+                    if (Math.abs(pos.getY() - origin.getY()) > 12 || dx * dx + dz * dz > SEARCH_RADIUS * SEARCH_RADIUS
                             || blockCooldowns.isOnCooldown(pos, currentTick) || !isLoaded(pos)) continue;
                     int kind = client.level.getBlockState(pos).is(Blocks.HAY_BLOCK) ? 0
                             : isMatureCrop(pos) ? 1 : isHarvestableBerryBush(pos) ? 2 : -1;
@@ -1120,14 +1120,26 @@ final class FoodSurvivalExecutor {
         }
         BlockPos player = client.player.blockPosition();
         BlockPos anchor = world.recordedHome() != null ? world.recordedHome() : startAnchor;
+        // If foraging starts deep underground, ascend toward surface HOME first so pasture mobs/crops can be found.
+        int localSurface = client.level.getHeight(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES,
+                player.getX(), player.getZ());
+        if (localSurface - player.getY() > 16 && anchor != null && isLoaded(anchor)
+                && anchor.getY() - player.getY() >= 10 && standable(toPoint(anchor))) {
+            Point homePt = toPoint(anchor);
+            if (nativeNav.startLeg("FOOD_ASCEND_TO_SURFACE", List.of(homePt),
+                    cell -> Math.abs(cell.y() - anchor.getY()) <= 6, tick, C4SegmentedRoute.PLANNING_TIMEOUT)) {
+                explorationLegActive = true;
+                return StepTickResult.RUNNING;
+            }
+        }
         ChunkPos current = new ChunkPos(
                 SectionPos.blockToSectionCoord(player.getX()),
                 SectionPos.blockToSectionCoord(player.getZ()));
         exploredChunks.add(current);
 
         List<ChunkPos> chunks = new ArrayList<>();
-        for (int dx = -2; dx <= 2; dx++) {
-            for (int dz = -2; dz <= 2; dz++) {
+        for (int dx = -3; dx <= 3; dx++) {
+            for (int dz = -3; dz <= 3; dz++) {
                 ChunkPos chunk = new ChunkPos(current.x() + dx, current.z() + dz);
                 if (!exploredChunks.contains(chunk)
                         && client.level.getChunkSource().hasChunk(chunk.x(), chunk.z())) {
@@ -1135,10 +1147,16 @@ final class FoodSurvivalExecutor {
                 }
             }
         }
-        chunks.sort(Comparator.comparingDouble(c -> c.getMiddleBlockPosition(player.getY()).distSqr(player)));
+        int refY = anchor != null ? anchor.getY() : player.getY();
+        chunks.sort(Comparator.comparingDouble(c -> {
+            BlockPos mid = c.getMiddleBlockPosition(refY);
+            int surf = client.level.getHeight(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, mid.getX(), mid.getZ());
+            double elevationPenalty = Math.abs(surf - refY) > 16 ? Math.pow(Math.abs(surf - refY) - 16, 2) * 16.0 : 0.0;
+            return mid.distSqr(player) + elevationPenalty;
+        }));
         for (ChunkPos chunk : chunks) {
             BlockPos center = chunk.getMiddleBlockPosition(player.getY());
-            if (anchor != null && horizontalDistanceSq(anchor, center) > MAX_HOME_DISTANCE * MAX_HOME_DISTANCE) {
+            if (anchor != null && horizontalDistanceSq(anchor, center) > (MAX_HOME_DISTANCE - 12L) * (MAX_HOME_DISTANCE - 12L)) {
                 exploredChunks.add(chunk);
                 continue;
             }
@@ -1148,14 +1166,18 @@ final class FoodSurvivalExecutor {
                     BlockPos col = center.offset(dx, 0, dz);
                     int surface = client.level.getHeight(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES,
                             col.getX(), col.getZ());
-                    if (Math.abs(surface - player.getY()) <= 18) {
+                    if (Math.abs(surface - player.getY()) <= 18 && Math.abs(surface - refY) <= 24) {
                         Point p = toPoint(col.atY(surface));
                         if (standable(p) && !goals.contains(p)) goals.add(p);
                     }
                 }
             }
             exploredChunks.add(chunk);
-            if (!goals.isEmpty() && nativeNav.startLeg("FOOD_EXPLORE", goals, goals::contains,
+            if (goals.isEmpty()) continue;
+            var reach = LocalReachabilityFilter.classify(client, player, goals, true,
+                    this::withinFoodBounds, protection::isProtectedForTravel);
+            if (reach == LocalReachabilityFilter.Verdict.PROVEN_SEALED_TARGET_POCKET) continue;
+            if (nativeNav.startLeg("FOOD_EXPLORE", goals, goals::contains,
                     tick, C4SegmentedRoute.PLANNING_TIMEOUT)) {
                 explorationLegActive = true;
                 return StepTickResult.RUNNING;

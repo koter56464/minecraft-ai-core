@@ -89,6 +89,19 @@ final class PickupDescentPolicy {
             return new Plan(PlanKind.FAIL_FAST, "PICKUP_HOSTILE_NEARBY", null, null, null, departure.getY(), 0);
         }
         if (minDepth > MAX_SAFE_NO_DAMAGE_DROP) {
+            // Level 1b: check whether a walkable staircase already exists down to any safe landing
+            // (multi-step safe descent with zero fall damage per step and verified walkable return).
+            if (minDepth <= 6) {
+                for (Point p : candidateGoals) {
+                    BlockPos landing = toBlockPos(p);
+                    int depth = departure.getY() - landing.getY();
+                    if (depth > 6 || !walkableSafe.test(landing) || !isLandingHazardFree(client, landing)) continue;
+                    if (PickupTerrain.hasExit(landing, departure, walkableSafe, clearCell)) {
+                        return new Plan(PlanKind.WALKABLE_EXIT, "WALKABLE_STAIRCASE_RETURN_VERIFIED",
+                                landing, null, departure, departure.getY(), 0);
+                    }
+                }
+            }
             return new Plan(PlanKind.FAIL_FAST, "PICKUP_FALL_TOO_DEEP_" + minDepth, null, null, null, departure.getY(), 0);
         }
 

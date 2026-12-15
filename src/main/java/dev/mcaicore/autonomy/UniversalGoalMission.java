@@ -90,6 +90,7 @@ public final class UniversalGoalMission {
             return StepTickResult.failed("NO_OBSERVED_SOURCE");
         }
         default StepTickResult returnHome(long tick) { return StepTickResult.COMPLETED; }
+        default String drainPrimaryStepFailure() { return null; }
         void beginStep(PlanStep step, int searchRadius, long tick);
         StepTickResult tickStep(PlanStep step, long tick);
         void pause();
@@ -132,6 +133,7 @@ public final class UniversalGoalMission {
     private long safetyClearSince;
     private long suspendedAt;
     private BooleanSupplier survivalBusy = () -> false;
+    private final ExecutionContract.FailureCausalChain failureChain = new ExecutionContract.FailureCausalChain();
 
     public UniversalGoalMission(CoreEngine engine, Actuator actuator, Consumer<String> feedback) {
         this(engine, actuator, new ResourceDependencyPlanner(), feedback);
@@ -147,6 +149,19 @@ public final class UniversalGoalMission {
 
     public void setSurvivalBusySupplier(BooleanSupplier survivalBusy) {
         this.survivalBusy = survivalBusy != null ? survivalBusy : () -> false;
+    }
+
+    public ExecutionContract.FailureCausalChain failureChain() {
+        return failureChain;
+    }
+
+    public String primaryFailureReason() {
+        String p = failureChain.primaryCode();
+        return p != null ? p : reason;
+    }
+
+    public String causalFailureDiagnostic() {
+        return failureChain.formatDiagnostic(reason);
     }
 
     public boolean active() {
@@ -219,6 +234,7 @@ public final class UniversalGoalMission {
         targetItem = plan.targetItem();
         targetCount = plan.targetCount();
         searchRadius = clampedRadius;
+        failureChain.clear();
         upcoming = null;
         departureReserve = 0;
         missionId = UUID.randomUUID();
@@ -346,6 +362,15 @@ public final class UniversalGoalMission {
     public void cancel(String why) {
         if (!active()) return;
         try {
+            String actuatorPrimary = actuator.drainPrimaryStepFailure();
+            if (actuatorPrimary != null) {
+                failureChain.recordPrimaryBlocker(actuatorPrimary, "actuator",
+                        targetItem == null ? "" : targetItem, engine.statusSnapshot().activeWorldTick());
+            }
+            if (why != null) {
+                failureChain.recordTerminal(why, "mission",
+                        targetItem == null ? "" : targetItem, engine.statusSnapshot().activeWorldTick());
+            }
             actuator.stop();
         } finally {
             engine.forgetGoal(missionId);
@@ -520,7 +545,17 @@ public final class UniversalGoalMission {
             }
 
             StepTickResult res = actuator.tickStep(current, now);
-            if (res.access() != null) res = recoverAccess(res.access());
+            String actuatorPrimary = actuator.drainPrimaryStepFailure();
+            if (actuatorPrimary != null) {
+                failureChain.recordPrimaryBlocker(actuatorPrimary, "actuator", current.summary(), now);
+            }
+            if (res.access() != null) {
+                if (res.access().cause() != null) {
+                    failureChain.record(res.access().cause(), "access", current.summary(),
+                            ExecutionContract.FailureSeverity.RECOVERABLE_STEP, now);
+                }
+                res = recoverAccess(res.access());
+            }
             switch (res.outcome()) {
                 case RUNNING -> { return; }
                 case STEP_COMPLETED -> {
@@ -540,6 +575,10 @@ public final class UniversalGoalMission {
                 }
                 case REPLAN_NEEDED -> {
                     actuator.stop();
+                    if (res.detail() != null) {
+                        failureChain.record(res.detail(), "replan", current.summary(),
+                                ExecutionContract.FailureSeverity.PRIMARY_STEP_BLOCKER, now);
+                    }
                     // A client-side replan can race a delayed menu update. A transfer is
                     // bounded by the step output and the observed gain since step start.
                     if (targetItem.equals(current.outputItem()) && (res.pendingOutput() > 0
@@ -655,6 +694,15 @@ public final class UniversalGoalMission {
 
     private void finish(Phase terminal, String why, TaskOutcome outcome) {
         try {
+            String actuatorPrimary = actuator.drainPrimaryStepFailure();
+            if (actuatorPrimary != null) {
+                failureChain.recordPrimaryBlocker(actuatorPrimary, "actuator",
+                        targetItem == null ? "" : targetItem, engine.statusSnapshot().activeWorldTick());
+            }
+            if (terminal != Phase.SUCCEEDED && why != null) {
+                failureChain.recordTerminal(why, "mission",
+                        targetItem == null ? "" : targetItem, engine.statusSnapshot().activeWorldTick());
+            }
             actuator.stop();
         } finally {
             boolean closed = terminal == Phase.SUCCEEDED
@@ -671,6 +719,7 @@ public final class UniversalGoalMission {
             }
             engine.forgetGoal(missionId);
             Flight.event("MissionEnded", "GOAL", "executor", terminal, "reason", Flight.code(why),
+                    "primaryCause", Flight.code(failureChain.primaryCode() != null ? failureChain.primaryCode() : why),
                     "mode", engine.provenanceMode(), "proof", closed ? engine.proofLevel() : "UNCONFIRMED",
                     "credited", closed ? settled.lastTaskConfirmedDelta() : 0,
                     "correlated", correlatedOutput, "item", targetItem, "required", requiredOutput);

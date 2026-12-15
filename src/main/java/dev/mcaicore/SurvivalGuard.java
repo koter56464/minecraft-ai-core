@@ -190,18 +190,31 @@ public final class SurvivalGuard {
         }
         if (seekAirLatch) return active(GuardPlan.Action.SEEK_AIR, "LOW_AIR");
         if (policy.enabled()) {
-            if (policy.hostileThreatRetreat() && reading.imminentBlast()) {
-                return active(GuardPlan.Action.RETREAT, "HOSTILE_THREAT");
-            }
-            if (reading.health() <= policy.lowHealthRetreatThreshold()
-                    || (!policy.allowProactiveFoodAcquisition() && safety.food() <= 6 && !safety.hasFood())) {
-                return active(safety.safeAnchorKnown() ? GuardPlan.Action.RETREAT
-                        : GuardPlan.Action.HALT_AND_ALERT,
-                        reading.health() <= policy.lowHealthRetreatThreshold() ? "LOW_HEALTH" : "STARVING");
-            }
-            if (policy.hostileThreatRetreat() && reading.imminentHostileThreat()) {
-                return active(safety.safeAnchorKnown() ? GuardPlan.Action.RETREAT
+            if (policy.hostileThreatRetreat() && (reading.imminentBlast() || reading.imminentHostileThreat())) {
+                return active(safety.safeAnchorKnown() || reading.imminentBlast()
+                        ? GuardPlan.Action.RETREAT
                         : GuardPlan.Action.HALT_AND_ALERT, "HOSTILE_THREAT");
+            }
+            if (reading.health() <= policy.lowHealthRetreatThreshold()) {
+                // Once safely at verified HOME with no hostile/lava/air threat:
+                // 1) Eat up to vanilla natural health-regeneration threshold (food >= 18) if carrying food.
+                // 2) If carrying no food and proactive foraging is enabled (not starving <= 6), yield to
+                //    proactive food acquisition rather than deadlocking at HOME with 0 healing possible.
+                if (safety.atHome()) {
+                    if (policy.autoEatEnabled() && safety.food() < 18 && safety.hasFood()) {
+                        return active(GuardPlan.Action.EAT_FOOD, "LOW_FOOD");
+                    }
+                    if (policy.allowProactiveFoodAcquisition() && safety.food() < 18
+                            && !safety.hasFood() && safety.food() > 6) {
+                        return GuardPlan.SAFE;
+                    }
+                }
+                return active(safety.safeAnchorKnown() ? GuardPlan.Action.RETREAT
+                        : GuardPlan.Action.HALT_AND_ALERT, "LOW_HEALTH");
+            }
+            if (!policy.allowProactiveFoodAcquisition() && safety.food() <= 6 && !safety.hasFood()) {
+                return active(safety.safeAnchorKnown() ? GuardPlan.Action.RETREAT
+                        : GuardPlan.Action.HALT_AND_ALERT, "STARVING");
             }
             if (policy.autoEatEnabled() && safety.food() <= policy.autoEatFoodThreshold() && safety.hasFood()) {
                 return active(GuardPlan.Action.EAT_FOOD, "LOW_FOOD");

@@ -239,10 +239,11 @@ final class FoodSurvivalCoordinator {
             return;
         }
         if (phase == Phase.ACQUIRING) {
-            if (localSupply && owns(snapshot) && !snapshot.paused()
-                    && snapshot.activeWorldTick() - supplyStarted >= 600 && decision.shouldAcquire()) {
+            long budget = localSupply ? 600 : (!standalone && port.foodLevel() > cfg.autoEatFoodThreshold() ? 800 : Long.MAX_VALUE);
+            if (owns(snapshot) && !snapshot.paused()
+                    && snapshot.activeWorldTick() - supplyStarted >= budget && decision.shouldAcquire()) {
                 policy.noteExhausted(clientTick, FoodChainPolicy.DEFAULT_EXHAUSTION_COOLDOWN_TICKS);
-                finish(TaskOutcome.PATH_FAILED, "LOCAL_SUPPLY_TIMEOUT");
+                finish(TaskOutcome.PATH_FAILED, localSupply ? "LOCAL_SUPPLY_TIMEOUT" : "FOOD_REPLENISH_BUDGET_REACHED");
                 return;
             }
             tickAcquiring(snapshot, decision, clientTick, targetReserve);
@@ -270,7 +271,7 @@ final class FoodSurvivalCoordinator {
         }
         if (snapshot.owner() != ControlOwner.NONE || snapshot.activeTaskId() != null) return;
         standalone = universalGoal == null || !universalGoal.active();
-        port.partialReserveFloor(standalone ? Math.max(1, minReserve) : Integer.MAX_VALUE);
+        port.partialReserveFloor(standalone ? Math.max(1, minReserve) : Math.max(4, minReserve));
         returning = false;
         tryStartLease(snapshot, clientTick, decision.reason());
     }

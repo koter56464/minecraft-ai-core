@@ -3,6 +3,7 @@ package dev.mcaicore.fabric;
 import dev.mcaicore.research.baritone.BaritoneWorldView;
 import dev.mcaicore.research.blast.BlastWorldView;
 import dev.mcaicore.research.reachability.ReachabilityWorldView.ToolTier;
+import it.unimi.dsi.fastutil.longs.Long2ByteOpenHashMap;
 import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.core.BlockPos;
@@ -20,7 +21,7 @@ final class ShadowTerrain implements BlastWorldView {
     final class RouteView implements BaritoneWorldView {
         public boolean isLoaded(int x,int y,int z) { return ShadowTerrain.this.isLoaded(x,y,z); }
         public boolean isWithinTravelBounds(int x,int y,int z) { return ShadowTerrain.this.isWithinTravelBounds(x,y,z); }
-        public boolean isProtected(int x,int y,int z) { return ShadowTerrain.this.isProtected(x,y,z); }
+        public boolean isProtected(int x,int y,int z) { return ShadowTerrain.this.isProtectedForTravel(x,y,z); }
         public boolean isUnmodeledInteractiveBlock(int x,int y,int z) {
             return ShadowTerrain.this.isUnmodeledInteractiveBlock(x,y,z);
         }
@@ -55,6 +56,8 @@ final class ShadowTerrain implements BlastWorldView {
     private static final Timeout TIMEOUT = new Timeout();
     private record Cell(BlockState state, VoxelShape shape, boolean safe, int type) {}
     private final Long2ObjectOpenHashMap<Cell> cells = new Long2ObjectOpenHashMap<>(128);
+    private final Long2ByteOpenHashMap travelProtectCache = new Long2ByteOpenHashMap(128);
+    private final Long2ByteOpenHashMap harvestProtectCache = new Long2ByteOpenHashMap(64);
     private final ClientLevel level;
     private final ClientWorldProtection policy;
     private final WorldKnowledgeStore knowledge;
@@ -109,16 +112,31 @@ final class ShadowTerrain implements BlastWorldView {
     }
     public boolean isWithinBounds(int x,int y,int z) { return isWithinTravelBounds(x,y,z); }
     public boolean isProtectedForTravel(int x,int y,int z) {
-        var p=new BlockPos(x,y,z);
-        return !isLoaded(x,y,z) || knowledge.isInsideProtectedZone(dimension,p) || policy.isProtectedForTravel(p);
+        if (!isLoaded(x,y,z)) return true;
+        long key = BlockPos.asLong(x,y,z);
+        byte cached = travelProtectCache.get(key);
+        if (cached != 0) return cached == 2;
+        var p = new BlockPos(x,y,z);
+        boolean prot = (knowledge != null && knowledge.isInsideProtectedZone(dimension,p))
+                || policy.isProtectedForTravel(p);
+        travelProtectCache.put(key, (byte) (prot ? 2 : 1));
+        return prot;
     }
     public boolean isProtected(int x,int y,int z) {
-        return !isLoaded(x,y,z) || policy.previewHarvestTarget(new BlockPos(x,y,z),true).protectedCell();
+        if (!isLoaded(x,y,z)) return true;
+        long key = BlockPos.asLong(x,y,z);
+        byte cached = harvestProtectCache.get(key);
+        if (cached != 0) return cached == 2;
+        boolean prot = policy.previewHarvestTarget(new BlockPos(x,y,z),true).protectedCell();
+        harvestProtectCache.put(key, (byte) (prot ? 2 : 1));
+        return prot;
     }
     public boolean isBlastResistant(int x,int y,int z) {
         var c=cell(x,y,z);
-        return c!=null && (c.state.getBlock().getExplosionResistance()>=1200 || !c.state.getFluidState().isEmpty()
-                || isProtected(x,y,z));
+        if (c == null) return false;
+        if (c.type == OCCLUDER_NONE && c.state.getFluidState().isEmpty()) return false;
+        if (c.state.getBlock().getExplosionResistance() >= 1200 || !c.state.getFluidState().isEmpty()) return true;
+        return knowledge != null && knowledge.isInsideProtectedZone(dimension, new BlockPos(x,y,z));
     }
     public boolean isUnmodeledInteractiveBlock(int x,int y,int z) {
         var c=cell(x,y,z);

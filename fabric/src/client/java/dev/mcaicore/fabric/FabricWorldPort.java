@@ -652,8 +652,23 @@ public final class FabricWorldPort implements GuardPort {
             case EAT_FOOD -> attemptEatFromHotbar();
             case RETREAT_TO_SAFE_ANCHOR, ESCAPE_LAVA, RETREAT -> {
                 boolean activeSurvivalGuard = plan.mode() == GuardMode.ACTIVE;
-                if (activeSurvivalGuard && "HOSTILE_THREAT".equals(plan.reason())) {
+                if (activeSurvivalGuard && ("HOSTILE_THREAT".equals(plan.reason())
+                        || (hasHostileThreat() && !safeFromThreats(client.player.blockPosition())))) {
                     respondToHostiles();
+                    break;
+                }
+                if (activeSurvivalGuard && "LOW_HEALTH".equals(plan.reason())
+                        && isAtVerifiedHome()
+                        && (!hasHostileThreat() || safeFromThreats(client.player.blockPosition()))) {
+                    // Already arrived at safe HOME anchor; hold quietly while vanilla natural regeneration
+                    // restores health (never trip alertNoSafeRoute with requireMovement=true at HOME).
+                    if (guardRouteIssued) {
+                        cancelBaritoneRoute("low_health_holding_at_home");
+                        guardRouteIssued = false;
+                        retreatRouteActive = false;
+                        guardRouteDestination = null;
+                    }
+                    airSearchFailed = false;
                     break;
                 }
                 if (guardRouteIssued || (activeSurvivalGuard && airSearchFailed)) break;
