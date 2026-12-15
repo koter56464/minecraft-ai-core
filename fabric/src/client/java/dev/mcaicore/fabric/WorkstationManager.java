@@ -298,12 +298,24 @@ final class WorkstationManager {
         // below the table, ascend out of the pocket instead of discarding the table!
         if (!nativeNav.isActive() && client.player != null) {
             List<Point> candidateCells = approachCellsFor.apply(tablePos);
+            // interactionGoals applies the step-local radius before the graph
+            // search. Use the existing verified return scope once, just as on
+            // GOAL_OUTSIDE_TRAVEL_BOUNDS. An empty list is not proof of a wall.
+            if (candidateCells.isEmpty() && !returningToVerifiedTable && tablePos.equals(verifiedTable)
+                    && world.recordedHome() != null && ownsPlacedTable(tablePos)
+                    && canRevisitVerifiedTable()) {
+                returningToVerifiedTable = true;
+                candidateCells = approachCellsFor.apply(tablePos);
+                log.info("MCAICORE workstation_return_probe table={} goals={}", tablePos, candidateCells.size());
+                if (candidateCells.isEmpty()) returningToVerifiedTable = false;
+            }
             var reach = LocalReachabilityFilter.classify(client, client.player.blockPosition(), candidateCells,
                     false,
                     p -> ExecutionBounds.contains(world.recordedHome(), p),
                     protection::isProtectedForTravel);
             if (reach == LocalReachabilityFilter.Verdict.PROVEN_SEALED_TARGET_POCKET) {
-                log.info("MCAICORE crafting_table_sealed_pocket pos={} verdict={}", tablePos, reach);
+                log.info("MCAICORE crafting_table_no_approach pos={} verdict={}", tablePos,
+                        candidateCells.isEmpty() ? "NO_VALID_STANCE" : reach);
                 returningToVerifiedTable = false;
                 unreachableTables.add(tablePos);
                 tablePos = null;
