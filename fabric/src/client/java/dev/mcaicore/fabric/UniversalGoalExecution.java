@@ -2757,16 +2757,21 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
                         "PICKUP_OUTSIDE_TRAVEL_BOUNDS", world.recordedHome(), item.blockPosition()));
             }
             BlockPos departure = client.player.blockPosition();
-            // A linked drop in a one-high recess has no standing cell yet.
-            // Reuse the verified excavation step, never a drop or a jump.
-            // Each further step requires actual arrival and a shorter distance.
+            Point playerCell = toPoint(departure);
+            // A linked drop in a one-high recess has no usable standing cell yet — either goals is
+            // empty or it degenerates to playerCell alone (where Baritone's GoalBlock(playerCell)
+            // immediately completes as a no-op if the player stopped on the cell boundary).
+            // Reuse the verified monotonic excavation step, never a drop or a jump.
             BlockPos drop = item.blockPosition();
-            if (goals.isEmpty() && isOre(source) && !pending.recoveryOutstanding()
-                    && item.onGround() && !item.isInWater() && drop.getY() == departure.getY()
+            boolean dropCeilingSolid = isLoaded(drop)
+                    && !client.level.getBlockState(drop.above()).getCollisionShape(client.level, drop.above()).isEmpty();
+            if (PickupTerrain.shouldOpenRecessContact(
+                        goals, playerCell, touching, drop.getY() == departure.getY(), dropCeilingSolid, pending.excavations)
+                    && isOre(source) && !pending.recoveryOutstanding()
+                    && item.onGround() && !item.isInWater()
                     && departure.distSqr(drop) <= 16 && !world.hasHostileThreat()
                     && isLoaded(drop) && ExecutionBounds.contains(world.recordedHome(), drop)
                     && !protection.isProtectedForTravel(drop) && world.validateHomeGround(drop, true) == null
-                    && !client.level.getBlockState(drop.above()).getCollisionShape(client.level, drop.above()).isEmpty()
                     && startExcavation(source, tick, drop)) {
                 pending.recoveringAt(excavationLanding);
                 log.info("MCAICORE pickup_open_contact drop={} landing={}", drop, excavationLanding);
@@ -2795,7 +2800,6 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
             goals = descentPlan.kind() == PickupDescentPolicy.PlanKind.SAME_LEVEL
                     ? goals.stream().filter(p -> p.y() >= departure.getY() - 1).toList()
                     : List.of(toPoint(descentPlan.landingCell()));
-            Point playerCell = toPoint(departure);
             List<Point> navGoals = goals.size() > 1
                     ? goals.stream().filter(g -> !g.equals(playerCell)).toList()
                     : goals;
@@ -2847,7 +2851,9 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
             return StepTickResult.RUNNING;
         }
         // Only excavate for same-level blocked drops (never horizontal dy=0 pacing on an upper platform!).
-        if (isOre(source) && pending.excavations < 1 && item.distanceToSqr(client.player) <= 16
+        if (isOre(source) && !pending.recoveryOutstanding()
+                && pending.excavations < PickupTerrain.MAX_RECESS_EXCAVATIONS
+                && item.distanceToSqr(client.player) <= 16
                 && item.blockPosition().getY() >= client.player.blockPosition().getY() - 1
                 && startExcavation(source, tick, item.blockPosition())) {
             pending.recoveringAt(excavationLanding);

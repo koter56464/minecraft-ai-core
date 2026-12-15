@@ -20,7 +20,32 @@ import net.minecraft.world.phys.AABB;
 
 /** Client-side candidate geometry only. Baritone plans and executes the actual path. */
 final class PickupTerrain {
+    /** Monotonic single-block recess excavations toward a drop within 4 blocks (strictly decreasing digDistance). */
+    static final int MAX_RECESS_EXCAVATIONS = 4;
+
     private PickupTerrain() {}
+
+    /**
+     * Returns true when a same-level drop under a solid ceiling cannot be approached via Baritone
+     * because either no standing cell exists ({@code goals.isEmpty()}) or the only candidate is the
+     * player's current cell ({@code GoalBlock(playerCell)} is a guaranteed Baritone no-op when the
+     * player stopped on the cell edge without yet touching the drop).
+     */
+    static boolean shouldOpenRecessContact(
+            List<Point> goals,
+            Point playerCell,
+            boolean touching,
+            boolean sameLevel,
+            boolean dropCeilingSolid,
+            int excavations) {
+        if (touching || !sameLevel || !dropCeilingSolid || excavations >= MAX_RECESS_EXCAVATIONS) {
+            return false;
+        }
+        if (goals == null || goals.isEmpty()) {
+            return true;
+        }
+        return goals.size() == 1 && playerCell != null && goals.getFirst().equals(playerCell);
+    }
 
     static boolean dryClear(Minecraft client, Point p) {
         BlockPos bp = blockPos(p);
