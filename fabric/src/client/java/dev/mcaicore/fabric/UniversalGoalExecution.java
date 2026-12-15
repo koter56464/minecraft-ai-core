@@ -70,7 +70,6 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
     private static final int PICKUP_EVIDENCE_TICKS = 160;
     private static final int TABLE_SCAN_RADIUS = 16;
     private static final int MAX_EXPLORE_LEGS = 24;
-    private static final int MAX_HOME_DISTANCE = ExecutionBounds.RADIUS;
     private static final int MAX_EXCAVATION_LEGS = 120;
     private static final int MAX_FAILED_APPROACHES = 6;
     private static final int CLUSTER_DROP_BATCH_CAP = 12;
@@ -809,7 +808,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         for (ChunkPos chunk : chunks) {
             var goals = new ArrayList<Point>();
             BlockPos center = chunk.getMiddleBlockPosition(player.getY());
-            if (home != null && horizontalDistanceSq(home, center) > MAX_HOME_DISTANCE * MAX_HOME_DISTANCE) continue;
+            if (!ExecutionBounds.contains(home, center)) continue;
             for (int dx = -4; dx <= 4; dx += 4) {
                 for (int dz = -4; dz <= 4; dz += 4) {
                     BlockPos column = center.offset(dx, 0, dz);
@@ -1345,10 +1344,12 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
                         } else {
                             if (nativeNav.fatalFailure() != null) return StepTickResult.failed(nativeNav.fatalFailure());
                             if (!client.player.onGround() && !client.player.isInWater()) return StepTickResult.RUNNING;
-                            if (rejectedBoundary != null) return StepTickResult.failed(ExecutionBounds.reject(
-                                    "PICKUP_OUTSIDE_HOME_RADIUS", world.recordedHome(), rejectedBoundary));
+                            // An out-of-range block disqualifies that block alone. Exhaust
+                            // permitted local alternatives before reporting the boundary.
                             if (ore && startExcavation(step.gatherSource(), tick, null)) return StepTickResult.RUNNING;
                             if (!deferred.isEmpty()) return blockedSource(step,tick);
+                            if (rejectedBoundary != null) return StepTickResult.failed(ExecutionBounds.reject(
+                                    "PICKUP_OUTSIDE_HOME_RADIUS", world.recordedHome(), rejectedBoundary));
                             return exploreGatherFrontier(tick);
                         }
                     } else {
@@ -1725,7 +1726,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         if (deferred.size() >= 64) deferred.pollFirstEntry();
         var from = client.player.blockPosition();
         deferred.put(pos, new Deferred(from, accessRevision(from,pos), forbidden));
-        if (!forbidden) blockCooldowns.recordFailure(pos,tick);
+        if (!forbidden && !blockCooldowns.isOnCooldown(pos, tick)) blockCooldowns.recordFailure(pos, tick);
         Flight.plan("goal.defer","pos",pos,"reason",forbidden ? "PROTECTED" : "LOCAL_ROUTE",
                 "deferred",deferred.size(),"cooldowns",blockCooldowns.size());
     }
@@ -1778,7 +1779,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         BlockPos player = client.player.blockPosition();
         BlockPos home = world.recordedHome();
         veinHints.removeIf(pos -> drops.nearUnsafeDrop(pos) || !isLoaded(pos) || !matchesGatherBlock(pos, source)
-                || (home != null && horizontalDistanceSq(pos, home) > MAX_HOME_DISTANCE * MAX_HOME_DISTANCE));
+                || !ExecutionBounds.contains(home, pos));
         if (veinHints.isEmpty() && pickupTarget == null) {
             log.info("MCAICORE autonomy_excavation_no_loaded_vein resource={} player={}",
                     source.itemId(), player.toShortString());
@@ -1817,7 +1818,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
                 BlockPos landing = player.relative(side).offset(0, dy, 0);
                 if (!ExecutionBounds.contains(world.recordedHome(), landing) || excavationVisited.contains(landing) || !withinHorizontalRadius(landing, searchRadius + 8)
                         || (pickupTarget != null && digDistance(landing, pickupTarget) >= digDistance(player, pickupTarget))
-                        || (home != null && horizontalDistanceSq(landing, home) > MAX_HOME_DISTANCE * MAX_HOME_DISTANCE)
+                        || !ExecutionBounds.contains(home, landing)
                         || (isLoaded(landing.below()) && matchesGatherBlock(landing.below(), source))
                         || world.validateHomeGround(landing, true) != null) continue;
                 var cells = new ArrayList<BlockPos>();
