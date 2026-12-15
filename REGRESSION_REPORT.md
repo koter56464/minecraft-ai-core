@@ -1,8 +1,8 @@
 # REGRESSION_REPORT.md — Verification & Regression Status on `63b2d02`
 
 **Tested Branch:** `research/fundamental-core-architecture`  
-**Verified Code HEAD:** `63b2d02be6fdcaf238985de9542a9f73c799a035`  
-**Verified JAR SHA-256:** `3BCCC89C067B3216340654F97154A54C78B5CBDBC3B089DDEB4EEAA96FD3E550` (`fabric/build/libs/mcaicore-0.4.0-dev.jar`)
+**Verified Code HEAD:** `3561ae6e3b9fb84a8737981d3fd840414683e2f0`  
+**Verified JAR SHA-256:** `99E51DD717FC191C7A1542CC5743C30BBFF2D5AF979FC6661C7DF1BE18F50E77` (`fabric/build/libs/mcaicore-0.4.0-dev.jar`)
 
 ---
 
@@ -10,10 +10,10 @@
 
 | Module | Suites | Total | Passed | Skipped | Failures | Errors |
 |---|---:|---:|---:|---:|---:|---:|
-| Root (`core`) | 23 | 227 | **226** | 1 *(pre-existing `StageDPendingTest`)* | 0 | 0 |
+| Root (`core`) | 23 | 228 | **227** | 1 *(pre-existing `StageDPendingTest`)* | 0 | 0 |
 | `research-modules` | 5 | 46 | **46** | 0 | 0 | 0 |
 | `fabric` | 31 | 185 | **185** | 0 | 0 | 0 |
-| **Total** | **59** | **458** | **457** | **1** | **0** | **0** |
+| **Total** | **59** | **459** | **458** | **1** | **0** | **0** |
 
 Zero existing assertions were weakened or disabled. In fact, `GatherDropsTest.stoppedPickupWaitsWithoutRefundingRetriesOrDeclaringTheDropLost` actively caught an overly broad retry relaxation during Stage F, which was immediately reverted in favor of fixing the root `playerCell` geometry bug in `UniversalGoalExecution`.
 
@@ -25,7 +25,8 @@ Zero existing assertions were weakened or disabled. In fact, `GatherDropsTest.st
 |---|---|---|---|
 | **Stage D Execution Layer (12 tests)** | `403ffe2` | **12 / 12 PASS** | Includes `DiamondPickaxeFurnaceGameTest` (previously FAILED on `b50c24a`!). |
 | **Stage E Targeted Pickup (4 tests)** | `2c55086` | **4 / 4 PASS** | `MixedBoundaryGameTest`, `LowCeilingPickupGameTest`, `TerracePickupGameTest`, `PickupReplacementGameTest`. |
-| **Stage E `--preset fast` (31 tests)** | `2c55086` | **31 / 31 PASS** *(23/23 in E2 + 8/8 in E3)* | Single non-deterministic fixture precondition flake on `SpawnHomeRegressionGameTest` in E2 (before any `mcaicore` command ran); passed cleanly in E3 and on `403ffe2`. |
+| **Stage E `--preset fast` (31 tests)** | `3561ae6` | **31 / 31 PASS** *(simultaneous single run, `290.6 s`)* | Full fast suite verified directly on `3561ae6`. |
+| **Known Problematic `NaturalValleyStress` (`7771402`, `ordinary=true`)** | `3561ae6` | **PASS** (`10,162t`, `560.9 s`) | `ironPicks=1, diamondPicks=1, COMPLETED_CONFIRMED` at exact `HOME`, `0` stalls, `0` post-smelt wood trips. |
 | **Post-Stage-F Targeted Regressions** | `9e6cdb9` / `0da0c1f` / `63b2d02` | **PASS** | `CanopyHomeGameTest` (PASS), `CraftingWorkstationGameTest` (PASS), 5-worker suite (`CanopyHome`, `LowCeilingPickup`, `TerracePickup`, `HumanControl`, `CreeperEscape` — **5 / 5 PASS** on `63b2d02`). |
 | **Natural Consistent Baseline (`NaturalDiamondPickaxeGameTest`)** | `63b2d02` | **PASS** (`11,169t`) | `ironPicks=1, diamondPicks=1, COMPLETED_CONFIRMED` at exact `HOME`. |
 | **Natural Ordinary Unseen Missions** | `9e6cdb9`–`63b2d02` | **3 / 4 PASS** | `NaturalUnseenFurnace` PASS, `NaturalUnseenIronPickaxe` PASS, `NaturalUnseenDiamondA` PASS; `NaturalUnseenDiamondB` FAIL (`ENVIRONMENTAL_RECOVERY_TIMEOUT` at step 22). |

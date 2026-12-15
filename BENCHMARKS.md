@@ -8,12 +8,12 @@ All measurements compare `research/fundamental-core-architecture` (`63b2d02`) ag
 
 | Suite | Control (`b50c24a`) | Reconstructed (`63b2d02`) | Delta |
 |---|---:|---:|---|
-| Root core unit tests | 217 passed, 1 skipped | **226 passed, 1 skipped** | +9 contract/experiment tests |
+| Root core unit tests | 217 passed, 1 skipped | **227 passed, 1 skipped** | +10 contract/experiment tests |
 | `research-modules` unit tests | 45 passed | **46 passed** | +1 M3 crater perf benchmark |
 | `fabric` unit tests | 184 passed | **185 passed** | +1 recess contact contract test |
-| **Total unit tests** | **446 passed, 1 skipped** | **457 passed, 1 skipped** | **+11 passed, 0 failures** |
+| **Total unit tests** | **446 passed, 1 skipped** | **458 passed, 1 skipped** | **+12 passed, 0 failures** |
 | Stage D execution-layer GameTests | 11/12 (`DiamondPickaxeFurnace` FAILED in `13-check`) | **12 / 12 PASS** (`160.8 s`, 4 workers) | **+1 critical fix** |
-| Stage E `--preset fast` (31 GameTests) | Partial / unverified on final HEAD | **31 / 31 verified PASS** (`2c55086`, 1 pre-command fixture flake documented) | Full fast coverage |
+| Stage E `--preset fast` (31 GameTests) | Partial / unverified on final HEAD | **31 / 31 simultaneous PASS** (`3561ae6`, `290.6 s`) | Full single-run fast coverage |
 | 5-worker parallel stress test (5 tests) | Untested (capped at 4) | **5 / 5 PASS** (`85.9 s`, `peakRSS = 5,251 MB`) | Verified feasible |
 
 ---
@@ -26,6 +26,7 @@ All measurements compare `research/fundamental-core-architecture` (`63b2d02`) ag
 | **Unseen `iron_pickaxe`** (`9182736451`, `ordinary=true`) | Untested | **PASS** (`9e6cdb9`) | `~2,452t` (`152.8s`) | low | 0 | **0** |
 | **Consistent `diamond_pickaxe`** (`5567601237584859178`, `ordinary=false`) | Partial | **PASS** (`63b2d02`) | `11,169t` (`589.1s`) | 12 | 1 | **0** |
 | **Unseen `diamond_pickaxe`** (`2468013579`, `ordinary=true`) | `0/8` baseline | **PASS** (`63b2d02`) | `10,960t` (`593.7s`) | 9 | 0 | **0** |
+| **Known Problematic `diamond_pickaxe`** (`7771402`, `ordinary=true`) | `0/8` baseline (`07-natural/w3`) | **PASS** (`3561ae6`) | `10,162t` (`560.9s`) | 22 | 0 | **0** |
 | **Unseen `diamond_pickaxe` B** (`8642097531`, `ordinary=true`) | `0/8` baseline | FAIL (`ENVIRONMENTAL_RECOVERY_TIMEOUT`, reached `Gather 3x diamond` w/ `ironPicks=1`) | `13,687t` (`842.1s`) | 33 | 0 | **0** |
 | **Known 6 problematic seeds** (`diamond_pickaxe`, `ordinary=true`) | `0/8` (early death/livelock/cliff/Y=18) | `0/6` full pass on final single-shot; **deep milestone progression**: `2026121401` reached `2/3 diamonds @ Y=2`, `4242424242` reached `ironPicks=1 + Gather diamond`, `3241517` & `7771402` smelted `3 iron_ingot` | 20t–11,651t | 0–57 | 0 | **0** |
 
@@ -46,6 +47,7 @@ Target budget: **`< 1.500 ms`** per client tick (`p99`).
 | `NaturalForestSeedStress` (`63b2d02/w1`) | 6,074 | `0.060 / 0.204 / 0.333` | `0.017 / 0.053 / 0.100` | **`0.077 / 0.253 / 0.422`** | 5.518 | 1,962 |
 | `NaturalUnseenDiamondA` (`63b2d02/w2`, PASS) | 11,040 | `0.047 / 0.127 / 0.260` | `0.013 / 0.041 / 0.086` | **`0.060 / 0.162 / 0.320`** | 6.984 | 1,954 |
 | `NaturalUnseenDiamondB` (`63b2d02/w3`) | 13,765 | `0.050 / 0.127 / 0.224` | `0.012 / 0.038 / 0.075` | **`0.063 / 0.159 / 0.284`** | 12.254 | 2,220 |
+| `NaturalValleyStress` (`3561ae6/w3`, PASS) | 10,231 | `0.048 / 0.094 / 0.185` | `0.013 / 0.032 / 0.063` | **`0.061 / 0.124 / 0.218`** | 3.531 | 1,948 |
 | `NaturalUnseenIronPickaxe` (`9e6cdb9/w2`, PASS) | 2,452 | `0.061 / 0.141 / 0.241` | `0.016 / 0.054 / 0.110` | **`0.078 / 0.193 / 0.319`** | 2.260 | 1,692 |
 | `NaturalUnseenFurnace` (`0da0c1f/w1`, PASS) | 1,735 | `0.075 / 0.215 / 0.350` | `0.019 / 0.064 / 0.112` | **`0.095 / 0.267 / 0.436`** | 5.111 | 1,614 |
 
