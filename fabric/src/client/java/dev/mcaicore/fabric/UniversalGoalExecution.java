@@ -1437,12 +1437,21 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
                             // An out-of-range block disqualifies that block alone. Exhaust
                             // permitted local alternatives before reporting the boundary.
                             if (ore && startExcavation(step.gatherSource(), tick, null)) return StepTickResult.RUNNING;
-                            if (!ore && world.recordedHome() != null
-                                    && client.player.blockPosition().distSqr(world.recordedHome()) > 16
-                                    && startExcavation(step.gatherSource(), tick, world.recordedHome())) {
-                                log.info("MCAICORE gather_pocket_escape item={} player={} home={}",
-                                        step.outputItem(), client.player.blockPosition(), world.recordedHome());
-                                return StepTickResult.RUNNING;
+                            if (!ore && world.recordedHome() != null && world.hasUsablePickaxe()) {
+                                BlockPos playerPos = client.player.blockPosition();
+                                BlockPos homePos = world.recordedHome();
+                                boolean undergroundOrTrapped = playerPos.getY() < homePos.getY() - 2
+                                        || LocalReachabilityFilter.classify(client, playerPos,
+                                                List.of(toPoint(homePos)), true,
+                                                p -> ExecutionBounds.contains(homePos, p),
+                                                protection::isProtectedForTravel)
+                                                == LocalReachabilityFilter.Verdict.PROVEN_TRAPPED_PLAYER_POCKET;
+                                if (undergroundOrTrapped && playerPos.distSqr(homePos) > 16
+                                        && startExcavation(step.gatherSource(), tick, homePos)) {
+                                    log.info("MCAICORE gather_pocket_escape item={} player={} home={}",
+                                            step.outputItem(), playerPos, homePos);
+                                    return StepTickResult.RUNNING;
+                                }
                             }
                             if (!deferred.isEmpty()) return blockedSource(step,tick);
                             if (rejectedBoundary != null && isLoaded(rejectedBoundary)
@@ -2011,7 +2020,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
                 }
             }
             log.info("MCAICORE autonomy_excavation_no_safe_step resource={} player={} candidates={}",
-                    source.itemId(), player.toShortString(), veinHints.size());
+                    source == null ? "escape" : source.itemId(), player.toShortString(), veinHints.size());
             return false;
         }
         Flight.plan("goal.excavation", "sourceCategory", "UNFILTERED_ORE_HINT", "leg", excavationLegs);
@@ -2023,8 +2032,8 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         excavationLegs++;
         if (excavationLegs == 1 || excavationLegs % 10 == 0) {
             log.info("MCAICORE autonomy_excavation resource={} leg={} player={} landing={} hint={}",
-                    source.itemId(), excavationLegs, player.toShortString(), candidate.toShortString(),
-                    hints.getFirst().toShortString());
+                    source == null ? "escape" : source.itemId(), excavationLegs, player.toShortString(),
+                    candidate.toShortString(), hints.getFirst().toShortString());
         }
         return true;
     }

@@ -292,6 +292,7 @@ final class WorkstationManager {
                 return StepTickResult.RUNNING;
             }
             if (reach == LocalReachabilityFilter.Verdict.PROVEN_TRAPPED_PLAYER_POCKET
+                    && tablePos.getY() > client.player.getBlockY() + 1 && world.hasUsablePickaxe()
                     && tryAscendTowardTable != null && tryAscendTowardTable.test(tablePos)) {
                 log.info("MCAICORE crafting_table_pocket_escape pos={} player={}",
                         tablePos, client.player.blockPosition());
@@ -310,6 +311,7 @@ final class WorkstationManager {
         }
         if (("CALC_FAILED".equals(fail) || "STALLED".equals(fail))
                 && client.player != null && tablePos.getY() > client.player.getBlockY() + 1
+                && world.hasUsablePickaxe()
                 && tryAscendTowardTable != null && tryAscendTowardTable.test(tablePos)) {
             log.info("MCAICORE crafting_table_ascend_escape pos={} player={}",
                     tablePos, client.player.blockPosition());
