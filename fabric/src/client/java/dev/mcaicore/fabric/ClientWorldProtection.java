@@ -57,6 +57,14 @@ final class ClientWorldProtection {
     private final Minecraft client;
     private final WorldKnowledgeStore knowledge;
     private final java.util.Map<BlockPos, java.lang.ref.WeakReference<BlockEntity>> botPlacedStations = new java.util.LinkedHashMap<>();
+    private final java.util.Map<BlockPos, ProtectionPolicy.Verdict> tickVerdictCache = new java.util.HashMap<>(64);
+    private long tickCacheGameTime = Long.MIN_VALUE;
+    private long tickCacheProtectionRev = Long.MIN_VALUE;
+    private net.minecraft.world.level.Level tickCacheLevel;
+    private BlockPos tickRegionCenter;
+    private boolean tickRegionHasVillageEntities;
+    private boolean tickRegionHasDecorEntities;
+    private boolean tickRegionHasBlockEntities;
     private BlockPos cachedHarvestPos;
     private boolean cachedHarvestEnabled;
     private long cachedHarvestTick = Long.MIN_VALUE;
@@ -231,58 +239,121 @@ final class ClientWorldProtection {
         if (inUserZone) return new ProtectionPolicy.Verdict(true, "USER_PROTECTED_ZONE", 100.0);
         if (!structureProtectionEnabled) return ProtectionPolicy.Verdict.SAFE;
 
+        long now = client.level.getGameTime();
+        long rev = protectionRevision();
+        if (now != tickCacheGameTime || rev != tickCacheProtectionRev || client.level != tickCacheLevel) {
+            tickVerdictCache.clear();
+            tickCacheGameTime = now;
+            tickCacheProtectionRev = rev;
+            tickCacheLevel = client.level;
+            tickRegionCenter = null;
+        }
+        if (!remember) {
+            ProtectionPolicy.Verdict cached = tickVerdictCache.get(target);
+            if (cached != null) return cached;
+        } else {
+            ProtectionPolicy.Verdict cached = tickVerdictCache.get(target);
+            if (cached != null && !cached.protectedCell()) return cached;
+        }
+
+        // Per-tick regional pre-check: if zero villagers/golems/decor/block-entities exist within
+        // 24 blocks of the player on this exact tick, skip redundant entity/BE scans for nearby targets.
+        if (tickRegionCenter == null && client.player != null) {
+            BlockPos pPos = client.player.blockPosition();
+            tickRegionCenter = pPos.immutable();
+            AABB wideVillage = new AABB(
+                    pPos.getX() - 24, pPos.getY() - 12, pPos.getZ() - 24,
+                    pPos.getX() + 25, pPos.getY() + 12, pPos.getZ() + 25);
+            tickRegionHasVillageEntities = !client.level.getEntitiesOfClass(Entity.class, wideVillage,
+                    e -> e.isAlive() && (e instanceof AbstractVillager || e instanceof IronGolem)).isEmpty();
+            AABB wideDecor = new AABB(
+                    pPos.getX() - 20, pPos.getY() - 10, pPos.getZ() - 20,
+                    pPos.getX() + 21, pPos.getY() + 10, pPos.getZ() + 21);
+            tickRegionHasDecorEntities = !client.level.getEntitiesOfClass(Entity.class, wideDecor,
+                    e -> e.isAlive() && (e instanceof ArmorStand || e instanceof ItemFrame
+                            || e instanceof Painting || (e instanceof TamableAnimal pet && pet.isTame()))).isEmpty();
+            boolean anyBe = false;
+            int pcx = SectionPos.blockToSectionCoord(pPos.getX());
+            int pcz = SectionPos.blockToSectionCoord(pPos.getZ());
+            for (int cx = pcx - 1; cx <= pcx + 1 && !anyBe; cx++) {
+                for (int cz = pcz - 1; cz <= pcz + 1 && !anyBe; cz++) {
+                    LevelChunk chunk = client.level.getChunkSource().getChunkNow(cx, cz);
+                    if (chunk != null && !chunk.getBlockEntities().isEmpty()) anyBe = true;
+                }
+            }
+            tickRegionHasBlockEntities = anyBe;
+        }
+        boolean insideFastRegion = tickRegionCenter != null
+                && Math.abs(target.getX() - tickRegionCenter.getX()) <= 11
+                && Math.abs(target.getY() - tickRegionCenter.getY()) <= 5
+                && Math.abs(target.getZ() - tickRegionCenter.getZ()) <= 11;
+
         int storageBe = 0;
         int utilityBe = 0;
-        int centerChunkX = SectionPos.blockToSectionCoord(target.getX());
-        int centerChunkZ = SectionPos.blockToSectionCoord(target.getZ());
-        for (int cx = centerChunkX - 1; cx <= centerChunkX + 1; cx++) {
-            for (int cz = centerChunkZ - 1; cz <= centerChunkZ + 1; cz++) {
-                LevelChunk chunk = client.level.getChunkSource().getChunkNow(cx, cz);
-                if (chunk == null) continue;
-                for (var entry : chunk.getBlockEntities().entrySet()) {
-                    BlockPos bePos = entry.getKey();
-                    if (ownsFurnace(bePos)) continue;
-                    double distSq = bePos.distSqr(target);
-                    if (distSq > UTILITY_PROTECT_RADIUS_SQ) continue;
-                    BlockEntity be = entry.getValue();
-                    if (isStorageBlockEntity(be)) {
-                        if (distSq <= STORAGE_PROTECT_RADIUS_SQ) storageBe++;
-                        if (remember && knowledge != null) knowledge.rememberStorage(dim, bePos);
-                    } else if (isUtilityBlockEntity(be)) {
-                        utilityBe++;
-                        if (remember && knowledge != null && be instanceof AbstractFurnaceBlockEntity) {
-                            knowledge.rememberFurnace(dim, bePos);
+        if (!insideFastRegion || tickRegionHasBlockEntities) {
+            int centerChunkX = SectionPos.blockToSectionCoord(target.getX());
+            int centerChunkZ = SectionPos.blockToSectionCoord(target.getZ());
+            for (int cx = centerChunkX - 1; cx <= centerChunkX + 1; cx++) {
+                for (int cz = centerChunkZ - 1; cz <= centerChunkZ + 1; cz++) {
+                    LevelChunk chunk = client.level.getChunkSource().getChunkNow(cx, cz);
+                    if (chunk == null || chunk.getBlockEntities().isEmpty()) continue;
+                    for (var entry : chunk.getBlockEntities().entrySet()) {
+                        BlockPos bePos = entry.getKey();
+                        if (ownsFurnace(bePos)) continue;
+                        double distSq = bePos.distSqr(target);
+                        if (distSq > UTILITY_PROTECT_RADIUS_SQ) continue;
+                        BlockEntity be = entry.getValue();
+                        if (isStorageBlockEntity(be)) {
+                            if (distSq <= STORAGE_PROTECT_RADIUS_SQ) storageBe++;
+                            if (remember && knowledge != null) knowledge.rememberStorage(dim, bePos);
+                        } else if (isUtilityBlockEntity(be)) {
+                            utilityBe++;
+                            if (remember && knowledge != null && be instanceof AbstractFurnaceBlockEntity) {
+                                knowledge.rememberFurnace(dim, bePos);
+                            }
                         }
                     }
                 }
             }
         }
 
-        AABB villageBox = new AABB(
-                target.getX() - VILLAGE_ENTITY_RADIUS, target.getY() - 6, target.getZ() - VILLAGE_ENTITY_RADIUS,
-                target.getX() + VILLAGE_ENTITY_RADIUS + 1, target.getY() + 6, target.getZ() + VILLAGE_ENTITY_RADIUS + 1);
-        int villagersOrGolems = client.level.getEntitiesOfClass(Entity.class, villageBox,
-                e -> e.isAlive() && (e instanceof AbstractVillager || e instanceof IronGolem)).size();
+        int villagersOrGolems = 0;
+        if (!insideFastRegion || tickRegionHasVillageEntities) {
+            AABB villageBox = new AABB(
+                    target.getX() - VILLAGE_ENTITY_RADIUS, target.getY() - 6, target.getZ() - VILLAGE_ENTITY_RADIUS,
+                    target.getX() + VILLAGE_ENTITY_RADIUS + 1, target.getY() + 6, target.getZ() + VILLAGE_ENTITY_RADIUS + 1);
+            villagersOrGolems = client.level.getEntitiesOfClass(Entity.class, villageBox,
+                    e -> e.isAlive() && (e instanceof AbstractVillager || e instanceof IronGolem)).size();
+        }
 
-        AABB decorBox = new AABB(
-                target.getX() - DECOR_ENTITY_RADIUS, target.getY() - 4, target.getZ() - DECOR_ENTITY_RADIUS,
-                target.getX() + DECOR_ENTITY_RADIUS + 1, target.getY() + 4, target.getZ() + DECOR_ENTITY_RADIUS + 1);
-        int decorEntities = client.level.getEntitiesOfClass(Entity.class, decorBox,
-                e -> e.isAlive() && (e instanceof ArmorStand || e instanceof ItemFrame
-                        || e instanceof Painting || (e instanceof TamableAnimal pet && pet.isTame()))).size();
+        int decorEntities = 0;
+        if (!insideFastRegion || tickRegionHasDecorEntities) {
+            AABB decorBox = new AABB(
+                    target.getX() - DECOR_ENTITY_RADIUS, target.getY() - 4, target.getZ() - DECOR_ENTITY_RADIUS,
+                    target.getX() + DECOR_ENTITY_RADIUS + 1, target.getY() + 4, target.getZ() + DECOR_ENTITY_RADIUS + 1);
+            decorEntities = client.level.getEntitiesOfClass(Entity.class, decorBox,
+                    e -> e.isAlive() && (e instanceof ArmorStand || e instanceof ItemFrame
+                            || e instanceof Painting || (e instanceof TamableAnimal pet && pet.isTame()))).size();
+        }
 
         boolean beehiveAdjacent = false;
         int doorsOrGlass = 0;
         int craftedBlocks = 0;
         int lightFixtures = 0;
 
+        int tx = target.getX(), ty = target.getY(), tz = target.getZ();
+        BlockPos.MutableBlockPos probe = new BlockPos.MutableBlockPos();
         for (int dx = -3; dx <= 3; dx++) {
-            for (int dy = -1; dy <= 2; dy++) {
-                for (int dz = -3; dz <= 3; dz++) {
-                    BlockPos probe = target.offset(dx, dy, dz);
-                    if (!isChunkLoaded(probe)) continue;
+            int px = tx + dx;
+            for (int dz = -3; dz <= 3; dz++) {
+                int pz = tz + dz;
+                if (!client.level.getChunkSource().hasChunk(SectionPos.blockToSectionCoord(px), SectionPos.blockToSectionCoord(pz))) {
+                    continue;
+                }
+                for (int dy = -1; dy <= 2; dy++) {
+                    probe.set(px, ty + dy, pz);
                     BlockState state = client.level.getBlockState(probe);
-                    if (state.isAir()) continue;
+                    if (isNaturalNonStructureBlock(state)) continue;
                     if (state.is(BlockTags.BEEHIVES) && Math.abs(dx) <= 2 && Math.abs(dy) <= 2 && Math.abs(dz) <= 2) {
                         beehiveAdjacent = true;
                     }
@@ -290,7 +361,7 @@ final class ClientWorldProtection {
                         utilityBe++;
                     }
                     if (state.is(Blocks.CRAFTING_TABLE)) {
-                        if (remember && knowledge != null) knowledge.rememberCraftingTable(dim, probe);
+                        if (remember && knowledge != null) knowledge.rememberCraftingTable(dim, probe.immutable());
                         // Don't treat a lone player-placed crafting table as a village, count as crafted feature.
                         craftedBlocks++;
                     } else if (isDoorOrGlass(state)) {
@@ -304,7 +375,7 @@ final class ClientWorldProtection {
             }
         }
 
-        return ProtectionPolicy.evaluate(new ProtectionPolicy.Observation(
+        ProtectionPolicy.Verdict verdict = ProtectionPolicy.evaluate(new ProtectionPolicy.Observation(
                 false,
                 inUserZone,
                 beehiveAdjacent,
@@ -315,6 +386,19 @@ final class ClientWorldProtection {
                 doorsOrGlass,
                 craftedBlocks,
                 lightFixtures));
+        if (tickVerdictCache.size() < 256) {
+            tickVerdictCache.put(target.immutable(), verdict);
+        }
+        return verdict;
+    }
+
+    private static boolean isNaturalNonStructureBlock(BlockState state) {
+        return state.isAir()
+                || state.is(Blocks.STONE) || state.is(Blocks.DEEPSLATE)
+                || state.is(Blocks.DIRT) || state.is(Blocks.GRASS_BLOCK)
+                || state.is(Blocks.ANDESITE) || state.is(Blocks.DIORITE) || state.is(Blocks.GRANITE)
+                || state.is(Blocks.TUFF) || state.is(Blocks.GRAVEL) || state.is(Blocks.SAND)
+                || state.is(Blocks.BEDROCK) || state.is(Blocks.WATER) || state.is(Blocks.LAVA);
     }
 
     private boolean isChunkLoaded(BlockPos pos) {

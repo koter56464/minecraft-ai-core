@@ -2202,17 +2202,14 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
             if (world.validateHomeGround(player, true) != null) return false;
             int projectedTrail = loopTrail.estimateReturnDistance(toWaypoint(home), toWaypoint(player)) + 2;
             int projectedDepth = Math.max(0, home.getY() - candidate.getY());
-            var projectedBudget = MiningBudget.estimate(
-                    source != null ? source.requiredPickaxeTier() : ItemRecipe.ToolTier.STONE,
-                    1, source != null && isOre(source), searchRadius, projectedTrail, projectedDepth,
-                    totalUsablePickaxeCuts(), totalUsablePickaxeCuts(),
-                    client.player.getFoodData().getFoodLevel(), configSupplier.get().autoEatFoodThreshold(),
-                    FoodPolicy.calculateCleanFoodScore(world.collectPlayerFoodCandidates()),
-                    client.player.getFoodData().getSaturationLevel());
-            if (projectedBudget.missingExitFood()) {
+            // Check actual return food above the sprint floor (6), without adding a new surface search radius.
+            int returnFood = Math.ceilDiv(projectedTrail + 3 * projectedDepth, 40);
+            int availableReturnFood = Math.max(0, client.player.getFoodData().getFoodLevel() - 6)
+                    + FoodPolicy.calculateCleanFoodScore(world.collectPlayerFoodCandidates());
+            if (returnFood > 0 && availableReturnFood < returnFood) {
                 recordPrimaryStepFailure("INSUFFICIENT_RETURN_FOOD");
-                log.info("MCAICORE autonomy_excavation_descent_blocked reason=INSUFFICIENT_RETURN_FOOD depth={} food={}",
-                        projectedDepth, client.player.getFoodData().getFoodLevel());
+                log.info("MCAICORE autonomy_excavation_descent_blocked reason=INSUFFICIENT_RETURN_FOOD depth={} food={} avail={} need={}",
+                        projectedDepth, client.player.getFoodData().getFoodLevel(), availableReturnFood, returnFood);
                 return false;
             }
         }
