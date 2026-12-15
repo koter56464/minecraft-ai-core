@@ -207,6 +207,9 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
     private final LoopErasedTrail loopTrail = LoopErasedTrail.standardHomeTrail();
     private final ArrayDeque<BlockPos> returnWaypoints = new ArrayDeque<>();
     private Point homeDestination;
+    private BlockPos stabilizationOrigin;
+    private boolean surveyingHome;
+    private int surveyedStances;
     private boolean explorationLegActive;
     private C4HomeArrival homeArrival = new C4HomeArrival();
     private boolean directHomeRouteFailed;
@@ -482,6 +485,8 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         if (tokenSupplier.get() == null) return StepTickResult.failed("NO_ACTIVE_TOKEN");
         if (homeTravelAllowed(player) && world.recordMissionHome(player)) {
             if (nativeNav.isActive()) nativeNav.cancelHard("HOME_RECORDED");
+            homeDestination = null;
+            surveyingHome = false;
             log.info("MCAICORE autonomy_home_recorded at={}", player.toShortString());
             return StepTickResult.COMPLETED;
         }
@@ -489,7 +494,9 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         if (tick - homeStarted > 320) return StepTickResult.failed("NO_REACHABLE_SAFE_HOME");
         if (nativeNav.isActive()) {
             if (nativeNav.tick(tick) == NativeBaritoneNavigator.Result.MOVING) return StepTickResult.RUNNING;
+            if (nativeNav.fatalFailure() != null) return StepTickResult.failed(nativeNav.fatalFailure());
             if (homeDestination != null) rejectedHomeCells.add(blockPos(homeDestination));
+            surveyingHome = false;
             homeDestination = null;
         }
         // Wait for spawn/chunk synchronization and falling to settle before selecting a nearby anchor.
@@ -497,7 +504,14 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
             return StepTickResult.RUNNING;
         }
         if (rejectedHomeCells.size() >= 5) return StepTickResult.failed("NO_REACHABLE_SAFE_HOME");
+        if (stabilizationOrigin == null) stabilizationOrigin = player.immutable();
         BlockPos candidate = findInitialHome(player);
+        if (candidate == null && !world.hasHostileThreat() && client.player.onGround()) {
+            candidate = surveyFrontier(player);
+            surveyingHome = candidate != null;
+        }
+        Flight.event("HomeSearch", "goal.home", "survey", surveyingHome, "visited", surveyedStances,
+                "rejected", rejectedHomeCells.size(), "found", candidate != null);
         if (candidate == null) {
             log.info("MCAICORE initial_home_none start={} feet={} floor={} onGround={}",
                     player.toShortString(),
@@ -508,11 +522,48 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         }
         originAnchor = player;
         homeDestination = toPoint(candidate);
-        if (!nativeNav.startLeg("GOAL_INITIALIZE_HOME", List.of(homeDestination),
+        if (!nativeNav.startLeg(surveyingHome ? "GOAL_SURVEY_HOME" : "GOAL_INITIALIZE_HOME", List.of(homeDestination),
                 homeDestination::equals, tick, C4SegmentedRoute.PLANNING_TIMEOUT)) {
             rejectedHomeCells.add(candidate);
+            surveyingHome = false;
+            homeDestination = null;
         }
         return StepTickResult.RUNNING;
+    }
+
+    // A survey has no HOME semantics. Only move toward new evidence at the
+    // loaded frontier on a bounded, bidirectional, non-editing walking graph.
+    private BlockPos surveyFrontier(BlockPos start) {
+        if (!stableTransit(start)) return null;
+        var seen = new java.util.HashSet<BlockPos>();
+        var queue = new java.util.ArrayDeque<BlockPos>();
+        queue.add(start);
+        seen.add(start);
+        while (!queue.isEmpty() && seen.size() <= 256) {
+            BlockPos from = queue.removeFirst();
+            for (Direction side : Direction.Plane.HORIZONTAL) {
+                if (!from.equals(start) && !rejectedHomeCells.contains(from)
+                        && horizontalDistanceSq(stabilizationOrigin, from) > horizontalDistanceSq(stabilizationOrigin, start)
+                        && !isLoaded(from.relative(side, 3))) return from;
+                BlockPos next = from.relative(side);
+                for (int dy = -1; dy <= 1; dy++) {
+                    BlockPos to = next.above(dy);
+                    if (horizontalDistanceSq(stabilizationOrigin, to) > 24L * 24L || seen.contains(to)
+                            || !stableTransit(to) || (dy != 0 && !homeTransitClear((dy > 0 ? from : to).above(2)))) continue;
+                    seen.add(to);
+                    queue.add(to);
+                }
+            }
+        }
+        return null;
+    }
+
+    private boolean stableTransit(BlockPos pos) {
+        if (!homeTravelAllowed(pos) || !homeTransitClear(pos) || !homeTransitClear(pos.above())) return false;
+        BlockPos floor = pos.below();
+        var support = client.level.getBlockState(floor);
+        return support.isCollisionShapeFullBlock(client.level, floor) && support.getFluidState().isEmpty()
+                && !PickupTerrain.hazard(support) && world.isSafeAnchor(pos, null);
     }
 
     private boolean homeTravelAllowed(BlockPos cell) {
@@ -526,6 +577,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
     // canopy. Match the no-damage descent bound of the native movement scope.
     // The destination still needs a verified floor and actual grounded arrival.
     private BlockPos findInitialHome(BlockPos start) {
+        surveyedStances = 0;
         BlockPos tier1 = findInitialHomeBounded(start, 16, 20, 36, 1536);
         if (tier1 != null) return tier1;
         // Tier 2 fallback: wider radius for sprawling canopies/snowy mountain ridges while preserving
@@ -580,7 +632,13 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         }, cell -> {
             if (horizontalDistanceSq(start, cell) > maxHorizSq || Math.abs(start.getY() - cell.getY()) > maxVert
                     || !homeTravelAllowed(cell)) return BlockPos.TraversalNodeStatus.SKIP;
+            surveyedStances++;
             if (cell.equals(start)) return BlockPos.TraversalNodeStatus.ACCEPT;
+            // Wade through shallow source water with headroom, air and solid support.
+            // Water is transit only; no underwater navigation or water landing is inferred.
+            if (client.level.getBlockState(cell).is(Blocks.WATER)
+                    && PickupTerrain.walkable(client, toPoint(cell)) && homeTransitClear(cell.above()))
+                return BlockPos.TraversalNodeStatus.ACCEPT;
             BlockPos floor = cell.below();
             var support = client.level.getBlockState(floor);
             if (support.is(BlockTags.LEAVES)) {
@@ -1156,6 +1214,8 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
             directHomeRoute = false;
             returnStarted = -1;
             homeStarted = -1;
+            stabilizationOrigin = null;
+            surveyingHome = false;
         }
     }
 
@@ -3355,7 +3415,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
 
         @Override
         public boolean isStandable(Point pos) {
-            return standable(pos);
+            return surveyingHome ? stableTransit(blockPos(pos)) : standable(pos);
         }
 
         @Override
@@ -3368,7 +3428,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
 
         @Override
         public boolean isProtected(BlockPos pos) {
-            return (homeDestination != null && !homeTravelAllowed(pos)) || protection.isProtectedForTravel(pos)
+            return (surveyingHome && !stableTransit(pos)) || (homeDestination != null && !homeTravelAllowed(pos)) || protection.isProtectedForTravel(pos)
                     || (gatherSource != null && isOre(gatherSource) && !pos.equals(client.player.blockPosition())
                         && !pos.equals(safeStep) && matchesGatherBlock(pos.below(), gatherSource));
         }
@@ -3379,7 +3439,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         }
 
         @Override public boolean requiresReversibleTravel() {
-            return homeDestination == null || world.recordedHome() != null;
+            return surveyingHome || homeDestination == null || world.recordedHome() != null;
         }
 
         @Override public boolean isPickupStandable(Point p) { return PickupTerrain.walkable(client, p); }
