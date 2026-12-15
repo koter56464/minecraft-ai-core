@@ -50,6 +50,7 @@ public final class SurvivalGuard {
     private final Supplier<Policy> policySupplier;
     private GuardPlan appliedPlan = GuardPlan.SAFE;
     private boolean seekAirLatch;
+    private boolean lowHealthForagingPermitted;
     private int airRecoveryTicks;
     private int seekAirTicks;
     private int safeTicks;
@@ -155,6 +156,7 @@ public final class SurvivalGuard {
         control.runLocked(() -> {
             appliedPlan = GuardPlan.SAFE;
             seekAirLatch = false;
+            lowHealthForagingPermitted = false;
             airRecoveryTicks = 0;
             seekAirTicks = 0;
             safeTicks = 0;
@@ -185,12 +187,17 @@ public final class SurvivalGuard {
     private GuardPlan evaluate(Reading reading, Policy policy) {
         SafetyReading safety = reading.safety();
         if (safety.inLava() || reading.burning()) {
+            lowHealthForagingPermitted = false;
             return active(safety.safeAnchorKnown() ? GuardPlan.Action.ESCAPE_LAVA
                     : GuardPlan.Action.HALT_AND_ALERT, "LAVA_OR_FIRE");
         }
-        if (seekAirLatch) return active(GuardPlan.Action.SEEK_AIR, "LOW_AIR");
+        if (seekAirLatch) {
+            lowHealthForagingPermitted = false;
+            return active(GuardPlan.Action.SEEK_AIR, "LOW_AIR");
+        }
         if (policy.enabled()) {
             if (policy.hostileThreatRetreat() && (reading.imminentBlast() || reading.imminentHostileThreat())) {
+                lowHealthForagingPermitted = false;
                 return active(safety.safeAnchorKnown() || reading.imminentBlast()
                         ? GuardPlan.Action.RETREAT
                         : GuardPlan.Action.HALT_AND_ALERT, "HOSTILE_THREAT");
@@ -198,20 +205,30 @@ public final class SurvivalGuard {
             if (reading.health() <= policy.lowHealthRetreatThreshold()) {
                 // Once safely at verified HOME with no hostile/lava/air threat:
                 // 1) Eat up to vanilla natural health-regeneration threshold (food >= 18) if carrying food.
-                // 2) If carrying no food and proactive foraging is enabled (not starving <= 6), yield to
-                //    proactive food acquisition rather than deadlocking at HOME with 0 healing possible.
+                // 2) If carrying no food and proactive foraging is enabled (not starving <= 6), latch
+                //    lowHealthForagingPermitted so FoodSurvivalCoordinator can step outside HOME (>3 blocks)
+                //    to acquire food without oscillating back into LOW_HEALTH retreat every 5 ticks.
+                //    Any hostile threat, hazard, acquired food, or starvation immediately clears the latch.
                 if (safety.atHome()) {
                     if (policy.autoEatEnabled() && safety.food() < 18 && safety.hasFood()) {
+                        lowHealthForagingPermitted = false;
                         return active(GuardPlan.Action.EAT_FOOD, "LOW_FOOD");
                     }
                     if (policy.allowProactiveFoodAcquisition() && safety.food() < 18
                             && !safety.hasFood() && safety.food() > 6) {
+                        lowHealthForagingPermitted = true;
                         return GuardPlan.SAFE;
                     }
                 }
+                if (lowHealthForagingPermitted && policy.allowProactiveFoodAcquisition()
+                        && safety.food() < 18 && !safety.hasFood() && safety.food() > 6) {
+                    return GuardPlan.SAFE;
+                }
+                lowHealthForagingPermitted = false;
                 return active(safety.safeAnchorKnown() ? GuardPlan.Action.RETREAT
                         : GuardPlan.Action.HALT_AND_ALERT, "LOW_HEALTH");
             }
+            lowHealthForagingPermitted = false;
             if (!policy.allowProactiveFoodAcquisition() && safety.food() <= 6 && !safety.hasFood()) {
                 return active(safety.safeAnchorKnown() ? GuardPlan.Action.RETREAT
                         : GuardPlan.Action.HALT_AND_ALERT, "STARVING");

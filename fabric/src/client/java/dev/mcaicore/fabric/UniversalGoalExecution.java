@@ -568,6 +568,9 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
                             && homeTransitClear(sideB) && homeTransitClear(sideB.above())) {
                         BlockPos diag = from.offset(dx, 0, dz);
                         enqueue.accept(diag);
+                        if (homeTransitClear(from.above(2))) {
+                            enqueue.accept(diag.above());
+                        }
                         if (homeTransitClear(diag) && homeTransitClear(diag.above())) {
                             enqueue.accept(diag.below());
                         }
@@ -1422,6 +1425,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
                                         step.outputItem(), failedLocalRoutes, oreCandidates.size());
                             }
                             if (ore && startExcavation(step.gatherSource(), tick, null)) return StepTickResult.RUNNING;
+                            if (!ore && tryGatherPocketEscape(step, tick)) return StepTickResult.RUNNING;
                             if (++unproductiveFrontiers >= 4) {
                                 return StepTickResult.blocked(new UniversalGoalMission.AccessFailure(
                                         UniversalGoalMission.Access.UNKNOWN, "NO_RESOURCE_PROGRESS",
@@ -1437,22 +1441,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
                             // An out-of-range block disqualifies that block alone. Exhaust
                             // permitted local alternatives before reporting the boundary.
                             if (ore && startExcavation(step.gatherSource(), tick, null)) return StepTickResult.RUNNING;
-                            if (!ore && world.recordedHome() != null && world.hasUsablePickaxe()) {
-                                BlockPos playerPos = client.player.blockPosition();
-                                BlockPos homePos = world.recordedHome();
-                                boolean undergroundOrTrapped = playerPos.getY() < homePos.getY() - 2
-                                        || LocalReachabilityFilter.classify(client, playerPos,
-                                                List.of(toPoint(homePos)), true,
-                                                p -> ExecutionBounds.contains(homePos, p),
-                                                protection::isProtectedForTravel)
-                                                == LocalReachabilityFilter.Verdict.PROVEN_TRAPPED_PLAYER_POCKET;
-                                if (undergroundOrTrapped && playerPos.distSqr(homePos) > 16
-                                        && startExcavation(step.gatherSource(), tick, homePos)) {
-                                    log.info("MCAICORE gather_pocket_escape item={} player={} home={}",
-                                            step.outputItem(), playerPos, homePos);
-                                    return StepTickResult.RUNNING;
-                                }
-                            }
+                            if (!ore && tryGatherPocketEscape(step, tick)) return StepTickResult.RUNNING;
                             if (!deferred.isEmpty()) return blockedSource(step,tick);
                             if (rejectedBoundary != null && isLoaded(rejectedBoundary)
                                     && matchesGatherBlock(rejectedBoundary, step.gatherSource()))
@@ -1920,6 +1909,25 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
                 forbidden ? "PROTECTED" : "APPROACH_EXHAUSTED",0,failedFrontiers,tick-blockedSince,needsTool));
     }
 
+    private boolean tryGatherPocketEscape(PlanStep step, long tick) {
+        if (world.recordedHome() == null || !world.hasUsablePickaxe()) return false;
+        BlockPos playerPos = client.player.blockPosition();
+        BlockPos homePos = world.recordedHome();
+        if (playerPos.distSqr(homePos) <= 16) return false;
+        boolean undergroundOrTrapped = playerPos.getY() < homePos.getY() - 2
+                || LocalReachabilityFilter.classify(client, playerPos,
+                        List.of(toPoint(homePos)), true,
+                        p -> ExecutionBounds.contains(homePos, p),
+                        protection::isProtectedForTravel)
+                        == LocalReachabilityFilter.Verdict.PROVEN_TRAPPED_PLAYER_POCKET;
+        if (undergroundOrTrapped && startExcavation(step.gatherSource(), tick, homePos)) {
+            log.info("MCAICORE gather_pocket_escape item={} player={} home={}",
+                    step.outputItem(), playerPos, homePos);
+            return true;
+        }
+        return false;
+    }
+
     private boolean startExcavation(ItemRecipe.GatherSource source, long tick, BlockPos pickupTarget) {
         if (excavationLegs >= MAX_EXCAVATION_SAFETY_CEILING || tokenSupplier.get() == null) return false;
         BlockPos player = client.player.blockPosition();
@@ -2109,10 +2117,19 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
             Flight.returned("UniversalGoalExecution.lookAt", aimCall);
             if (!breaking) {
                 breaking = true;
+                if (source != null && matchesGatherBlock(pos, source)) {
+                    for (var existing : nearbyDrops(source.itemId())) {
+                        drops.beforeBreak(existing.getUUID(), existing.getItem().getCount());
+                    }
+                    drops.mining(pos, client.level.getGameTime());
+                }
                 long call3 = Flight.attempt("UniversalGoalExecution.clickBlock", "block", pos, "face", hit.getDirection());
                 baritone.getPlayerContext().playerController().clickBlock(pos, hit.getDirection());
                 Flight.returned("UniversalGoalExecution.clickBlock", call3);
             } else {
+                if (source != null && matchesGatherBlock(pos, source)) {
+                    drops.mining(pos, client.level.getGameTime());
+                }
                 long call4 = Flight.attempt("UniversalGoalExecution.onPlayerDamageBlock", "block", pos, "face", hit.getDirection());
                 baritone.getPlayerContext().playerController().onPlayerDamageBlock(pos, hit.getDirection());
                 Flight.returned("UniversalGoalExecution.onPlayerDamageBlock", call4);

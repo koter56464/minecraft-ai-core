@@ -79,6 +79,28 @@ final class StageDExecutionLayerContractTest {
         assertFalse(res.threatPresent(),
                 "When at threat-free HOME with 0 inventory food and proactive foraging enabled, Guard must yield instead of deadlocking forever");
         assertEquals(GuardPlan.Action.NONE, res.plan().action());
+
+        // Stepping outside HOME radius (>3 blocks) to forage must NOT oscillate back into LOW_HEALTH retreat!
+        sim.atHome = false;
+        var foragingStep = sim.tick();
+        assertFalse(foragingStep.threatPresent(),
+                "Hysteresis latch must keep Guard yielded while safely foraging outside HOME with 0 food");
+
+        // As soon as food is acquired, Guard immediately resumes EAT_FOOD/RETREAT and clears the latch!
+        sim.hasFood = true;
+        var acquiredFood = sim.tick();
+        assertTrue(acquiredFood.threatPresent());
+        assertEquals("LOW_HEALTH", acquiredFood.plan().reason());
+
+        // And any hostile threat immediately breaks the foraging latch!
+        sim.hasFood = false;
+        sim.atHome = true;
+        assertFalse(sim.tick().threatPresent()); // re-latch at HOME
+        sim.atHome = false;
+        sim.hostile = true;
+        var hostileInterrupt = sim.tick();
+        assertTrue(hostileInterrupt.threatPresent());
+        assertEquals("HOSTILE_THREAT", hostileInterrupt.plan().reason());
     }
 
     @Test
