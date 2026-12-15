@@ -2287,9 +2287,25 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         }
         ItemEntity drop = tableDrops.getFirst();
         if (PickupTerrain.touching(client, drop)) return true;
-        var goals = PickupTerrain.goals(client, drop);
-        if (!goals.isEmpty() && nativeNav.startLeg("GOAL_RECLAIM_TABLE", goals,
-                cell -> goals.contains(cell) && (!drop.isAlive() || PickupTerrain.touching(client, drop)),
+        Point playerCell = toPoint(client.player.blockPosition());
+        var rawGoals = PickupTerrain.goals(client, drop);
+        var goals = rawGoals.size() > 1
+                ? rawGoals.stream().filter(g -> !g.equals(playerCell)).toList()
+                : rawGoals;
+        if (goals.isEmpty()) goals = rawGoals;
+        var reliable = goals.stream()
+                .filter(g -> !g.equals(playerCell) && PickupTerrain.touchesThroughoutCell(client, g, drop))
+                .toList();
+        if (!reliable.isEmpty()) goals = reliable;
+        if (goals.size() == 1 && goals.getFirst().equals(playerCell)) {
+            Point dropCell = toPoint(drop.blockPosition());
+            if (!dropCell.equals(playerCell) && PickupTerrain.walkable(client, dropCell)) {
+                goals = List.of(dropCell);
+            }
+        }
+        final List<Point> legGoals = goals;
+        if (!legGoals.isEmpty() && nativeNav.startLeg("GOAL_RECLAIM_TABLE", legGoals,
+                cell -> legGoals.contains(cell) && (!drop.isAlive() || PickupTerrain.touching(client, drop)),
                 tick, 40)) {
             return true;
         }
@@ -2900,6 +2916,27 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
                     ? goals.stream().filter(g -> !g.equals(playerCell)).toList()
                     : goals;
             if (navGoals.isEmpty()) navGoals = goals;
+            // If goals degenerated to playerCell alone while not touching (e.g. player stopped on
+            // the cell boundary), avoid issuing a Baritone no-op GoalBlock(playerCell): target the
+            // drop's own walkable cell when safe, or open contact via excavation for ores.
+            if (navGoals.size() == 1 && navGoals.getFirst().equals(playerCell) && !touching) {
+                Point dropPt = toPoint(drop);
+                if (!dropPt.equals(playerCell) && isLoaded(drop)
+                        && ExecutionBounds.contains(world.recordedHome(), drop)
+                        && !protection.isProtectedForTravel(drop)
+                        && PickupTerrain.walkable(client, dropPt)
+                        && drop.getY() >= departure.getY() - 1) {
+                    navGoals = List.of(dropPt);
+                } else if (isOre(source) && !pending.recoveryOutstanding()
+                        && pending.excavations < PickupTerrain.MAX_RECESS_EXCAVATIONS
+                        && departure.distSqr(drop) <= 16 && !world.hasHostileThreat()
+                        && drop.getY() >= departure.getY() - 1
+                        && startExcavation(source, tick, drop)) {
+                    pending.recoveringAt(excavationLanding);
+                    log.info("MCAICORE pickup_open_contact_degenerate drop={} landing={}", drop, excavationLanding);
+                    return StepTickResult.RUNNING;
+                }
+            }
             Set<UUID> clusterIds = Set.of();
             // A centre-only contact can finish a leg at the cell boundary, too early for
             // vanilla pickup. Prefer full-cell contact or a verified shared cluster cell on
