@@ -229,6 +229,8 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
     private BlockPos suspendedResumptionHint;
     private boolean bulkOre;
     private long returnStarted = -1;
+    private int returnAscentSteps;
+    private int returnAscentStartY = Integer.MIN_VALUE;
     private int explorationAttempts;
     private long homeStarted = -1;
     private BlockPos excavationLanding;
@@ -671,10 +673,26 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         if (home == null) return StepTickResult.failed("HOME_UNAVAILABLE");
         if (returnStarted < 0) {
             returnStarted = tick;
+            returnAscentSteps = 0;
+            returnAscentStartY = Integer.MIN_VALUE;
             returnWaypoints.clear();
             for (var wp : loopTrail.snapshot()) returnWaypoints.addLast(fromWaypoint(wp));
+            for (BlockPos ep : excavationTrail) {
+                if (returnWaypoints.isEmpty() || !returnWaypoints.peekLast().equals(ep)) {
+                    returnWaypoints.addLast(ep);
+                }
+            }
         }
         if (hurdlePlan != null && tickHurdle(tick)) return StepTickResult.RUNNING;
+        if (excavationLanding != null) {
+            tickExcavation(null, tick);
+            if (excavationLanding == null && returnAscentStartY != Integer.MIN_VALUE
+                    && client.player.blockPosition().getY() - returnAscentStartY >= 3) {
+                directHomeRouteFailed = false;
+                returnAscentStartY = Integer.MIN_VALUE;
+            }
+            return StepTickResult.RUNNING;
+        }
         if (nativeNav.isActive()) {
             var result = nativeNav.tick(tick);
             if (result == NativeBaritoneNavigator.Result.FAILED && directHomeRoute) directHomeRouteFailed = true;
@@ -700,9 +718,15 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         directHomeRoute = false;
         while (!returnWaypoints.isEmpty()) {
             BlockPos waypoint = returnWaypoints.removeLast();
-            if (waypoint.distSqr(player) > 4 && startHomeLeg("GOAL_RETRACE_HOME", waypoint, tick)) {
+            if (waypoint.distSqr(player) > 4 && startRetraceLeg("GOAL_RETRACE_HOME", waypoint, tick)) {
                 return StepTickResult.RUNNING;
             }
+        }
+        if (safeHome && home.getY() - player.getY() >= 3 && returnAscentSteps < 24
+                && startExcavation(null, tick, home)) {
+            if (returnAscentStartY == Integer.MIN_VALUE) returnAscentStartY = player.getY();
+            returnAscentSteps++;
+            return StepTickResult.RUNNING;
         }
         // A stationary obstruction or nearby mob can temporarily invalidate the anchor.
         if (!safeHome && isLoaded(home) && tick - returnStarted < 180) return StepTickResult.RUNNING;
@@ -879,6 +903,20 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
     private boolean startHomeLeg(String purpose, BlockPos destination, long tick) {
         Point goal = toPoint(destination);
         return nativeNav.startLeg(purpose, List.of(goal), goal::equals, tick, C4SegmentedRoute.PLANNING_TIMEOUT);
+    }
+
+    private boolean startRetraceLeg(String purpose, BlockPos waypoint, long tick) {
+        if (startHomeLeg(purpose, waypoint, tick)) return true;
+        var goals = new ArrayList<Point>();
+        for (Direction d : Direction.Plane.HORIZONTAL) {
+            BlockPos adj = waypoint.relative(d);
+            if (isLoaded(adj) && ExecutionBounds.contains(world.recordedHome(), adj)
+                    && standable(toPoint(adj)) && !protection.isProtectedForTravel(adj)) {
+                goals.add(toPoint(adj));
+            }
+        }
+        return !goals.isEmpty() && nativeNav.startLeg(purpose, goals, goals::contains,
+                tick, C4SegmentedRoute.PLANNING_TIMEOUT);
     }
 
     private void rememberTravel() {
@@ -1219,6 +1257,8 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
             directHomeRouteFailed = false;
             directHomeRoute = false;
             returnStarted = -1;
+            returnAscentSteps = 0;
+            returnAscentStartY = Integer.MIN_VALUE;
             homeStarted = -1;
             stabilizationOrigin = null;
             surveyingHome = false;
@@ -2065,7 +2105,9 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
             for (int dy : new int[]{-1, 0, 1}) {
                 if (pickupTarget != null && player.getY() == pickupTarget.getY() && dy != 0) continue;
                 BlockPos landing = player.relative(side).offset(0, dy, 0);
-                if (!ExecutionBounds.contains(home, landing) || !withinHorizontalRadius(landing, searchRadius + 8)
+                if (!ExecutionBounds.contains(home, landing)
+                        || (pickupTarget == null && !withinOutboundExcavationMargin(home, player, landing))
+                        || !withinStepOrHomeBound(home, originAnchor, landing, searchRadius)
                         || (pickupTarget == null ? excavationVisited.contains(landing)
                             : digDistance(landing, pickupTarget) >= digDistance(player, pickupTarget))
                         || (source != null && isLoaded(landing.below()) && matchesGatherBlock(landing.below(), source))
@@ -2107,6 +2149,25 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
             log.info("MCAICORE autonomy_excavation_no_safe_step resource={} player={} candidates={}",
                     source == null ? "escape" : source.itemId(), player.toShortString(), veinHints.size());
             return false;
+        }
+        if (pickupTarget == null && candidate.getY() < player.getY()
+                && home != null && candidate.getY() < home.getY()) {
+            if (world.validateHomeGround(player, true) != null) return false;
+            int projectedTrail = loopTrail.estimateReturnDistance(toWaypoint(home), toWaypoint(player)) + 2;
+            int projectedDepth = Math.max(0, home.getY() - candidate.getY());
+            var projectedBudget = MiningBudget.estimate(
+                    source != null ? source.requiredPickaxeTier() : ItemRecipe.ToolTier.STONE,
+                    1, source != null && isOre(source), searchRadius, projectedTrail, projectedDepth,
+                    totalUsablePickaxeCuts(), totalUsablePickaxeCuts(),
+                    client.player.getFoodData().getFoodLevel(), configSupplier.get().autoEatFoodThreshold(),
+                    FoodPolicy.calculateCleanFoodScore(world.collectPlayerFoodCandidates()),
+                    client.player.getFoodData().getSaturationLevel());
+            if (projectedBudget.missingExitFood()) {
+                recordPrimaryStepFailure("INSUFFICIENT_RETURN_FOOD");
+                log.info("MCAICORE autonomy_excavation_descent_blocked reason=INSUFFICIENT_RETURN_FOOD depth={} food={}",
+                        projectedDepth, client.player.getFoodData().getFoodLevel());
+                return false;
+            }
         }
         Flight.plan("goal.excavation", "sourceCategory", "UNFILTERED_ORE_HINT", "leg", excavationLegs);
         excavationVisited.add(player);
@@ -3437,6 +3498,24 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         return PickupTerrain.dryStandable(client, p);
     }
 
+    static boolean withinStepOrHomeBound(BlockPos home, BlockPos originAnchor, BlockPos pos, int searchRadius) {
+        if (!ExecutionBounds.contains(home, pos)) return false;
+        if (originAnchor == null) return true;
+        long dx = pos.getX() - originAnchor.getX();
+        long dz = pos.getZ() - originAnchor.getZ();
+        long limit = searchRadius + 8L;
+        if (dx * dx + dz * dz <= limit * limit) return true;
+        return home != null && horizontalDistanceSq(home, pos) <= horizontalDistanceSq(home, originAnchor);
+    }
+
+    static boolean withinOutboundExcavationMargin(BlockPos home, BlockPos player, BlockPos landing) {
+        if (!ExecutionBounds.contains(home, landing)) return false;
+        if (home == null) return true;
+        long margin = ExecutionBounds.RADIUS - 6L;
+        long landingDistSq = horizontalDistanceSq(home, landing);
+        return landingDistSq <= margin * margin || landingDistSq < horizontalDistanceSq(home, player);
+    }
+
     private final class GoalNavWorldAccess implements NativeBaritoneNavigator.WorldAccess {
         @Override
         public NativeBaritoneNavigator.PlayerState player() {
@@ -3462,7 +3541,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
             BlockPos home = world.recordedHome();
             if (!ExecutionBounds.contains(home, pos)) return false;
             if (originAnchor == null || workstations.isReturningToVerifiedTable() || rejoinStarted >= 0) return true;
-            return withinHorizontalRadius(pos, searchRadius + 8);
+            return withinStepOrHomeBound(home, originAnchor, pos, searchRadius);
         }
 
         @Override

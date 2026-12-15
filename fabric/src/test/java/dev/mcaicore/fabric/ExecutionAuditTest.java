@@ -70,4 +70,17 @@ final class ExecutionAuditTest {
         assertTrue(UniversalGoalExecution.staircaseTieBreak(new BlockPos(0, 0, 2), target, 2) < turn);
         assertTrue(UniversalGoalExecution.staircaseTieBreak(new BlockPos(10000, 0, 0), target, 4) < .5);
     }
+
+    @Test void stepBoundsAlignWithHomeRadiusAndNeverBlockInwardReturn() {
+        var home = new BlockPos(0, 64, 0);
+        var origin = new BlockPos(70, 64, 0);
+        // Moving back toward HOME (even > searchRadius+8 from origin) must stay allowed inside ExecutionBounds.
+        assertTrue(UniversalGoalExecution.withinStepOrHomeBound(home, origin, new BlockPos(20, 64, 0), 24));
+        // Exceeding global HOME ExecutionBounds (96) is always rejected.
+        assertFalse(UniversalGoalExecution.withinStepOrHomeBound(home, origin, new BlockPos(97, 64, 0), 24));
+        // Outbound excavation stops before the 6-block HOME boundary margin, while inward steps remain allowed.
+        var nearEdge = new BlockPos(91, 40, 0);
+        assertFalse(UniversalGoalExecution.withinOutboundExcavationMargin(home, nearEdge, new BlockPos(92, 39, 0)));
+        assertTrue(UniversalGoalExecution.withinOutboundExcavationMargin(home, nearEdge, new BlockPos(90, 39, 0)));
+    }
 }
