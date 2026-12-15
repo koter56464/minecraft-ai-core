@@ -30,6 +30,23 @@ final class ExecutionAuditTest {
         assertTrue(WorkstationManager.considerVerifiedTable(1, true, false, true));
     }
 
+    @Test void limitedQuarryScanStartsLocallyAndStillCoversTheSameVolume() {
+        var offsets = UniversalGoalExecution.orderedQuarryOffsets();
+        assertEquals(317 * 8, offsets.size());
+        assertEquals(offsets.size(), new java.util.HashSet<>(offsets).size());
+        double last = -1;
+        for (var p : offsets) {
+            assertTrue(p.getY() >= -6 && p.getY() <= 1);
+            assertTrue(p.getX()*p.getX() + p.getZ()*p.getZ() <= 100);
+            double distance = p.distSqr(BlockPos.ZERO);
+            assertTrue(distance >= last);
+            last = distance;
+        }
+        var slab = offsets.stream().filter(p -> p.getY() == -4).limit(24).toList();
+        assertTrue(slab.contains(new BlockPos(0, -4, 0)));
+        assertTrue(slab.stream().allMatch(p -> p.distSqr(BlockPos.ZERO) <= 24));
+    }
+
     @Test void tiedOutboundStepTurnsInsteadOfExtendingTheSameTunnel() {
         var target = new BlockPos(0, -50, 0);
         double turn = UniversalGoalExecution.staircaseTieBreak(new BlockPos(1, 0, 1), target, 3);

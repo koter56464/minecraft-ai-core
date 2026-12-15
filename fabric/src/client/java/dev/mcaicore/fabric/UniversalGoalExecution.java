@@ -2399,36 +2399,47 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         return false;
     }
 
+    // Geometry only. Keep the candidate cap independent of the scan origin
+    // and avoid sorting loaded world state on the client thread.
+    private static final class QuarryOffsets {
+        static final List<BlockPos> ORDERED = orderedQuarryOffsets();
+    }
+
+    static List<BlockPos> orderedQuarryOffsets() {
+        var offsets = new ArrayList<BlockPos>();
+        for (int dx = -10; dx <= 10; dx++) {
+            for (int dz = -10; dz <= 10; dz++) {
+                if (dx * dx + dz * dz > 100) continue;
+                for (int dy = -6; dy <= 1; dy++) offsets.add(new BlockPos(dx, dy, dz));
+            }
+        }
+        offsets.sort(Comparator.comparingDouble(p -> p.distSqr(BlockPos.ZERO)));
+        return List.copyOf(offsets);
+    }
+
     private boolean seedLocalStoneQuarryHints(ItemRecipe.GatherSource source) {
         if (client.player == null || client.level == null) return false;
         BlockPos origin = client.player.blockPosition();
         BlockPos home = world.recordedHome();
         boolean protect = configSupplier.get().protectStructures();
         int added = 0;
-        for (int dx = -10; dx <= 10; dx++) {
-            for (int dz = -10; dz <= 10; dz++) {
-                if (dx * dx + dz * dz > 100) continue;
-                for (int dy = -6; dy <= 1; dy++) {
-                    BlockPos pos = origin.offset(dx, dy, dz);
-                    if (!isLoaded(pos) || !ExecutionBounds.contains(home, pos)
-                            || travelledFloors.contains(pos) || !matchesGatherBlock(pos, source)) continue;
-                    if (!world.miningAllowed(pos) || protection.previewHarvestTarget(pos, protect).protectedCell()) continue;
-                    // Verify overburden above is soft dirt/grass or stone (no water/lava/sand/gravel hazard)
-                    boolean safeOverburden = true;
-                    for (int y = pos.getY() + 1; y <= origin.getY() + 1; y++) {
-                        BlockPos above = pos.atY(y);
-                        if (!isLoaded(above) || !client.level.getFluidState(above).isEmpty()
-                                || client.level.getBlockState(above).getBlock() instanceof net.minecraft.world.level.block.FallingBlock) {
-                            safeOverburden = false;
-                            break;
-                        }
-                    }
-                    if (!safeOverburden) continue;
-                    if (veinHints.add(pos.immutable())) added++;
-                    if (added >= 24) break;
+        for (BlockPos offset : QuarryOffsets.ORDERED) {
+            BlockPos pos = origin.offset(offset);
+            if (!isLoaded(pos) || !ExecutionBounds.contains(home, pos)
+                    || travelledFloors.contains(pos) || !matchesGatherBlock(pos, source)) continue;
+            if (!world.miningAllowed(pos) || protection.previewHarvestTarget(pos, protect).protectedCell()) continue;
+            // Verify overburden above is soft dirt/grass or stone (no water/lava/sand/gravel hazard)
+            boolean safeOverburden = true;
+            for (int y = pos.getY() + 1; y <= origin.getY() + 1; y++) {
+                BlockPos above = pos.atY(y);
+                if (!isLoaded(above) || !client.level.getFluidState(above).isEmpty()
+                        || client.level.getBlockState(above).getBlock() instanceof net.minecraft.world.level.block.FallingBlock) {
+                    safeOverburden = false;
+                    break;
                 }
-                if (added >= 24) break;
             }
+            if (!safeOverburden) continue;
+            if (veinHints.add(pos.immutable())) added++;
             if (added >= 24) break;
         }
         if (added > 0) {
