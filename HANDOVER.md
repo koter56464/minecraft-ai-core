@@ -9,12 +9,12 @@
 
 - **Active Experimental Branch:** `research/fundamental-core-architecture`
 - **Active Worktree Path:** `C:\Users\user\.gemini\antigravity\scratch\minecraft-ai-core-fundamental`
-- **Verified Code HEAD (all tests & JAR built from):** `63b2d02be6fdcaf238985de9542a9f73c799a035` *(this documentation commit sits directly on top of `63b2d02`, touching only Markdown documentation files — zero bytecode changes)*
+- **Verified Code HEAD (all tests & JAR built from):** `3561ae6e3b9fb84a8737981d3fd840414683e2f0` *(this documentation commit sits directly on top of `3561ae6`, touching only Markdown documentation files — zero bytecode changes)*
 - **Base Control HEAD & Provenance:**
   - Control baseline: `maintenance/core-reliability` @ `b50c24af5888b72cd318c3f740619927384e48d2` (untouched in `C:\Users\user\.codex\worktrees\core-reliability\minecraft-ai-core`)
   - Integrated observer branch: `dev/controller-observer` @ `ee36f13` (merged in `31d7ce8a53cf710d663fe4d692fbe4e78c056383`; verified zero production diff vs `reliability/mcaicore-0.4.0-dev.jar`)
 - **Tested Production JAR Path:** `C:\Users\user\.gemini\antigravity\scratch\minecraft-ai-core-fundamental\fabric\build\libs\mcaicore-0.4.0-dev.jar`
-- **Tested Production JAR SHA-256:** `3BCCC89C067B3216340654F97154A54C78B5CBDBC3B089DDEB4EEAA96FD3E550`
+- **Tested Production JAR SHA-256:** `99E51DD717FC191C7A1542CC5743C30BBFF2D5AF979FC6661C7DF1BE18F50E77`
 - **Working Directory State:** Clean (`git status` clean after committing these 13 docs; `main`, `develop`, `maintenance/core-reliability`, and user Modrinth JARs completely untouched; zero stray Java/Gradle processes).
 
 ### Commit Chain on `research/fundamental-core-architecture`
@@ -26,7 +26,9 @@
 6. `5be158a` — `fix(stage-f): guard pocket escape by pickaxe and trapped/underground check; fix null source log`
 7. `0da0c1f` — `fix(stage-f): guard low-health foraging hysteresis, link excavation drops to provenance, unify pocket escape`
 8. `63b2d02` — `fix(pickup): filter playerCell in table reclaim and handle degenerate playerCell drop pickup`
-9. *(HEAD)* — `docs(handover): add complete 13-document architecture research and validation suite`
+9. `e07fed6` — `docs(handover): add complete 13-document architecture research and validation suite`
+10. `3561ae6` — `feat(stage-f+): pre-reserve surface sticks before smelting, prefer lower trunk cuts, fix FOREIGN_GOAL_DETECTED arrival race, and equip fallback melee weapons`
+11. *(HEAD)* — `docs(handover): update handover, benchmarks, and regression report for 3561ae6`
 
 ### Remaining Experimental / Reference Branches (Read-Only Reference)
 - `maintenance/core-reliability` (`b50c24a`) — untouched control baseline
@@ -73,16 +75,17 @@ See [EXECUTION_CONTRACTS.md](EXECUTION_CONTRACTS.md) and [ARCHITECTURE_DECISIONS
 
 ## 5. Summary of Verified Test & Natural Survival Results
 
-- **Unit Tests (`63b2d02`):** **457 passed, 1 skipped, 0 failures** (`core`: 226/227, `research-modules`: 46/46, `fabric`: 185/185).
+- **Unit Tests (`3561ae6`):** **458 passed, 1 skipped, 0 failures** (`core`: 227/228, `research-modules`: 46/46, `fabric`: 185/185).
 - **Stage D Execution Layer (`403ffe2`):** **12 / 12 PASS** (`160.8 s`, including previously broken `DiamondPickaxeFurnaceGameTest`).
-- **Stage E `--preset fast` (`2c55086`):** **31 / 31 PASS** (plus `CanopyHome`, `CraftingWorkstation`, and 5-worker stress test **5 / 5 PASS** on `63b2d02`).
-- **Natural Survival (Unseen `ordinary=true` Seeds + Consistent Baseline):**
+- **Stage E `--preset fast` (`3561ae6`):** **31 / 31 PASS** in a single simultaneous 4-worker run (`290.6 s`, `peakRSS = 6,826 MB`), plus **5-worker stress test 5 / 5 PASS** (`63b2d02`).
+- **Natural Survival (Unseen `ordinary=true` + Known Problematic Seeds + Consistent Baseline):**
   - `NaturalUnseenFurnaceGameTest` (`1357924680`, `ordinary=true`): **PASS** (`1,678t`, `115.4s`, `tick p99 = 0.436 ms`)
   - `NaturalUnseenIronPickaxeGameTest` (`9182736451`, `ordinary=true`): **PASS** (`2,452t`, `152.8s`, `tick p99 = 0.319 ms`)
   - `NaturalUnseenDiamondAGameTest` (`2468013579`, `ordinary=true`): **PASS** (`10,960t`, `593.7s`, `ironPicks=1, diamondPicks=1, COMPLETED_CONFIRMED`, `CALC_FAILED=9, STALLED=0, tick p99 = 0.320 ms`)
+  - **`NaturalValleyStressGameTest` (`7771402`, known problematic seed, `ordinary=true`):** **PASS** (`10,162t`, `560.9s`, `ironPicks=1, diamondPicks=1, COMPLETED_CONFIRMED` at `HOME`, `0` post-smelt wood trips, `0` stalls, `0` pickup rejections, `tick p99 = 0.218 ms`)
   - `NaturalDiamondPickaxeGameTest` (`5567601237584859178`, consistent): **PASS** (`11,169t`, `589.1s`, `COMPLETED_CONFIRMED`, `tick p99 = 0.277 ms`)
-  - Baseline comparison: **`0 / 8`** natural diamond pickaxe runs on `b50c24a` -> **`1 / 2`** unseen `ordinary=true` diamond pickaxe + **`2 / 2`** unseen `ordinary=true` furnace/iron-pickaxe + **`1 / 1`** consistent diamond pickaxe on `research/fundamental-core-architecture`, with **0 invariant violations** and **0 false successes**.
-- **Game-Thread Compute (`n = 46,319` ticks):** `p50 = 0.058–0.095 ms`, `p95 = 0.159–0.267 ms`, `p99 = 0.277–0.436 ms` (3.4x–5.4x below `1.5 ms` budget).
+  - Baseline comparison: **`0 / 8`** natural diamond pickaxe runs on `b50c24a` -> **2 `ordinary=true` diamond pickaxe PASSES** (`2468013579` unseen + `7771402` known problematic) + **`2 / 2` unseen `ordinary=true` furnace/iron-pickaxe PASSES** + **`1 / 1` consistent diamond pickaxe PASS**, with **0 invariant violations** and **0 false successes**.
+- **Game-Thread Compute (`n = 56,550` ticks):** `p50 = 0.058–0.095 ms`, `p95 = 0.124–0.267 ms`, `p99 = 0.218–0.436 ms` (3.4x–6.8x below `1.5 ms` budget).
 
 ---
 
@@ -93,7 +96,9 @@ All raw Minecraft client logs, `summary.md`, and `FlightJournal` `.jsonl.gz` arc
 - `stage-d-exec-403ffe2` (12/12 PASS)
 - `stage-e-fast-403ffe2`, `stage-e-pickup-fix` (4/4 PASS), `stage-e-fast-2c55086`, `stage-e-w0-recheck-2c55086` (31/31 PASS)
 - `stage-f-wave1-2c55086`, `stage-f-diverse-9e6cdb9` (`NaturalUnseenIronPickaxe` PASS), `stage-f-known-a-5be158a`, `stage-f-batch2a-0da0c1f` (`NaturalUnseenFurnace` PASS, `CraftingWorkstation` PASS), `stage-f-batch2b-0da0c1f` (`2026121401` 2/3 diamonds, `2468013579` 3/3 diamonds)
+- `stage-e-fast-3561ae6` (**31 / 31 PASS** in single simultaneous run on `3561ae6`)
 - `stage-f-final-diamond-63b2d02` (`NaturalDiamondPickaxe` PASS, `NaturalUnseenDiamondA` PASS + `FlightJournal` telemetry)
+- `stage-f-woodfix-3561ae6` (`NaturalValleyStress` `7771402` **PASS** + `FlightJournal` telemetry)
 - `exp-5workers-63b2d02` (5/5 PASS 5-worker stress test)
 
 ---
@@ -106,12 +111,9 @@ See [REPRODUCTION.md](REPRODUCTION.md) for exact copy-paste PowerShell 5.1 comma
 
 ## 8. Recommended Next Actions for Astra / Codex (In Priority Order)
 
-1. **Confirm full 31/31 `--preset fast` directly on `63b2d02`** (`--workers 4 --stagger 4.0 --offline --preset fast`).
-2. **Pre-reserve surface wood/sticks in `ResourceDependencyPlanner` before underground iron/diamond steps:** Eliminates the single largest remaining failure mode in natural caves (`2026121401`, `3241517`, `7771402`).
-3. **Prefer ground-level trunk cuts in `UniversalGoalExecution`:** Eliminates leaf-shelf log drops (`PICKUP_REPLACEMENT_LIMIT` on `7771402`).
-4. **Fix `NativeBaritoneNavigator` `FOREIGN_GOAL_DETECTED` arrival race** (`4242424242`).
-5. **Integrate `SuspensionRecoveryClock` (with approved update to `GoalProofContractTest`) + weapon equipping in `guard_melee` / M3 `TacticalSurvivalPlanner` night kiting** to clear `8642097531` and night-ambush risk.
-6. **Run an unseen $N = 20$ seed `ordinary=true` matrix** before evaluating `RELEASE_ACCEPTANCE`.
+1. **Canopy-descent primitive for isolated >3-block canopies (`2026121401` / `4242424242` / `82719051`):** Safely descend onto verified tree trunks without weakening `CanopyHomeGameTest`.
+2. **Integrate `SuspensionRecoveryClock` (with approved update to `GoalProofContractTest`) + M3 `TacticalSurvivalPlanner` night kiting** to clear `8642097531` (`2400`-tick cumulative suspension cap) and multi-mob night ambushes.
+3. **Run an unseen $N = 20$ seed `ordinary=true` matrix** before evaluating `RELEASE_ACCEPTANCE`.
 
 ---
 
