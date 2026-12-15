@@ -5,6 +5,21 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 final class ExecutionAuditTest {
+    @Test void nearestStanceRequiresHeadroomAndRespectsDryGraphAndLimits() {
+        var start = BlockPos.ZERO;
+        var step = start.east().above();
+        var far = step.east();
+        var cells = java.util.Set.of(start, step, far);
+        assertEquals(step, PickupTerrain.nearestStance(start, 4, 32, cells::contains,
+                p -> true, p -> !p.equals(start)));
+        assertNull(PickupTerrain.nearestStance(start, 4, 32, cells::contains,
+                p -> !p.equals(start.above(2)), far::equals));
+        assertNull(PickupTerrain.nearestStance(start, 4, 32, p -> cells.contains(p) && !p.equals(step),
+                p -> true, far::equals));
+        assertNull(PickupTerrain.nearestStance(start, 1, 32, cells::contains, p -> true, far::equals));
+        assertEquals(start, PickupTerrain.nearestStance(far, 4, 32, cells::contains, p -> true, start::equals));
+    }
+
     @Test void changingGeometryCannotRenewTheObservationWindow() {
         var pending = new GatherDrops.Pending(BlockPos.ZERO, 0, 0);
         assertTrue(pending.reobserveGeometry(5));

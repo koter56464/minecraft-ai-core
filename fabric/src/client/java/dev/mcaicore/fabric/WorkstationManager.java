@@ -413,6 +413,17 @@ final class WorkstationManager {
         if (placePos == null) {
             clearOriginAnchor.run();
             BlockPos player = client.player.blockPosition();
+            // The trail can be empty, sparse, or on the other side of a one-way drop.
+            // Reserve at least two of the existing four attempts for retracing.
+            if (nativeNav.fatalFailure() != null) return StepTickResult.failed(nativeNav.fatalFailure());
+            if (triedPlacementWaypoints.size() < 2 && client.player.onGround() && !world.hasHostileThreat()) {
+                BlockPos stance = localWorksite(player, tick, blockCooldowns, travelledFloors);
+                if (stance != null && triedPlacementWaypoints.add(stance)) {
+                    Flight.event("WorksiteProposed", "workstation", "item", itemId, "stance", stance);
+                    if (startWaypointLeg.test(stance)) return StepTickResult.RUNNING;
+                    if (nativeNav.fatalFailure() != null) return StepTickResult.failed(nativeNav.fatalFailure());
+                }
+            }
             for (BlockPos waypoint : reverseWaypoints) {
                 if (triedPlacementWaypoints.size() >= 4) break;
                 if (waypoint.distSqr(player) <= 4 || !triedPlacementWaypoints.add(waypoint)) continue;
@@ -447,6 +458,33 @@ final class WorkstationManager {
         return StepTickResult.failed("WORKSTATION_UNREACHABLE:" + nativeNav.lastFailure());
     }
 
+    private BlockPos localWorksite(BlockPos player, long tick, FailureCooldownMap<BlockPos> cooldowns,
+                                    Set<BlockPos> travelledFloors) {
+        BlockPos home = world.recordedHome();
+        boolean protect = configSupplier.get().protectStructures();
+        Predicate<BlockPos> clear = p -> isLoaded(p) && ExecutionBounds.contains(home, p)
+                && PickupTerrain.dryClear(client, toPoint(p)) && !protection.isProtectedForTravel(p);
+        return PickupTerrain.nearestStance(player, 4, 32,
+                p -> clear.test(p) && clear.test(p.above()) && PickupTerrain.dryStandable(client, toPoint(p)),
+                clear, stance -> {
+                    if (stance.equals(player) || triedPlacementWaypoints.contains(stance)) return false;
+                    Vec3 eye = Vec3.atBottomCenterOf(stance).add(0, client.player.getEyeHeight(), 0);
+                    for (Direction side : Direction.Plane.HORIZONTAL) {
+                        BlockPos site = stance.relative(side);
+                        if (site.equals(player) || site.equals(home) || !clear.test(site)
+                                || cooldowns.isOnCooldown(site, tick) || travelledFloors.contains(site.below())
+                                || !client.level.getBlockState(site).isAir()) continue;
+                        BlockState floor = client.level.getBlockState(site.below());
+                        if (!floor.isFaceSturdy(client.level, site.below(), Direction.UP)
+                                || PickupTerrain.hazard(floor) || floor.hasBlockEntity()
+                                || floor.getMenuProvider(client.level, site.below()) != null
+                                || placementHit(site, eye) == null) continue;
+                        if (!protection.previewHarvestTarget(site, protect).protectedCell()) return true;
+                    }
+                    return false;
+                });
+    }
+
     BlockPos findSafePlacementCell(
             long currentTick,
             FailureCooldownMap<BlockPos> blockCooldowns,
@@ -462,7 +500,7 @@ final class WorkstationManager {
                         if (dx == 0 && dz == 0) continue;
                         for (int dy = 0; dy >= -1; dy--) {
                             BlockPos cell = origin.offset(dx, dy, dz);
-                            if (blockCooldowns.isOnCooldown(cell, currentTick)
+                            if (cell.equals(world.recordedHome()) || blockCooldowns.isOnCooldown(cell, currentTick)
                                     || (pass == 0 && (travelledFloors.contains(cell.below())
                                         || travelledFloors.contains(cell.below(2))))
                                     || !isLoaded(cell) || !isLoaded(cell.below())) continue;
@@ -485,8 +523,11 @@ final class WorkstationManager {
     }
 
     BlockHitResult placementHit(BlockPos cell) {
+        return placementHit(cell, client.player.getEyePosition());
+    }
+
+    private BlockHitResult placementHit(BlockPos cell, Vec3 eye) {
         BlockPos floor = cell.below();
-        Vec3 eye = client.player.getEyePosition();
         Vec3 top = Vec3.atBottomCenterOf(cell).add(0, -0.01, 0);
         double reach = client.player.blockInteractionRange() - 0.25;
         if (eye.distanceToSqr(top) > reach * reach) return null;

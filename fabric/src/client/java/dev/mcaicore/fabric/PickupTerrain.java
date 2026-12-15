@@ -293,7 +293,14 @@ final class PickupTerrain {
 
     static boolean connected(BlockPos landing, int depth, int nodes, Predicate<BlockPos> safe,
                              Predicate<BlockPos> clear, Predicate<BlockPos> destination) {
-        boolean[] found = {false};
+        return nearestStance(landing, depth, nodes, safe, clear, destination) != null;
+    }
+
+    /** Shortest number of cardinal, reversible dry steps within a bounded local view.
+     * A proposal only. The caller must validate the live path and interaction. */
+    static BlockPos nearestStance(BlockPos landing, int depth, int nodes, Predicate<BlockPos> safe,
+                                   Predicate<BlockPos> clear, Predicate<BlockPos> destination) {
+        BlockPos[] found = {null};
         BlockPos.breadthFirstTraversal(landing, depth, nodes, (from, enqueue) -> {
             for (var dir : Direction.Plane.HORIZONTAL) {
                 var next = from.relative(dir);
@@ -304,7 +311,7 @@ final class PickupTerrain {
         }, cell -> {
             if (!safe.test(cell)) return BlockPos.TraversalNodeStatus.SKIP;
             if (destination.test(cell)) {
-                found[0] = true;
+                found[0] = cell.immutable();
                 return BlockPos.TraversalNodeStatus.STOP;
             }
             return BlockPos.TraversalNodeStatus.ACCEPT;
