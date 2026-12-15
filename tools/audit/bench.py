@@ -24,7 +24,7 @@ def load(root,label):
     rows[label]=data
     path.write_text(json.dumps(data,indent=2))
 load(Path(sys.argv[2])/'worker-3','neon')
-for batch in ('base','before','after','forest','second','controls','routing'):
+for batch in ('base','before','after','forest','second','controls','routing','station','final','quarry','revisit','valley'):
     folder=out/batch
     if not (folder/'summary.md').exists():continue
     for root in sorted(folder.glob('worker-*')):load(root,batch+'-'+root.name.split('-')[-1])
@@ -36,7 +36,7 @@ def q(obj):
 def p(m,key,field,default='—'):return (m.get(key) or {}).get(field,default)
 lines=['# Время исполнения и навигация','',
 'Все естественные миссии выполняли исходный NaturalDiamondPickaxeGameTest в ordinary=true, Normal, с пустым инвентарём, генерацией структур, погодой, временем и мобами. Ограничение 18 000 активных тиков. Различный старт при spawnRadius=10 и случайность сущностей не позволяют считать это контролируемой парой по траектории. Метрики у неудачных миссий относятся к пройденной части и не являются временем успешного завершения. Прочерк означает отсутствие измерения.','',
-'neon — архив 3561ae6. base — независимый исходный запуск e50e592. before — исходное поведение с измерителем 53a1593. after, forest, second и controls — выбранный экспериментальный код. routing — отклонённый опыт 3f3af35. Число после дефиса равно номеру работника. Рядом с отчётом лежит evidence/<строка>.json, сырой журнал находится в <волна>/worker-<номер>/client.log и run/mcaicore-flight.','',
+'neon — архив 3561ae6. base — независимый исходный запуск e50e592. before — исходное поведение с измерителем 53a1593. after, forest, second и controls — промежуточный код 99b4104. station и final — проверка верстака b7db47a. quarry — 6337c2c. revisit и valley — итоговый d9f0767. routing — отклонённый опыт 3f3af35. Число после дефиса равно номеру работника. Рядом с отчётом лежит evidence/<строка>.json, сырой журнал находится в <волна>/worker-<номер>/client.log и run/mcaicore-flight.','',
 table(['Запуск','Seed','Спавн X,Y,Z','HOME','Тики','Исход'],lambda m:[m['seed'],m['spawn'],m['home'],m.get('ticks','—'),m['result']]),'',
 '## Взаимоисключающая разметка тиков','',
 'Границы взяты от первой LeaseBound исключительно до MissionEnded включительно. Для записей без конца результат не экстраполируется. При совпадениях применяется приоритет слева направо. Сумма проверена программно. Так измеряется занятость, а не строгая причинная стоимость.','',
