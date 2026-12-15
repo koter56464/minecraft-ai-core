@@ -29,6 +29,10 @@ final class GatherDrops {
         private BlockPos recoveryLanding;
         private long settleUntil;
 
+        boolean recoveryOutstanding() {
+            return recoveryLanding != null;
+        }
+
         void recoveringAt(BlockPos landing) {
             excavations++;
             recoveryLanding = landing.immutable();

@@ -1822,10 +1822,11 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         double best = Double.POSITIVE_INFINITY;
         for (Direction side : Direction.Plane.HORIZONTAL) {
             for (int dy : new int[]{-1, 0, 1}) {
+                if (pickupTarget != null && player.getY() == pickupTarget.getY() && dy != 0) continue;
                 BlockPos landing = player.relative(side).offset(0, dy, 0);
-                if (!ExecutionBounds.contains(world.recordedHome(), landing) || excavationVisited.contains(landing) || !withinHorizontalRadius(landing, searchRadius + 8)
-                        || (pickupTarget != null && digDistance(landing, pickupTarget) >= digDistance(player, pickupTarget))
-                        || !ExecutionBounds.contains(home, landing)
+                if (!ExecutionBounds.contains(home, landing) || !withinHorizontalRadius(landing, searchRadius + 8)
+                        || (pickupTarget == null ? excavationVisited.contains(landing)
+                            : digDistance(landing, pickupTarget) >= digDistance(player, pickupTarget))
                         || (isLoaded(landing.below()) && matchesGatherBlock(landing.below(), source))
                         || world.validateHomeGround(landing, true) != null) continue;
                 var cells = new ArrayList<BlockPos>();
@@ -2665,6 +2666,21 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
                         "PICKUP_OUTSIDE_TRAVEL_BOUNDS", world.recordedHome(), item.blockPosition()));
             }
             BlockPos departure = client.player.blockPosition();
+            // A linked drop in a one-high recess has no standing cell yet.
+            // Reuse the verified excavation step, never a drop or a jump.
+            // Each further step requires actual arrival and a shorter distance.
+            BlockPos drop = item.blockPosition();
+            if (goals.isEmpty() && isOre(source) && !pending.recoveryOutstanding()
+                    && item.onGround() && !item.isInWater() && drop.getY() == departure.getY()
+                    && departure.distSqr(drop) <= 16 && !world.hasHostileThreat()
+                    && isLoaded(drop) && ExecutionBounds.contains(world.recordedHome(), drop)
+                    && !protection.isProtectedForTravel(drop) && world.validateHomeGround(drop, true) == null
+                    && !client.level.getBlockState(drop.above()).getCollisionShape(client.level, drop.above()).isEmpty()
+                    && startExcavation(source, tick, drop)) {
+                pending.recoveringAt(excavationLanding);
+                log.info("MCAICORE pickup_open_contact drop={} landing={}", drop, excavationLanding);
+                return StepTickResult.RUNNING;
+            }
             boolean protect = configSupplier.get().protectStructures();
             var descentPlan = PickupDescentPolicy.evaluate(
                     client, protection, protect, world.hasHostileThreat(),
