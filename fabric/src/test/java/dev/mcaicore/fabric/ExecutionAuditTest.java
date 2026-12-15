@@ -83,4 +83,11 @@ final class ExecutionAuditTest {
         assertFalse(UniversalGoalExecution.withinOutboundExcavationMargin(home, nearEdge, new BlockPos(92, 39, 0)));
         assertTrue(UniversalGoalExecution.withinOutboundExcavationMargin(home, nearEdge, new BlockPos(90, 39, 0)));
     }
+
+    @Test void combinedTargetScorePrefersCloserReturnAnchorOnEqualApproach() {
+        var home = new BlockPos(0, 64, 0);
+        double inward = UniversalGoalExecution.combinedTargetScore(20.0, new BlockPos(15, 60, 0), home);
+        double outward = UniversalGoalExecution.combinedTargetScore(20.0, new BlockPos(45, 60, 0), home);
+        assertTrue(inward < outward);
+    }
 }

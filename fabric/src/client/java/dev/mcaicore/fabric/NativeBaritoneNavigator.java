@@ -94,6 +94,7 @@ final class NativeBaritoneNavigator {
     private Predicate<Point> activeTarget;
     private InputOwner inputOwner = InputOwner.NONE;
     private long planningStartTick;
+    private long calcWaitStartTick = Long.MIN_VALUE;
     private long lastProgressTick;
     private double bestDistance;
     private double lastX, lastY, lastZ;
@@ -426,6 +427,7 @@ final class NativeBaritoneNavigator {
             pendingGoalRefresh = false;
             nextFollowCheck = tick + 10;
             planningStartTick = tick;
+            calcWaitStartTick = Long.MIN_VALUE;
             lastProgressTick = tick;
             bestDistance = Double.POSITIVE_INFINITY;
             lastX = player.x();
@@ -656,11 +658,13 @@ final class NativeBaritoneNavigator {
             }
         }
         if (!pathing && calculating) {
-            if (tick - planningStartTick >= planningLimit) {
+            if (calcWaitStartTick == Long.MIN_VALUE) calcWaitStartTick = tick;
+            if (tick - calcWaitStartTick >= planningLimit) {
                 return failSafe("PLANNING_TIMEOUT");
             }
             return Result.MOVING;
         }
+        calcWaitStartTick = Long.MIN_VALUE;
 
         // Track movement progress while pathing using Euclidean distance to nearest goal cell
         // (avoids static BaritoneAPI/Minecraft registry initialization during heuristic queries).
@@ -727,6 +731,7 @@ final class NativeBaritoneNavigator {
         scaffoldDescentOverride = false;
         pendingGoalRefresh = false;
         settledTicks = 0;
+        calcWaitStartTick = Long.MIN_VALUE;
         checkedCurrent = null;
         checkedNext = null;
         checkedCurrentPath = null;
@@ -763,6 +768,7 @@ final class NativeBaritoneNavigator {
         scaffoldDescentOverride = false;
         pendingGoalRefresh = false;
         settledTicks = 0;
+        calcWaitStartTick = Long.MIN_VALUE;
         checkedCurrent = null;
         checkedNext = null;
         checkedCurrentPath = null;

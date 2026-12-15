@@ -836,6 +836,43 @@ final class NativeBaritoneNavTest {
     }
 
     @Test
+    void longWorkingLegDoesNotTriggerFalsePlanningTimeoutOnMidLegRecalc() {
+        var settings = new FakeSettings();
+        var scope = new BaritoneSettingsScope(settings);
+        var env = new FakeBaritoneEnv();
+        var port = new FabricBaritonePort(null, env.baritone, scope, () -> true);
+        var world = new FakeWorldAccess();
+        world.travelRadius = 80;
+        var token = new AtomicReference<>(new CoreEngine.Token(UUID.randomUUID(), 1L));
+        var nav = new NativeBaritoneNavigator(port, world, token::get, () -> { }, NOPLogger.NOP_LOGGER);
+
+        // Start a leg with a 20-tick planning timeout.
+        assertTrue(nav.startLeg("GOAL_ORE_APPROACH", List.of(new Point(40, 64, 0)), new Point(40, 64, 0)::equals, 1, 20));
+        env.pathing = true;
+        env.calculating = false;
+        // Walk actively for 35 ticks (well past the 20-tick planningLimit from leg start).
+        for (int t = 2; t <= 36; t++) {
+            world.player = new NativeBaritoneNavigator.PlayerState(
+                    new Point(t - 1, 64, 0), t - 0.5, 64.0, 0.5, 0.2, 0.0, 0.0, true);
+            assertEquals(NativeBaritoneNavigator.Result.MOVING, nav.tick(t));
+        }
+        // Now Baritone pauses pathing to recalculate the next segment for 10 ticks -> must NOT timeout!
+        env.pathing = false;
+        env.calculating = true;
+        for (int t = 37; t < 47; t++) {
+            assertEquals(NativeBaritoneNavigator.Result.MOVING, nav.tick(t));
+        }
+        // Continuous non-pathing calculation reaching 20 ticks (tick 37 -> 57) must still fail with PLANNING_TIMEOUT.
+        NativeBaritoneNavigator.Result res = NativeBaritoneNavigator.Result.MOVING;
+        for (int t = 47; t <= 57; t++) {
+            res = nav.tick(t);
+            if (res == NativeBaritoneNavigator.Result.FAILED) break;
+        }
+        assertEquals(NativeBaritoneNavigator.Result.FAILED, res);
+        assertEquals("PLANNING_TIMEOUT", nav.lastFailure());
+    }
+
+    @Test
     void independentArrivalValidationRequiresPredicateGroundedAndSettled() {
         var settings = new FakeSettings();
         var scope = new BaritoneSettingsScope(settings);

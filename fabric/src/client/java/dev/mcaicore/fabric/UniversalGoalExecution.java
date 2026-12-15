@@ -2051,9 +2051,11 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
                     source == null ? "escape" : source.itemId(), player.toShortString());
             return false;
         }
+        BlockPos returnAnchor = world.recordedHome();
         var hints = pickupTarget != null ? List.of(pickupTarget)
                 : veinHints.stream().filter(p -> !deferred.containsKey(p) && !blockCooldowns.isOnCooldown(p,tick))
-                    .sorted(Comparator.comparingDouble(player::distSqr)).limit(12).filter(p -> {
+                    .sorted(Comparator.comparingDouble(p -> combinedTargetScore(Math.sqrt(player.distSqr(p)), p, returnAnchor)))
+                    .limit(12).filter(p -> {
                         if (permittedResource(p)) return true;
                         defer(p,tick,true);
                         return false;
@@ -2688,11 +2690,13 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         boolean protect = configSupplier.get().protectStructures();
         oreCandidates.removeIf(pos -> travelledFloors.contains(pos) || !isLoaded(pos)
                 || !matchesGatherBlock(pos, source) || !hasDryExposure(pos));
-        // Stage-1 expected-cost ranking (cluster/trunk cohesion + vertical & obstacle cost + TTL reliability).
+        // Stage-1 expected-cost ranking (cluster/trunk cohesion + vertical & obstacle cost + TTL reliability + return cost).
+        BlockPos returnAnchor = world.recordedHome();
         Map<BlockPos, CostBreakdown> costCache = new HashMap<>(oreCandidates.size() * 2);
         oreCandidates.sort(Comparator.comparingDouble(pos -> {
             if (blockCooldowns.isOnCooldown(pos, tick)) return 1_000_000.0 + player.distSqr(pos);
-            return costCache.computeIfAbsent(pos, p -> evaluateBlockCost(p, source, false, tick)).total();
+            double base = costCache.computeIfAbsent(pos, p -> evaluateBlockCost(p, source, false, tick)).total();
+            return combinedTargetScore(base, pos, returnAnchor);
         }));
         var goals = new java.util.LinkedHashSet<Point>();
         var ores = new ArrayList<BlockPos>();
@@ -3496,6 +3500,13 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
 
     private boolean standable(Point p) {
         return PickupTerrain.dryStandable(client, p);
+    }
+
+    static double combinedTargetScore(double approachCost, BlockPos candidate, BlockPos returnAnchor) {
+        if (returnAnchor == null || candidate == null) return approachCost;
+        double horiz = Math.hypot(candidate.getX() - returnAnchor.getX(), candidate.getZ() - returnAnchor.getZ());
+        double vert = Math.abs(candidate.getY() - returnAnchor.getY());
+        return approachCost + 0.35 * (horiz + 0.5 * vert);
     }
 
     static boolean withinStepOrHomeBound(BlockPos home, BlockPos originAnchor, BlockPos pos, int searchRadius) {
