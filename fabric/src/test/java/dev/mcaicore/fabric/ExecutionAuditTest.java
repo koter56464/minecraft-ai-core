@@ -21,6 +21,15 @@ final class ExecutionAuditTest {
         assertTrue(NativeBaritoneNavigator.foreignGoal(true, true, true, false, true));
     }
 
+    @Test void remoteReuseRequiresPermissionOwnershipAndNoCarriedReplacement() {
+        assertTrue(WorkstationManager.considerVerifiedTable(75, false, true, true));
+        assertFalse(WorkstationManager.considerVerifiedTable(75, true, true, true));
+        assertFalse(WorkstationManager.considerVerifiedTable(75, false, false, true));
+        assertFalse(WorkstationManager.considerVerifiedTable(75, false, true, false));
+        assertFalse(WorkstationManager.considerVerifiedTable(1, false, true, false));
+        assertTrue(WorkstationManager.considerVerifiedTable(1, true, false, true));
+    }
+
     @Test void tiedOutboundStepTurnsInsteadOfExtendingTheSameTunnel() {
         var target = new BlockPos(0, -50, 0);
         double turn = UniversalGoalExecution.staircaseTieBreak(new BlockPos(1, 0, 1), target, 3);

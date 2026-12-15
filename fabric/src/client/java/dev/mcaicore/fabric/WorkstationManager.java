@@ -236,6 +236,26 @@ final class WorkstationManager {
         return pos != null && isLoaded(pos) && client.level.getBlockState(pos).is(block);
     }
 
+    // A height cutoff is a preference when a portable replacement exists.
+    // A previously verified mission station remains an option when the only
+    // alternative is to abandon the step and acquire more materials.
+    static boolean considerVerifiedTable(int verticalDistance, boolean carried,
+                                         boolean owned, boolean permitted) {
+        return permitted && (verticalDistance <= MAX_VERTICAL_TABLE_REUSE + 6
+                || (owned && !carried));
+    }
+
+    private boolean canRevisitVerifiedTable() {
+        if (client.player == null || !isWorkstation(verifiedTable, Blocks.CRAFTING_TABLE)
+                || unreachableTables.contains(verifiedTable)) return false;
+        String dimension = client.level.dimension().identifier().toString();
+        boolean permitted = ExecutionBounds.contains(world.recordedHome(), verifiedTable)
+                && !protection.isProtectedForTravel(verifiedTable)
+                && (knowledge == null || !knowledge.isInsideProtectedZone(dimension, verifiedTable));
+        return considerVerifiedTable(Math.abs(verifiedTable.getY() - client.player.getBlockY()),
+                world.inventoryCount(RecipeCatalog.CRAFTING_TABLE) > 0, ownsPlacedTable(verifiedTable), permitted);
+    }
+
     StepTickResult ensureCraftingTable(
             long tick,
             int stepInitialItemCount,
@@ -258,11 +278,9 @@ final class WorkstationManager {
             if (nativeNav.isActive()) nativeNav.cancelSafe("CRAFTING_TABLE_GONE");
             returningToVerifiedTable = false;
             tablePos = findNearbyCraftingTable(liveHit);
-            if (tablePos == null && isWorkstation(verifiedTable, Blocks.CRAFTING_TABLE)
-                    && !unreachableTables.contains(verifiedTable)
-                    && client.player != null
-                    && Math.abs(verifiedTable.getY() - client.player.getBlockY()) <= MAX_VERTICAL_TABLE_REUSE + 6) {
+            if (tablePos == null && canRevisitVerifiedTable()) {
                 tablePos = verifiedTable;
+                log.info("MCAICORE workstation_revisit verified={} player={}", tablePos, client.player.blockPosition());
             }
         }
         if (tablePos == null) {
