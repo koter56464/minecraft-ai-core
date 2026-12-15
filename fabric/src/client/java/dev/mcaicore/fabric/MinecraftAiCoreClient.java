@@ -131,6 +131,7 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
         public int serverInventoryAfter() { return proof.serverInventoryAfter(); }
     }
     private long clientTicks;
+    private long tickSampleNs, tickGuardNs, tickFoodNs, tickGoalNs, tickScanNs;
     private long guardTicks;
     private long renderTicks;
     private long worldJoinTick = -1;
@@ -732,11 +733,15 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
         // ControlManager monitor, so no command can interleave with a human or
         // Guard transition, and CoreEngine is only mutated under that monitor.
         long started = flight == null ? 0 : System.nanoTime();
+        tickSampleNs = tickGuardNs = tickFoodNs = tickGoalNs = tickScanNs = 0L;
         control.runLocked(() -> connectedTick(client));
         if (flight != null) {
             long elapsed = System.nanoTime() - started;
+            tickScanNs = universalGoalExec == null ? 0L : universalGoalExec.drainLastScanNs();
             var state = universalGoal == null ? null : universalGoal.state();
             Flight.event("ExecutionTiming", "client", "connectedNs", elapsed,
+                    "sampleNs", tickSampleNs, "guardNs", tickGuardNs,
+                    "foodNs", tickFoodNs, "goalNs", tickGoalNs, "scanNs", tickScanNs,
                     "phase", state == null ? null : state.phase().name(),
                     "step", state == null ? null : state.currentStepSummary(),
                     "index", state == null ? -1 : state.stepIndex());
@@ -873,8 +878,13 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
                 }
             }
         }
-        if (flight != null) flight.sample(client, clientTicks, dimensionChanged, lifeChanged, alive,
-                engine.statusSnapshot(), manualMovementDown, inputReady);
+        if (flight != null) {
+            long t0 = System.nanoTime();
+            flight.sample(client, clientTicks, dimensionChanged, lifeChanged, alive,
+                    engine.statusSnapshot(), manualMovementDown, inputReady);
+            tickSampleNs = System.nanoTime() - t0;
+        }
+        long guardStart = flight == null ? 0L : System.nanoTime();
         world.onConnectedTick();
         SurvivalGuard.TickResult guardResult;
         try {
@@ -891,6 +901,7 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
                     guard.isSeekAirLatchActive(), world.recentTrace(8), ex);
             return;
         }
+        if (flight != null) tickGuardNs = System.nanoTime() - guardStart;
         logTransition(guardResult.transition());
         GuardPlan plan = guardResult.plan();
         engine.refreshWorldReading(new CoreEngine.WorldTick(true, paused, inputReady,
@@ -931,9 +942,13 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
         try {
             c4Commands.tick(oakMission, c4Snapshot, client.getSingleplayerServer() != null, input);
             if (foodSurvival != null && clientTicks > stabilizeThrough) {
+                long tFood = flight == null ? 0L : System.nanoTime();
                 foodSurvival.tick(clientTicks, universalGoal, stopPressed, bridgeStopApplied, clearPressed);
+                if (flight != null) tickFoodNs = System.nanoTime() - tFood;
             }
+            long tGoal = flight == null ? 0L : System.nanoTime();
             tickUniversalGoal(client, stopPressed, bridgeStopApplied, clearPressed);
+            if (flight != null) tickGoalNs = System.nanoTime() - tGoal;
             if (devNavHarness != null) {
                 devNavHarness.onTick(engine.statusSnapshot().activeWorldTick(), engine.statusSnapshot(),
                         client.getSingleplayerServer() != null, paused);

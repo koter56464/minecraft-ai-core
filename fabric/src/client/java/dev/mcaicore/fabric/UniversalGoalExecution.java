@@ -79,8 +79,8 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
     private static final int MAX_EXCAVATION_SAFETY_CEILING = 192;
     private static final int MAX_FAILED_APPROACHES = 6;
     private static final int CLUSTER_DROP_BATCH_CAP = 12;
-    private static final int MAX_CHUNKS_PER_TICK = 8;
-    private static final long CHUNK_SCAN_BUDGET_NS = 1_500_000L;
+    private static final int MAX_CHUNKS_PER_TICK = 4;
+    private static final long CHUNK_SCAN_BUDGET_NS = 500_000L;
     private static final int MAX_TRANSITIONS_PER_TICK = 3;
     private static final ItemRecipe.GatherSource EXCAVATION_TOOL = new ItemRecipe.GatherSource(
             "minecraft:cobblestone", List.of("minecraft:stone"), ItemRecipe.ToolTier.WOOD, "PICKAXE", false);
@@ -231,6 +231,13 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
     private long returnStarted = -1;
     private int returnAscentSteps;
     private int returnAscentStartY = Integer.MIN_VALUE;
+    private long lastScanNs;
+
+    long drainLastScanNs() {
+        long ns = lastScanNs;
+        lastScanNs = 0L;
+        return ns;
+    }
     private int explorationAttempts;
     private long homeStarted = -1;
     private BlockPos excavationLanding;
@@ -2650,7 +2657,8 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         }
         if (oreChunks.isEmpty()) return true;
         // Budgeted multi-chunk scan: up to 8 chunks within 1.5 ms per client tick (25 chunks in 3-4 ticks instead of 25).
-        long deadlineNs = System.nanoTime() + CHUNK_SCAN_BUDGET_NS;
+        long scanStartNs = System.nanoTime();
+        long deadlineNs = scanStartNs + CHUNK_SCAN_BUDGET_NS;
         int scanned = 0;
         var scanner = BaritoneAPI.getProvider().getWorldScanner();
         while (!oreChunks.isEmpty() && scanned < MAX_CHUNKS_PER_TICK) {
@@ -2663,6 +2671,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
             scanned++;
             if (System.nanoTime() >= deadlineNs) break;
         }
+        lastScanNs += System.nanoTime() - scanStartNs;
         if (oreChunks.isEmpty()) {
             log.info("MCAICORE autonomy_scan_exposed item={} candidates={}", source.itemId(), oreCandidates.size());
         }
@@ -2728,10 +2737,18 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         boolean protect = configSupplier.get().protectStructures();
         oreCandidates.removeIf(pos -> travelledFloors.contains(pos) || !isLoaded(pos)
                 || !matchesGatherBlock(pos, source) || !hasDryExposure(pos));
-        // Stage-1 expected-cost ranking (cluster/trunk cohesion + vertical & obstacle cost + TTL reliability + return cost).
+        // Stage-1 expected-cost ranking: pre-sort by cheap geometric score and run full raycast cost
+        // only on the closest 32 candidates so large forests/caves never spike connectedTick > 1.5 ms.
         BlockPos returnAnchor = world.recordedHome();
-        Map<BlockPos, CostBreakdown> costCache = new HashMap<>(oreCandidates.size() * 2);
-        oreCandidates.sort(Comparator.comparingDouble(pos -> {
+        if (oreCandidates.size() > 32) {
+            oreCandidates.sort(Comparator.comparingDouble(pos -> {
+                if (blockCooldowns.isOnCooldown(pos, tick)) return 1_000_000.0 + player.distSqr(pos);
+                return combinedTargetScore(Math.sqrt(player.distSqr(pos)), pos, returnAnchor);
+            }));
+        }
+        int rankLimit = Math.min(oreCandidates.size(), 32);
+        Map<BlockPos, CostBreakdown> costCache = new HashMap<>(rankLimit * 2);
+        oreCandidates.subList(0, rankLimit).sort(Comparator.comparingDouble(pos -> {
             if (blockCooldowns.isOnCooldown(pos, tick)) return 1_000_000.0 + player.distSqr(pos);
             double base = costCache.computeIfAbsent(pos, p -> evaluateBlockCost(p, source, false, tick)).total();
             return combinedTargetScore(base, pos, returnAnchor);
