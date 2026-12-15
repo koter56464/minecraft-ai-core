@@ -2009,6 +2009,13 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
                 if (cells.stream().anyMatch(pos -> !excavationCellSafe(pos))) continue;
                 double score = hints.stream().mapToDouble(pos ->
                         digDistance(landing, pos) - 0.1 * digDistance(player, pos)).min().orElseThrow();
+                // Manhattan distance gives every outbound direction the same cost.
+                // Break ties toward a compact staircase and already clear terrain.
+                if (pickupTarget == null) {
+                    int cuts = 0;
+                    for (BlockPos cell : cells) if (!clear(toPoint(cell))) cuts++;
+                    score += staircaseTieBreak(landing, hints.getFirst(), cuts);
+                }
                 if (score >= best) continue;
                 best = score;
                 candidate = landing;
@@ -2068,6 +2075,13 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         excavationLanding = blockPos(nearest.getFirst());
         excavationDeparture = null;
         return true;
+    }
+
+    // Strictly below the smallest 0.5 progress increment. Never override safety
+    // or trade a closer landing for less digging.
+    static double staircaseTieBreak(BlockPos landing, BlockPos focus, int cuts) {
+        double radius = Math.sqrt(horizontalDistanceSq(landing, focus));
+        return 0.05 * Math.clamp(cuts, 0, 4) + 0.04 * radius / (1 + radius);
     }
 
     private static double digDistance(BlockPos from, BlockPos to) {
