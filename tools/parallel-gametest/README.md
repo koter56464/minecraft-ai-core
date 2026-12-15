@@ -24,7 +24,7 @@ After completion, `<out>/summary.json` and `<out>/summary.md` record pass/fail, 
 Run from the repository root:
 
 ```powershell
-# 1. Full fast SP regression matrix (26 tests, excl. NaturalDiamondPickaxe & AutonomyCapabilities) on 4 JVMs
+# 1. Full fast SP regression matrix (excl. NaturalDiamondPickaxe & AutonomyCapabilities) on 4 JVMs
 python tools\parallel-gametest\run_parallel.py --workers 4 --preset fast --offline
 
 # 2. Fast re-run after inspecting logs (no code changes -> skip 5s Gradle spec export)
@@ -60,13 +60,13 @@ Tests: `StationaryMiningGameTest`, `SurvivalBlockersGameTest`, `UniversalGoalRec
 | **2 JVMs** | **PASS (8/8)** | **171.7 s** | **1.41×** | 3,451 MB | 299.4 s | `worker-0`: 171.7 s (`StationaryMining` + 2 tests) |
 | **4 JVMs** | **PASS (8/8)** | **106.4 s** | **2.27×** | 6,029 MB | 518.7 s | `worker-0`: 105.4 s (`StationaryMining` alone — Amdahl floor) |
 
-### B. Full Fast Matrix Validation (`--preset fast`, 26 Tests, 4 JVMs)
+### B. Historical Full Fast Matrix Validation (`--preset fast`, 26 Tests, 4 JVMs)
 
 | Workers | Result | Wall Time | Sum of Worker Times | Peak Combined RSS | Per-Worker Durations |
 | --- | --- | ---: | ---: | ---: | --- |
 | **4 JVMs** | **PASS (26/26)** | **334.7 s (5m 35s)** | 899.1 s (~15 min seq.) | 6,178 MB | `w0`: 151.5 s, `w1`: 207.6 s, `w3`: 209.1 s, `w2`: 330.9 s |
 
-All 26 fast Single-Player Client GameTests — including `AiCoreGuiGameTest`, `OpenScreenAutonomyGameTest`, and `HumanControlGameTest` — passed concurrently with zero flakes or window-focus conflicts.
+All 26 original fast Single-Player Client GameTests — including `AiCoreGuiGameTest`, `OpenScreenAutonomyGameTest`, and `HumanControlGameTest` — passed concurrently with zero flakes or window-focus conflicts.
 
 ---
 
@@ -79,3 +79,8 @@ All 26 fast Single-Player Client GameTests — including `AiCoreGuiGameTest`, `O
 3. **Amdahl's Law floor:** Parallelism is bounded by the single longest test class in the selection (`StationaryMiningGameTest` ≈ 105 s; `NaturalDiamondPickaxeGameTest` ≈ 1,200 s). For fast iteration during P0.3, use `--preset fast` (26 tests) and run `NaturalDiamondPickaxeGameTest` separately or with `--timeout 1800`.
 4. **Memory & GPU init budget:** Each Minecraft 26.3 Client GameTest JVM uses ~1.4–1.9 GB peak RSS (`~6.2 GB` combined at 4 workers with `-Xmx2G`). Keep `--stagger 1.5` (seconds) so 4 GLFW/OpenGL contexts do not initialize in the exact same millisecond. Going above 4 workers on this machine is not recommended due to OpenGL context contention and diminishing returns.
 5. **Disk space:** Worker `run/` directories remain under `<out>` for post-mortem log/journal inspection; remove old `fabric/build/parallel-gametest/*` folders periodically.
+
+The fast preset now also runs SpawnHomeRegression, GuardMiningRecovery and MixedBoundary.
+These exercise a replayed spawn, a controlled threat and a controlled resource boundary.
+Count a natural mission only from a separate Natural run with its server postconditions.
+The all preset covers registered entrypoints. Use --tests for the additional stress classes.

@@ -367,7 +367,7 @@ def stop_worker(proc: subprocess.Popen[Any]) -> None:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--workers", "-w", type=int, default=4, help="Number of parallel Minecraft JVMs (default: 4)")
-    parser.add_argument("--preset", choices=["fast", "all"], help="Preset test set: fast (26 tests, excl. Natural/Autonomy) or all (28)")
+    parser.add_argument("--preset", choices=["fast", "all"], help="Preset test set: fast (excludes NaturalDiamondPickaxe and AutonomyCapabilities) or all registered tests")
     parser.add_argument("--cases", help="Regex matching test simple class names to include")
     parser.add_argument("--exclude", help="Regex matching test simple class names to exclude")
     parser.add_argument("--tests", help="Comma-separated list of test simple class names")
