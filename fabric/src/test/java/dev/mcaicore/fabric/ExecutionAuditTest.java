@@ -90,4 +90,20 @@ final class ExecutionAuditTest {
         double outward = UniversalGoalExecution.combinedTargetScore(20.0, new BlockPos(45, 60, 0), home);
         assertTrue(inward < outward);
     }
+
+    @Test void fourBlockCliffRequiresFlushStanceOrVerifiedMultiStepExitWithoutRaisingFreeFallLimit() {
+        assertEquals(3, PickupTerrain.MAX_SAFE_FREE_FALL);
+        var origin = new BlockPos(14, -56, -1);
+        // Standing floor at Y=-60 (solid bedrock/dirt at Y=-61) on north side -> 4-block sheer drop, matching fast-proof/worker-3 geometry.
+        int depth = PickupTerrain.maxAdjacentDropDepth(origin,
+                p -> p.getZ() <= -2 && p.getY() >= -60, 6);
+        assertEquals(4, depth);
+        // Without a verified multi-step exit, breaking from 2+ blocks away must be deferred to a flush stance.
+        assertTrue(PickupTerrain.requiresFlushStanceOrVerifiedExit(depth, 4L, false));
+        // Flush-adjacent stance (horizDistSq == 1) or verified multi-step exit allows safe breaking.
+        assertFalse(PickupTerrain.requiresFlushStanceOrVerifiedExit(depth, 1L, false));
+        assertFalse(PickupTerrain.requiresFlushStanceOrVerifiedExit(depth, 4L, true));
+        // Drops <= 3 remain within the safe no-damage drop policy.
+        assertFalse(PickupTerrain.requiresFlushStanceOrVerifiedExit(3, 4L, false));
+    }
 }

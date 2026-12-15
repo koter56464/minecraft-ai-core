@@ -1891,11 +1891,49 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
                 && withinHorizontalRadius(cell, searchRadius + 8) && !protection.isProtectedForTravel(cell));
     }
 
+    private int exposedDropDepth(BlockPos origin) {
+        return PickupTerrain.maxAdjacentDropDepth(origin,
+                pos -> isLoaded(pos) && client.level.getBlockState(pos).getCollisionShape(client.level, pos).isEmpty(),
+                6);
+    }
+
+    private boolean hasMultiStepDropExit(BlockPos origin, BlockPos player) {
+        for (Direction side : Direction.Plane.HORIZONTAL) {
+            BlockPos col = origin.relative(side);
+            if (!isLoaded(col) || !client.level.getBlockState(col).getCollisionShape(client.level, col).isEmpty()) continue;
+            int depth = 0;
+            for (int dy = 1; dy <= 6; dy++) {
+                BlockPos below = col.below(dy);
+                if (!isLoaded(below) || !client.level.getBlockState(below).getCollisionShape(client.level, below).isEmpty()) break;
+                depth = dy;
+            }
+            if (depth > PickupDescentPolicy.MAX_SAFE_NO_DAMAGE_DROP) {
+                BlockPos landing = col.below(depth);
+                boolean exit = PickupTerrain.hasExit(landing, player,
+                        cell -> isLoaded(cell) && ExecutionBounds.contains(world.recordedHome(), cell)
+                                && !protection.isProtectedForTravel(cell) && PickupTerrain.walkable(client, toPoint(cell)),
+                        cell -> clear(toPoint(cell)));
+                if (!exit) return false;
+            }
+        }
+        return true;
+    }
+
+    private boolean needsCloserLedgeStance(BlockPos pos) {
+        if (client.player == null) return false;
+        int depth = exposedDropDepth(pos);
+        if (depth <= PickupDescentPolicy.MAX_SAFE_NO_DAMAGE_DROP) return false;
+        BlockPos player = client.player.blockPosition();
+        return PickupTerrain.requiresFlushStanceOrVerifiedExit(
+                depth, horizontalDistanceSq(player, pos), hasMultiStepDropExit(pos, player));
+    }
+
     private boolean isValidImmediateTarget(BlockPos pos, ItemRecipe.GatherSource source, long tick) {
         return pos != null && isLoaded(pos) && matchesGatherBlock(pos, source)
                 && !drops.nearUnsafeDrop(pos) && ExecutionBounds.possibleContact(world.recordedHome(), pos)
                 && withinHorizontalRadius(pos, searchRadius) && !travelledFloors.contains(pos)
                 && !blockCooldowns.isOnCooldown(pos, tick) && world.miningHit(pos) != null
+                && !needsCloserLedgeStance(pos)
                 && hasMaterialContact(pos, source)
                 && ((!source.isTreeLog() && source.requiredPickaxeTier() == ItemRecipe.ToolTier.NONE) || hasDryExposure(pos))
                 && !protection.previewHarvestTarget(pos, configSupplier.get().protectStructures()).protectedCell();
@@ -2723,7 +2761,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
                 if (diag != null && diag.size() < 5) diag.add(new CandidateEval(pos.toShortString(), null, "RESTRICTED"));
                 continue;
             }
-            if (world.miningHit(pos) != null) {
+            if (world.miningHit(pos) != null && !needsCloserLedgeStance(pos)) {
                 targetBlock = pos;
                 oreCandidates.addAll(ores);
                 if (Flight.enabled()) {
@@ -2774,8 +2812,14 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
             // For ANY high-value or ledge-exposed block (including single ores!), prefer standing adjacent
             // so the player catches the drop or steps onto its vacated cell before it can fall over a cliff.
             var first = ores.getFirst();
-            var contact = (PickupDescentPolicy.isHighValueItem(source.itemId()) || exposedDropEdge(first))
-                    && exposedDropEdge(first)
+            boolean ledgeExposed = exposedDropEdge(first);
+            List<Point> flushContact = (PickupDescentPolicy.isHighValueItem(source.itemId()) || ledgeExposed) && ledgeExposed
+                    ? goals.stream().filter(g -> g.y() <= first.getY() && g.y() >= first.getY() - 2
+                            && horizontalDistanceSq(blockPos(g), first) <= 1
+                            && PickupTerrain.walkable(client, g) && raycastBlock(first, eyeAt(g), 0.25) != null)
+                            .toList() : List.of();
+            var contact = !flushContact.isEmpty() ? flushContact
+                    : (PickupDescentPolicy.isHighValueItem(source.itemId()) || ledgeExposed) && ledgeExposed
                     ? goals.stream().filter(g -> g.y() <= first.getY() && g.y() >= first.getY() - 2
                             && horizontalDistanceSq(blockPos(g), first) <= 2
                             && PickupTerrain.walkable(client, g) && raycastBlock(first, eyeAt(g), 0.25) != null)
@@ -2990,6 +3034,24 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         return true;
     }
 
+    private boolean recoverDeepDropStaircase(ItemEntity item, ItemRecipe.GatherSource source,
+                                             GatherDrops.Pending pending, long tick) {
+        BlockPos drop = item.blockPosition();
+        BlockPos departure = client.player.blockPosition();
+        int depth = departure.getY() - drop.getY();
+        if (depth <= PickupDescentPolicy.MAX_SAFE_NO_DAMAGE_DROP || depth > 6
+                || pending.recoveryOutstanding() || pending.excavations >= PickupTerrain.MAX_RECESS_EXCAVATIONS
+                || !item.isAlive() || !item.onGround() || item.isInWater() || world.hasHostileThreat()
+                || departure.distSqr(drop) > 49
+                || !isLoaded(drop) || !ExecutionBounds.contains(world.recordedHome(), drop)
+                || protection.isProtectedForTravel(drop) || world.validateHomeGround(drop, true) != null
+                || !world.hasUsablePickaxe() || !startExcavation(source, tick, drop)) return false;
+        pending.recoveringAt(excavationLanding);
+        log.info("MCAICORE pickup_staircase_descent item={} depth={} drop={} landing={}",
+                source.itemId(), depth, drop, excavationLanding);
+        return true;
+    }
+
     private StepTickResult collectGatherDrop(ItemEntity item, ItemRecipe.GatherSource source, long tick) {
         var pending = drops.pendingDrops.get(item.getUUID());
         boolean touching = PickupTerrain.touching(client, item);
@@ -3110,6 +3172,10 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
                             && PickupTerrain.walkable(client, toPoint(cell)),
                     cell -> clear(toPoint(cell)));
             if (!descentPlan.allowsDescent()) {
+                if (descentPlan.reason() != null && descentPlan.reason().startsWith("PICKUP_FALL_TOO_DEEP_")
+                        && recoverDeepDropStaircase(item, source, pending, tick)) {
+                    return StepTickResult.RUNNING;
+                }
                 // Fail-fast with explicit diagnostic reason — zero platform pacing!
                 DecisionDiagnostics.recordDecision("goal.pickup", item.blockPosition().toShortString(),
                         null, descentPlan.reason(),

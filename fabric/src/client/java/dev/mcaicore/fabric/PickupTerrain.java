@@ -22,8 +22,42 @@ import net.minecraft.world.phys.AABB;
 final class PickupTerrain {
     /** Monotonic single-block recess excavations toward a drop within 4 blocks (strictly decreasing digDistance). */
     static final int MAX_RECESS_EXCAVATIONS = 4;
+    /** Safe free-fall limit kept strictly at 3 blocks (no fall damage). */
+    static final int MAX_SAFE_FREE_FALL = 3;
 
     private PickupTerrain() {}
+
+    /**
+     * Scans {@code origin} and its 4 horizontal neighbors downward up to {@code maxScan} blocks
+     * to determine the maximum drop depth an item popping out of {@code origin} can fall.
+     */
+    static int maxAdjacentDropDepth(BlockPos origin, Predicate<BlockPos> isOpen, int maxScan) {
+        if (origin == null || isOpen == null || maxScan <= 0) return 0;
+        int maxDepth = 0;
+        BlockPos[] columns = {
+                origin, origin.north(), origin.south(), origin.east(), origin.west()
+        };
+        for (BlockPos col : columns) {
+            if (!col.equals(origin) && !isOpen.test(col)) continue;
+            int depth = 0;
+            for (int dy = 1; dy <= maxScan; dy++) {
+                if (!isOpen.test(col.below(dy))) break;
+                depth = dy;
+            }
+            if (depth > maxDepth) maxDepth = depth;
+        }
+        return maxDepth;
+    }
+
+    /**
+     * True when breaking a block adjacent to a drop deeper than {@link #MAX_SAFE_FREE_FALL}
+     * without a verified multi-step exit requires stepping flush-adjacent first rather than breaking from afar.
+     */
+    static boolean requiresFlushStanceOrVerifiedExit(int dropDepth, long horizontalDistSq, boolean hasMultiStepExit) {
+        if (dropDepth <= MAX_SAFE_FREE_FALL) return false;
+        if (hasMultiStepExit) return false;
+        return horizontalDistSq > 1L;
+    }
 
     /**
      * Returns true when a same-level drop under a solid ceiling cannot be approached via Baritone
