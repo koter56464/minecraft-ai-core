@@ -1662,8 +1662,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
             // Same-tick break detection (preserves vanilla MultiPlayerGameMode.destroyDelay untouched!).
             if (!matchesGatherBlock(targetBlock, step.gatherSource())) {
                 // A mere attempt (or a foreign break seen on the next tick) cannot seed attribution.
-                predictedRemovals.add(targetBlock.immutable());
-                drops.mining(targetBlock, client.level.getGameTime());
+                registerGatherRemoval(targetBlock, tick);
                 handleBrokenOrInvalidTarget(step, tick);
                 if (targetBlock == null) return StepTickResult.RUNNING;
                 if (client.player.getMainHandItem().isDamageableItem()) {
@@ -2160,6 +2159,15 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
                 + Math.abs(from.getX() - to.getX()) + Math.abs(from.getZ() - to.getZ());
     }
 
+    // Both mining paths need the same client-side provenance. A swing is not
+    // evidence of removal. Call only on a synchronous match -> absence transition.
+    private void registerGatherRemoval(BlockPos pos, long tick) {
+        BlockPos origin = pos.immutable();
+        recentGatherBreaks.put(origin, tick + PICKUP_EVIDENCE_TICKS);
+        predictedRemovals.add(origin);
+        drops.mining(origin, client.level.getGameTime());
+    }
+
     private StepTickResult tickExcavation(ItemRecipe.GatherSource source, long tick) {
         if (nativeNav.isActive()) {
             var result = nativeNav.tick(tick);
@@ -2200,24 +2208,26 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
             long aimCall = Flight.attempt("UniversalGoalExecution.lookAt");
             lookAt(hit.getLocation());
             Flight.returned("UniversalGoalExecution.lookAt", aimCall);
+            boolean resource = source != null && source.itemId().equals(gatherItem)
+                    && matchesGatherBlock(pos, source);
             if (!breaking) {
                 breaking = true;
-                if (source != null && matchesGatherBlock(pos, source)) {
+                if (resource) {
                     for (var existing : nearbyDrops(source.itemId())) {
                         drops.beforeBreak(existing.getUUID(), existing.getItem().getCount());
                     }
-                    drops.mining(pos, client.level.getGameTime());
                 }
                 long call3 = Flight.attempt("UniversalGoalExecution.clickBlock", "block", pos, "face", hit.getDirection());
                 baritone.getPlayerContext().playerController().clickBlock(pos, hit.getDirection());
                 Flight.returned("UniversalGoalExecution.clickBlock", call3);
             } else {
-                if (source != null && matchesGatherBlock(pos, source)) {
-                    drops.mining(pos, client.level.getGameTime());
-                }
                 long call4 = Flight.attempt("UniversalGoalExecution.onPlayerDamageBlock", "block", pos, "face", hit.getDirection());
                 baritone.getPlayerContext().playerController().onPlayerDamageBlock(pos, hit.getDirection());
                 Flight.returned("UniversalGoalExecution.onPlayerDamageBlock", call4);
+            }
+            if (resource && isLoaded(pos) && !matchesGatherBlock(pos, source)) {
+                registerGatherRemoval(pos, tick);
+                Flight.event("ExcavationRemoval", "goal.excavation", "block", pos, "item", gatherItem);
             }
             return StepTickResult.RUNNING;
         }
