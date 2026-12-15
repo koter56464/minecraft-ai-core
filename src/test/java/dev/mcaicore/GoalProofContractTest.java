@@ -228,7 +228,7 @@ final class GoalProofContractTest {
         assertTrue(f.food().accepted());
         f.tick(2401);
         assertEquals(Phase.CANCELLED, f.phase());
-        assertEquals("ENVIRONMENTAL_RECOVERY_TIMEOUT", f.mission.state().reason());
+        assertEquals("FOOD_RECOVERY_TIMEOUT", f.mission.state().reason());
         assertNull(f.proofId);
         assertEquals("food", f.snapshot().activeTaskId());
     }
@@ -238,6 +238,7 @@ final class GoalProofContractTest {
         var food = new FoodChainPolicy();
         f.start(COAL, 1);
         f.mission.setSurvivalBusySupplier(food::needsFood);
+        f.mission.setSurvivalDetailSupplier(() -> "NO_REACHABLE_FOOD");
         f.preempt();
         for (int tick = 0; tick <= 2400; tick++) {
             if (tick % 200 == 0) food.noteExhausted(tick, 200);
@@ -249,8 +250,26 @@ final class GoalProofContractTest {
         }
         assertEquals(1, f.bindings);
         assertEquals(Phase.CANCELLED, f.phase());
-        assertEquals("ENVIRONMENTAL_RECOVERY_TIMEOUT", f.mission.state().reason());
+        assertEquals("FOOD_RECOVERY_TIMEOUT:NO_REACHABLE_FOOD", f.mission.state().reason());
         assertNull(f.proofId);
+    }
+
+    @Test void guardSuspensionTimeoutSeparatesGuardThreatFromFoodAndEnvironmentalTimeout() {
+        var f = new Fixture(true);
+        f.start(COAL, 1);
+        String activeId = f.snapshot().activeTaskId();
+        assertTrue(f.engine.stopExternalTask("world", f.snapshot().controlEpoch(),
+                "guard-preempt", activeId, "HOSTILE_THREAT").accepted());
+        f.mission.suspendForGuard(activeId, "HOSTILE_THREAT");
+        // Threat remains active beyond MAX_SUSPENDED_TICKS.
+        var threatTick = new CoreEngine.WorldTick(true, false, true, true, true, true,
+                true, false, new StatusSnapshot.BaritoneStatus(false, false, false));
+        for (int i = 0; i <= 2401; i++) {
+            f.engine.observeWorldTick("world", threatTick);
+            f.mission.tick();
+        }
+        assertEquals(Phase.CANCELLED, f.phase());
+        assertEquals("GUARD_RECOVERY_TIMEOUT:HOSTILE_THREAT", f.mission.state().reason());
     }
 
     @Test void restoredHungerAllowsRecoveryDuringSearchCooldown() {

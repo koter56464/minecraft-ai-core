@@ -72,6 +72,9 @@ final class FoodSurvivalCoordinator {
     private int minFoodReserveOverride = -1;
     private int targetFoodReserveOverride = -1;
     private int lastTargetReserve = FoodChainPolicy.DEFAULT_TARGET_FOOD_RESERVE;
+    private String lastTerminalReason;
+
+    String lastTerminalReason() { return lastTerminalReason; }
 
     FoodSurvivalCoordinator(CoreEngine engine, Port port, Supplier<AiCoreConfig> configSupplier,
                             BooleanSupplier canInterruptActiveMission, Runnable onTaskAccepted, Logger log) {
@@ -177,6 +180,7 @@ final class FoodSurvivalCoordinator {
             taskId = null;
             session = null;
             clearSince = -1;
+            lastTerminalReason = why;
             policy.reset();
             log.info("MCAICORE food_acquisition_cancelled reason={}", why);
         }
@@ -365,6 +369,7 @@ final class FoodSurvivalCoordinator {
         epoch = engine.statusSnapshot().controlEpoch();
         renewAt = snapshot.activeWorldTick() + C4OakMission.RENEW_INTERVAL;
         clearSince = -1;
+        lastTerminalReason = null;
         boolean resume = phase == Phase.SUSPENDED;
         phase = Phase.ACQUIRING;
         onTaskAccepted.run();
@@ -395,7 +400,10 @@ final class FoodSurvivalCoordinator {
             taskId = null;
             clearSince = -1;
             if (outcome == TaskOutcome.COMPLETED_CONFIRMED) {
+                lastTerminalReason = null;
                 policy.reset();
+            } else {
+                lastTerminalReason = reason;
             }
             log.info("MCAICORE food_acquisition_finished outcome={} reason={} cleanScore={}",
                     closed ? engine.statusSnapshot().lastTaskOutcome() : outcome, reason, port.cleanFoodScore());

@@ -747,8 +747,12 @@ final class NativeBaritoneNavigator {
     }
 
     private void clearStateAndCancel(boolean hard, String reason) {
-        if (activeLeg != null) port.observeRoute(activeGoalPoints, reason);
-        boolean hadLeg = activeLeg != null || inputOwner != InputOwner.NONE;
+        LegIdentity previousLeg = activeLeg;
+        if (previousLeg != null) port.observeRoute(activeGoalPoints, reason);
+        boolean hadLeg = previousLeg != null || inputOwner != InputOwner.NONE;
+        boolean ownedByForeignActiveGoal = previousLeg != null && !isTokenValid(previousLeg)
+                && port.activeGoal() != null && port.activeGoal() != previousLeg.goal()
+                && !port.ownsCustomGoal(previousLeg.goal());
         activeLeg = null;
         activeGoalPoints = List.of();
         activeTarget = null;
@@ -770,7 +774,7 @@ final class NativeBaritoneNavigator {
         advisoryCanceled = false;
         lastAdvisoryEvent = null;
         try {
-            if (hadLeg) {
+            if (hadLeg && !ownedByForeignActiveGoal) {
                 Flight.plan("native.cancel", "reason", Flight.code(reason), "hard", hard);
                 port.cancelNativeGoal(hard, reason);
                 Flight.event("RouteCancelled", "native", "reason", Flight.code(reason), "hard", hard);

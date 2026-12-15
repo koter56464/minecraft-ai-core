@@ -196,6 +196,11 @@ final class FabricBaritonePort implements BaritonePort, NativeBaritoneNavigator.
         if (!isClientThread()) {
             throw new IllegalStateException("Baritone cancellation must run on the client thread");
         }
+        if (settingsScope != null && settingsScope.owner() == BaritoneSettingsScope.Owner.GUARD) {
+            nativeIssued = false;
+            LOG.info("MCAICORE N2 native_route_cancel_skipped owner=GUARD reason={}", reason);
+            return;
+        }
         var pathing = baritone.getPathingBehavior();
         var ownedGoal = nativeIssued ? pathing.getGoal() : null;
         nativeIssued = false;

@@ -16,6 +16,7 @@ import java.util.UUID;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.Predicate;
+import java.util.function.Supplier;
 
 /**
  * Event-driven, multi-step autonomous goal coordinator executing under the existing
@@ -133,6 +134,7 @@ public final class UniversalGoalMission {
     private long safetyClearSince;
     private long suspendedAt;
     private BooleanSupplier survivalBusy = () -> false;
+    private Supplier<String> survivalDetail = () -> null;
     private final ExecutionContract.FailureCausalChain failureChain = new ExecutionContract.FailureCausalChain();
 
     public UniversalGoalMission(CoreEngine engine, Actuator actuator, Consumer<String> feedback) {
@@ -149,6 +151,10 @@ public final class UniversalGoalMission {
 
     public void setSurvivalBusySupplier(BooleanSupplier survivalBusy) {
         this.survivalBusy = survivalBusy != null ? survivalBusy : () -> false;
+    }
+
+    public void setSurvivalDetailSupplier(Supplier<String> survivalDetail) {
+        this.survivalDetail = survivalDetail != null ? survivalDetail : () -> null;
     }
 
     public ExecutionContract.FailureCausalChain failureChain() {
@@ -322,7 +328,16 @@ public final class UniversalGoalMission {
             return;
         }
         if (snapshot.activeWorldTick() - suspendedAt > MAX_SUSPENDED_TICKS) {
-            cancel("ENVIRONMENTAL_RECOVERY_TIMEOUT");
+            if ("SURVIVAL_FOOD_PREEMPT".equals(reason) || survivalBusy.getAsBoolean()) {
+                String detail = survivalDetail.get();
+                cancel(detail != null && !detail.isBlank()
+                        ? "FOOD_RECOVERY_TIMEOUT:" + detail
+                        : "FOOD_RECOVERY_TIMEOUT");
+            } else if (snapshot.owner() == ControlOwner.GUARD || snapshot.threatPresent()) {
+                cancel("GUARD_RECOVERY_TIMEOUT:" + (reason != null && !reason.isBlank() ? reason : "THREAT"));
+            } else {
+                cancel("ENVIRONMENTAL_RECOVERY_TIMEOUT");
+            }
             return;
         }
         if (survivalBusy.getAsBoolean()) {

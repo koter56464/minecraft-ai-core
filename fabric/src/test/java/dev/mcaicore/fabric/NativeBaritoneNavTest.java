@@ -806,6 +806,36 @@ final class NativeBaritoneNavTest {
     }
 
     @Test
+    void subtaskCancelDoesNotAbortActiveGuardEvacuation() {
+        var settings = new FakeSettings();
+        var scope = new BaritoneSettingsScope(settings);
+        var env = new FakeBaritoneEnv();
+        var port = new FabricBaritonePort(null, env.baritone, scope, () -> true);
+        var world = new FakeWorldAccess();
+        var taskId = UUID.randomUUID();
+        var token = new AtomicReference<>(new CoreEngine.Token(taskId, 1L));
+        var nav = new NativeBaritoneNavigator(port, world, token::get, () -> { }, NOPLogger.NOP_LOGGER);
+
+        assertTrue(nav.startLeg("FOOD_HUNT_MOB", List.of(new Point(8, 64, 0)), new Point(8, 64, 0)::equals, 1, 120));
+        // Guard preempts: epoch advances, Guard acquires settings scope and starts its own evacuation goal.
+        token.set(new CoreEngine.Token(taskId, 2L));
+        port.preemptNativeForGuard();
+        assertTrue(port.acquireGuardRouteSettings());
+        Goal guardGoal = new baritone.api.pathing.goals.GoalBlock(new BlockPos(-10, 64, 0));
+        env.goal = guardGoal;
+        env.pathing = true;
+        env.customGoalActive = true;
+        env.calls.clear();
+
+        // Finishing/cancelling the preempted subtask must clear its local state WITHOUT cancelling Guard's route!
+        nav.cancelHard("SUBTASK_CLEANUP");
+        assertFalse(nav.isActive());
+        assertFalse(env.calls.contains("cancelEverything"), "Subtask cancel must not abort Guard evacuation");
+        assertFalse(env.calls.contains("forceCancel"), "Subtask cancel must not force-cancel Guard evacuation");
+        assertEquals(BaritoneSettingsScope.Owner.GUARD, port.settingsScopeOwner());
+    }
+
+    @Test
     void independentArrivalValidationRequiresPredicateGroundedAndSettled() {
         var settings = new FakeSettings();
         var scope = new BaritoneSettingsScope(settings);

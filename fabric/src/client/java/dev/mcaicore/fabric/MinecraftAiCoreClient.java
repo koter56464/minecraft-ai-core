@@ -451,6 +451,7 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
                 () -> onTaskAccepted(client),
                 LOG);
         universalGoal.setSurvivalBusySupplier(() -> foodSurvival != null && foodSurvival.isBusy());
+        universalGoal.setSurvivalDetailSupplier(() -> foodSurvival != null ? foodSurvival.lastTerminalReason() : null);
         pendingGoal = null;
         world.onNativeNavLifecycle(() -> {
             c4Game.preemptNativeNavigation("GUARD_OR_STOP_PREEMPT");
