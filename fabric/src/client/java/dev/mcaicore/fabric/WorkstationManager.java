@@ -11,8 +11,10 @@ import dev.mcaicore.autonomy.RecipeCatalog;
 import dev.mcaicore.autonomy.ResourceDependencyPlanner.PlanStep;
 import dev.mcaicore.autonomy.UniversalGoalMission.StepOutcome;
 import dev.mcaicore.autonomy.UniversalGoalMission.StepTickResult;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.function.Function;
@@ -65,6 +67,7 @@ final class WorkstationManager {
     private long placementSentTick;
     private int placeAttempts;
     private final Set<BlockPos> unreachableTables = new HashSet<>();
+    private final Map<BlockPos, Integer> transientTableFailures = new HashMap<>();
     private final Set<BlockPos> triedPlacementWaypoints = new HashSet<>();
     private final Set<BlockPos> botPlacedTables = new HashSet<>();
 
@@ -87,6 +90,7 @@ final class WorkstationManager {
 
     void resetMission() {
         unreachableTables.clear();
+        transientTableFailures.clear();
         botPlacedTables.clear();
         verifiedTable = null;
         tablePos = null;
@@ -94,6 +98,7 @@ final class WorkstationManager {
         returningToVerifiedTable = false;
         pendingPlacement = null;
         placeAttempts = 0;
+        transientTableFailures.clear();
         triedPlacementWaypoints.clear();
     }
 
@@ -104,6 +109,7 @@ final class WorkstationManager {
         }
         pendingPlacement = null;
         placeAttempts = 0;
+        transientTableFailures.clear();
         triedPlacementWaypoints.clear();
     }
 
@@ -240,7 +246,8 @@ final class WorkstationManager {
             Runnable clearOriginAnchor,
             Function<BlockPos, List<Point>> approachCellsFor,
             Function<BlockPos, BlockHitResult> liveHit,
-            Predicate<BlockPos> startWaypointLeg) {
+            Predicate<BlockPos> startWaypointLeg,
+            Predicate<BlockPos> tryAscendTowardTable) {
         if (pendingPlacement != null || (nativeNav.isActive()
                 && "GOAL_FIND_WORKSTATION_SITE".equals(nativeNav.activeLeg().purpose()))) {
             return tickEnsureWorkstation(Blocks.CRAFTING_TABLE, RecipeCatalog.CRAFTING_TABLE, tick,
@@ -268,19 +275,26 @@ final class WorkstationManager {
             returningToVerifiedTable = false;
             return StepTickResult.COMPLETED;
         }
-        // Pre-screen sealed table pockets before spending Baritone timeout ticks.
+        // Pre-screen ONLY sealed target pockets before spending Baritone timeout ticks.
+        // Never ban a crafting table on PROVEN_TRAPPED_PLAYER_POCKET: if the player is in a dug pit/ravine
+        // below the table, ascend out of the pocket instead of discarding the table!
         if (!nativeNav.isActive() && client.player != null) {
             List<Point> candidateCells = approachCellsFor.apply(tablePos);
             var reach = LocalReachabilityFilter.classify(client, client.player.blockPosition(), candidateCells,
                     false,
                     p -> ExecutionBounds.contains(world.recordedHome(), p),
                     protection::isProtectedForTravel);
-            if (reach == LocalReachabilityFilter.Verdict.PROVEN_SEALED_TARGET_POCKET
-                    || reach == LocalReachabilityFilter.Verdict.PROVEN_TRAPPED_PLAYER_POCKET) {
+            if (reach == LocalReachabilityFilter.Verdict.PROVEN_SEALED_TARGET_POCKET) {
                 log.info("MCAICORE crafting_table_sealed_pocket pos={} verdict={}", tablePos, reach);
                 returningToVerifiedTable = false;
                 unreachableTables.add(tablePos);
                 tablePos = null;
+                return StepTickResult.RUNNING;
+            }
+            if (reach == LocalReachabilityFilter.Verdict.PROVEN_TRAPPED_PLAYER_POCKET
+                    && tryAscendTowardTable != null && tryAscendTowardTable.test(tablePos)) {
+                log.info("MCAICORE crafting_table_pocket_escape pos={} player={}",
+                        tablePos, client.player.blockPosition());
                 return StepTickResult.RUNNING;
             }
         }
@@ -290,6 +304,17 @@ final class WorkstationManager {
         String fail = nativeNav.lastFailure();
         log.info("MCAICORE crafting_table_unreachable pos={} home={} homeScope={} reason={}",
                 tablePos, world.recordedHome(), returningToVerifiedTable, fail);
+        if (("DRIFTED_DURING_SETTLE".equals(fail) || "STOPPED_WITHOUT_VERIFIED_ARRIVAL".equals(fail))
+                && transientTableFailures.merge(tablePos, 1, Integer::sum) < 3) {
+            return StepTickResult.RUNNING;
+        }
+        if (("CALC_FAILED".equals(fail) || "STALLED".equals(fail))
+                && client.player != null && tablePos.getY() > client.player.getBlockY() + 1
+                && tryAscendTowardTable != null && tryAscendTowardTable.test(tablePos)) {
+            log.info("MCAICORE crafting_table_ascend_escape pos={} player={}",
+                    tablePos, client.player.blockPosition());
+            return StepTickResult.RUNNING;
+        }
         if (!returningToVerifiedTable && tablePos.equals(verifiedTable) && world.recordedHome() != null
                 && ("PATH_OUTSIDE_TRAVEL_BOUNDS".equals(fail) || "GOAL_OUTSIDE_TRAVEL_BOUNDS".equals(fail))) {
             returningToVerifiedTable = true;

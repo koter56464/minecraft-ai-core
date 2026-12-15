@@ -121,4 +121,102 @@ public final class NaturalDiamondPickaxeGameTest implements FabricClientGameTest
             context.restoreDefaultGameOptions();
         }
     }
+
+    /**
+     * Generic natural ordinary-Survival validator for diverse composite missions
+     * (e.g. iron_pickaxe, furnace, stone_pickaxe) on unseen seeds with full return-to-HOME proof.
+     */
+    static void runGoal(
+            ClientGameTestContext context,
+            long seed,
+            boolean ordinary,
+            String goalItem,
+            int count,
+            int radius,
+            int budget,
+            net.minecraft.world.item.Item expectedItem) {
+        var core = GameplayTestSupport.core();
+        var log = LoggerFactory.getLogger(NaturalDiamondPickaxeGameTest.class);
+        try (var world = context.worldBuilder().setUseConsistentSettings(!ordinary).adjustSettings(settings -> {
+            settings.setWorldType(settings.getNormalPresetList().stream()
+                    .filter(entry -> entry.preset() != null && entry.preset().is(WorldPresets.NORMAL))
+                    .findFirst().orElseThrow());
+            settings.setSeed(Long.toString(seed));
+            settings.setGameMode(WorldCreationUiState.SelectedGameMode.SURVIVAL);
+            settings.setDifficulty(Difficulty.NORMAL);
+            settings.setBonusChest(false);
+        }).create()) {
+            GameplayTestSupport.ready(context, world, core);
+            world.getConnection().waitForChunksDownload();
+            context.waitFor(c -> c.player.onGround(), 240);
+            context.waitTicks(12);
+            context.runOnClient(c -> core.guiController().resetDefaults());
+            if (!world.getServer().computeOnServer(s -> {
+                var p = s.getPlayerList().getPlayers().getFirst();
+                var options = s.getWorldGenSettings().options();
+                var rules = s.getGameRules();
+                boolean time = rules.get(GameRules.ADVANCE_TIME);
+                boolean weather = rules.get(GameRules.ADVANCE_WEATHER);
+                boolean mobs = rules.get(GameRules.SPAWN_MOBS);
+                log.info("NATURAL_GOAL_FIXTURE goal={} count={} ordinary={} seed={} start={} empty={} mobs={}",
+                        goalItem, count, ordinary, s.overworld().getSeed(), p.blockPosition(),
+                        p.getInventory().isEmpty(), mobs);
+                return p.getInventory().isEmpty() && p.gameMode() == GameType.SURVIVAL
+                        && s.getWorldData().getDifficulty() == Difficulty.NORMAL && s.overworld().getSeed() == seed
+                        && !options.generateBonusChest() && options.generateStructures() == ordinary
+                        && time == ordinary && weather == ordinary && mobs == ordinary;
+            })) {
+                throw new AssertionError("Unexpected Survival fixture for " + goalItem);
+            }
+            GameplayTestSupport.command(context, "mcaicore goal " + goalItem + " " + count + " " + radius);
+            context.waitFor(c -> core.universalGoal().active()
+                    || core.universalGoal().state().phase() == UniversalGoalMission.Phase.FAILED, 100);
+            long start = context.computeOnClient(c -> core.taskSnapshot().activeWorldTick());
+            BlockPos[] firstHome = {null};
+            long[] sampled = {-200};
+            long[] lastEpoch = {-1};
+            context.waitFor(c -> {
+                var snap = core.taskSnapshot();
+                long elapsed = snap.activeWorldTick() - start;
+                var home = core.recordedMissionHome();
+                if (firstHome[0] == null) firstHome[0] = home;
+                if (firstHome[0] != null && !firstHome[0].equals(home)) throw new AssertionError("HOME changed");
+                boolean done = !core.universalGoal().active();
+                if (done || elapsed - sampled[0] >= 200 || lastEpoch[0] != snap.controlEpoch()) {
+                    sampled[0] = elapsed;
+                    lastEpoch[0] = snap.controlEpoch();
+                    log.info("NATURAL_PROGRESS goal={} elapsed={} epoch={} pos={} home={} food={} reserve={} state={}",
+                            goalItem, elapsed, snap.controlEpoch(), c.player.blockPosition(), home,
+                            c.player.getFoodData().getFoodLevel(), core.foodSurvival().cleanFoodScore(),
+                            core.universalGoal().state());
+                }
+                return done;
+            }, budget);
+            var state = context.computeOnClient(c -> core.universalGoal().state());
+            var home = context.computeOnClient(c -> core.recordedMissionHome());
+            var snap = context.computeOnClient(c -> core.taskSnapshot());
+            long elapsed = snap.activeWorldTick() - start;
+            boolean ok = world.getServer().computeOnServer(s -> {
+                var player = s.getPlayerList().getPlayers().getFirst();
+                int actual = player.getInventory().countItem(expectedItem);
+                log.info("NATURAL_GOAL_SERVER goal={} elapsed={} pos={} home={} onGround={} alive={} actual={} outcome={} delta={}",
+                        goalItem, elapsed, player.blockPosition(), home, player.onGround(), player.isAlive(),
+                        actual, snap.lastTaskOutcome(), snap.lastTaskConfirmedDelta());
+                return player.isAlive() && player.onGround() && player.blockPosition().equals(home) && actual >= count;
+            });
+            if (state.phase() != UniversalGoalMission.Phase.SUCCEEDED
+                    || !"GOAL_REACHED_AT_HOME".equals(state.reason())
+                    || state.currentCount() < count || home == null || !home.equals(firstHome[0]) || !ok
+                    || snap.lastTaskOutcome() != TaskOutcome.COMPLETED_CONFIRMED
+                    || snap.lastTaskConfirmedDelta() == null || snap.lastTaskConfirmedDelta() < count
+                    || snap.activeTaskId() != null || snap.owner() != ControlOwner.NONE
+                    || snap.baritone().issued() || snap.baritone().pathing()
+                    || elapsed > budget) {
+                throw new AssertionError("Natural survival goal=" + goalItem + " failed elapsed=" + elapsed + " " + state);
+            }
+            log.info("NATURAL_GOAL_PASSED goal={} seed={} ordinary={} elapsed={} {}", goalItem, seed, ordinary, elapsed, state);
+        } finally {
+            context.restoreDefaultGameOptions();
+        }
+    }
 }

@@ -498,7 +498,14 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         }
         if (rejectedHomeCells.size() >= 5) return StepTickResult.failed("NO_REACHABLE_SAFE_HOME");
         BlockPos candidate = findInitialHome(player);
-        if (candidate == null) return StepTickResult.failed("NO_NEARBY_SAFE_HOME");
+        if (candidate == null) {
+            log.info("MCAICORE initial_home_none start={} feet={} floor={} onGround={}",
+                    player.toShortString(),
+                    client.level.getBlockState(player).getBlock(),
+                    client.level.getBlockState(player.below()).getBlock(),
+                    client.player.onGround());
+            return StepTickResult.failed("NO_NEARBY_SAFE_HOME");
+        }
         originAnchor = player;
         homeDestination = toPoint(candidate);
         if (!nativeNav.startLeg("GOAL_INITIALIZE_HOME", List.of(homeDestination),
@@ -521,9 +528,19 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
     private BlockPos findInitialHome(BlockPos start) {
         BlockPos tier1 = findInitialHomeBounded(start, 16, 20, 36, 1536);
         if (tier1 != null) return tier1;
-        // Tier 2 fallback: wider radius for sprawling canopies/ridges while preserving the exact
-        // zero-damage <=3 block dry descent invariant (never jumps off >3-block cliffs!).
-        return findInitialHomeBounded(start, 32, 28, 64, 3072);
+        // Tier 2 fallback: wider radius for sprawling canopies/snowy mountain ridges while preserving
+        // the exact zero-damage <=3 block dry descent invariant (never jumps off >3-block cliffs!).
+        return findInitialHomeBounded(start, 36, 40, 72, 4096);
+    }
+
+    private boolean homeTransitClear(BlockPos pos) {
+        if (clear(toPoint(pos))) return true;
+        if (!isLoaded(pos)) return false;
+        BlockState s = client.level.getBlockState(pos);
+        // Allow transiting across vanilla non-powder snow layers (e.g. snowy mountain spawns);
+        // actual HOME selection still requires world.isHomeCandidate(cell) with sturdy dry ground.
+        return s.is(Blocks.SNOW) && s.getFluidState().isEmpty()
+                && s.getCollisionShape(client.level, pos).max(Direction.Axis.Y) <= 0.5;
     }
 
     private BlockPos findInitialHomeBounded(BlockPos start, int maxHoriz, int maxVert, int maxDepth, int maxNodes) {
@@ -533,13 +550,28 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
             for (var dir : Direction.Plane.HORIZONTAL) {
                 BlockPos next = from.relative(dir);
                 enqueue.accept(next);
-                if (clear(toPoint(from.above(2)))) enqueue.accept(next.above());
-                if (!clear(toPoint(next.above()))) continue;
+                if (homeTransitClear(from.above(2))) enqueue.accept(next.above());
+                if (!homeTransitClear(next.above())) continue;
                 BlockPos through = next;
                 for (int drop = 1; drop <= BaritoneSettingsScope.MAX_FALL_HEIGHT_NO_WATER_LIMIT; drop++) {
-                    if (!clear(toPoint(through)) || !homeTravelAllowed(through)) break;
+                    if (!homeTransitClear(through) || !homeTravelAllowed(through)) break;
                     through = through.below();
                     enqueue.accept(through);
+                }
+            }
+            // Diagonal flat/step-down transit for narrow mountain ridges and spruce canopies.
+            for (int dx : new int[]{-1, 1}) {
+                for (int dz : new int[]{-1, 1}) {
+                    BlockPos sideA = from.offset(dx, 0, 0);
+                    BlockPos sideB = from.offset(0, 0, dz);
+                    if (homeTransitClear(sideA) && homeTransitClear(sideA.above())
+                            && homeTransitClear(sideB) && homeTransitClear(sideB.above())) {
+                        BlockPos diag = from.offset(dx, 0, dz);
+                        enqueue.accept(diag);
+                        if (homeTransitClear(diag) && homeTransitClear(diag.above())) {
+                            enqueue.accept(diag.below());
+                        }
+                    }
                 }
             }
         }, cell -> {
@@ -550,7 +582,13 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
             var support = client.level.getBlockState(floor);
             if (support.is(BlockTags.LEAVES)) {
                 return support.getFluidState().isEmpty() && support.isCollisionShapeFullBlock(client.level, floor)
-                        && clear(toPoint(cell)) && clear(toPoint(cell.above()))
+                        && homeTransitClear(cell) && homeTransitClear(cell.above())
+                        ? BlockPos.TraversalNodeStatus.ACCEPT : BlockPos.TraversalNodeStatus.SKIP;
+            }
+            if (support.is(Blocks.SNOW) || client.level.getBlockState(cell).is(Blocks.SNOW)) {
+                return homeTransitClear(cell) && homeTransitClear(cell.above())
+                        && !support.getCollisionShape(client.level, floor).isEmpty()
+                        && !PickupTerrain.hazard(support)
                         ? BlockPos.TraversalNodeStatus.ACCEPT : BlockPos.TraversalNodeStatus.SKIP;
             }
             if (!standable(toPoint(cell)) || !PickupTerrain.walkable(client, toPoint(cell)))
@@ -1399,6 +1437,13 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
                             // An out-of-range block disqualifies that block alone. Exhaust
                             // permitted local alternatives before reporting the boundary.
                             if (ore && startExcavation(step.gatherSource(), tick, null)) return StepTickResult.RUNNING;
+                            if (!ore && world.recordedHome() != null
+                                    && client.player.blockPosition().distSqr(world.recordedHome()) > 16
+                                    && startExcavation(step.gatherSource(), tick, world.recordedHome())) {
+                                log.info("MCAICORE gather_pocket_escape item={} player={} home={}",
+                                        step.outputItem(), client.player.blockPosition(), world.recordedHome());
+                                return StepTickResult.RUNNING;
+                            }
                             if (!deferred.isEmpty()) return blockedSource(step,tick);
                             if (rejectedBoundary != null && isLoaded(rejectedBoundary)
                                     && matchesGatherBlock(rejectedBoundary, step.gatherSource()))
@@ -1870,11 +1915,13 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         if (excavationLegs >= MAX_EXCAVATION_SAFETY_CEILING || tokenSupplier.get() == null) return false;
         BlockPos player = client.player.blockPosition();
         BlockPos home = world.recordedHome();
-        veinHints.removeIf(pos -> drops.nearUnsafeDrop(pos) || !isLoaded(pos) || !matchesGatherBlock(pos, source)
-                || !ExecutionBounds.contains(home, pos));
+        if (source != null) {
+            veinHints.removeIf(pos -> drops.nearUnsafeDrop(pos) || !isLoaded(pos) || !matchesGatherBlock(pos, source)
+                    || !ExecutionBounds.contains(home, pos));
+        }
         if (veinHints.isEmpty() && pickupTarget == null) {
             log.info("MCAICORE autonomy_excavation_no_loaded_vein resource={} player={}",
-                    source.itemId(), player.toShortString());
+                    source == null ? "escape" : source.itemId(), player.toShortString());
             return false;
         }
         var hints = pickupTarget != null ? List.of(pickupTarget)
@@ -1897,8 +1944,25 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
             if (verdict == ExecutionContract.LyapunovProgressMonitor.Verdict.STALLED_NO_PROGRESS) {
                 defer(focus, tick, false);
                 progressHint = null;
-                recordPrimaryStepFailure("EXCAVATION_STALLED");
-                return false;
+                excavationVisited.clear();
+                excavationProgress.reset();
+                // Switch immediately to a spatially distinct remaining vein hint instead of
+                // collapsing the entire step into NO_ACCESSIBLE_SOURCE while thousands of hints remain.
+                BlockPos stalledFocus = focus;
+                List<BlockPos> fallbackHints = hints;
+                BlockPos nextFocus = veinHints.stream()
+                        .filter(h -> !h.equals(stalledFocus) && h.distSqr(stalledFocus) > 16
+                                && !deferred.containsKey(h) && !blockCooldowns.isOnCooldown(h, tick)
+                                && permittedResource(h))
+                        .min(Comparator.comparingDouble(player::distSqr))
+                        .orElseGet(() -> fallbackHints.stream().filter(h -> !h.equals(stalledFocus)).findFirst().orElse(null));
+                if (nextFocus == null) {
+                    recordPrimaryStepFailure("EXCAVATION_STALLED");
+                    return false;
+                }
+                progressHint = nextFocus;
+                excavationProgress.observeStep(nextFocus, digDistance(player, nextFocus), totalPickCuts, reservedTierCuts + 2);
+                focus = nextFocus;
             }
             if (verdict == ExecutionContract.LyapunovProgressMonitor.Verdict.RESOURCE_FLOOR_REACHED
                     || verdict == ExecutionContract.LyapunovProgressMonitor.Verdict.HARD_SAFETY_CEILING) {
@@ -1917,7 +1981,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
                 if (!ExecutionBounds.contains(home, landing) || !withinHorizontalRadius(landing, searchRadius + 8)
                         || (pickupTarget == null ? excavationVisited.contains(landing)
                             : digDistance(landing, pickupTarget) >= digDistance(player, pickupTarget))
-                        || (isLoaded(landing.below()) && matchesGatherBlock(landing.below(), source))
+                        || (source != null && isLoaded(landing.below()) && matchesGatherBlock(landing.below(), source))
                         || world.validateHomeGround(landing, true) != null) continue;
                 var cells = new ArrayList<BlockPos>();
                 for (int y = Math.max(player.getY(), landing.getY()) + 1; y >= landing.getY(); y--) {
@@ -2058,6 +2122,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         excavationDeparture = null;
         excavationBlock = null;
         excavationClearance = List.of();
+        if (source == null) return;
         BlockPos player = client.player.blockPosition();
         for (BlockPos pos : veinHints) {
             if (pos.distSqr(player) <= 64 && isLoaded(pos) && matchesGatherBlock(pos, source)
@@ -2089,7 +2154,9 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
 
     private static boolean softExcavationBlock(BlockState state) {
         return state.is(Blocks.DIRT) || state.is(Blocks.GRASS_BLOCK) || state.is(Blocks.ROOTED_DIRT)
-                || state.is(Blocks.CLAY) || state.is(Blocks.MOSS_BLOCK);
+                || state.is(Blocks.COARSE_DIRT) || state.is(Blocks.PODZOL) || state.is(Blocks.MYCELIUM)
+                || state.is(Blocks.CLAY) || state.is(Blocks.MOSS_BLOCK) || state.is(Blocks.SNOW_BLOCK)
+                || state.is(Blocks.TERRACOTTA);
     }
 
     private int totalUsablePickaxeCuts() {
@@ -2275,10 +2342,12 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
     }
 
     private StepTickResult ensureCraftingTable(long tick) {
+        if (excavationLanding != null) return tickExcavation(null, tick);
         return workstations.ensureCraftingTable(tick, stepInitialItemCount, nativeNav, blockCooldowns,
                 travelledFloors, reversedTrailWaypoints(), () -> originAnchor = null,
                 this::approachCellsFor, pos -> liveHit(pos, 0.25),
-                wp -> startHomeLeg("GOAL_FIND_WORKSTATION_SITE", wp, tick));
+                wp -> startHomeLeg("GOAL_FIND_WORKSTATION_SITE", wp, tick),
+                target -> startExcavation(null, tick, target));
     }
 
     private StepTickResult tickEnsureWorkstation(Block block, String itemId, long tick) {
@@ -2456,8 +2525,9 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
             var reachVerdict = LocalReachabilityFilter.classify(client, player, approaches, true,
                     cell -> ExecutionBounds.contains(world.recordedHome(), cell),
                     protection::isProtectedForTravel);
-            if (reachVerdict == LocalReachabilityFilter.Verdict.PROVEN_SEALED_TARGET_POCKET
-                    || reachVerdict == LocalReachabilityFilter.Verdict.PROVEN_TRAPPED_PLAYER_POCKET) {
+            // Filter ONLY targets proven sealed in their own closed pocket; never discard all 300+
+            // valid targets on PROVEN_TRAPPED_PLAYER_POCKET (the player must climb out of the pocket).
+            if (reachVerdict == LocalReachabilityFilter.Verdict.PROVEN_SEALED_TARGET_POCKET) {
                 if (!isOre(source) || !veinHints.contains(pos)) defer(pos, tick, false);
                 if (diag != null && diag.size() < 5) diag.add(new CandidateEval(pos.toShortString(), costCache.get(pos), reachVerdict.name()));
                 continue;

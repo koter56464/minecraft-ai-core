@@ -9,6 +9,7 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.tags.FluidTags;
+import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
 
 /**
@@ -250,11 +251,12 @@ final class LocalReachabilityFilter {
     }
 
     private static boolean isTraversableStance(Minecraft client, BlockPos feet, boolean allowWater) {
-        if (!isPassableSpace(client, feet, allowWater) || !isPassableSpace(client, feet.above(), false)) {
+        BlockState feetState = client.level.getBlockState(feet);
+        boolean inWater = allowWater && feetState.getFluidState().is(FluidTags.WATER);
+        if (!isPassableSpace(client, feet, allowWater) || !isPassableSpace(client, feet.above(), inWater)) {
             return false;
         }
-        BlockState feetState = client.level.getBlockState(feet);
-        if (allowWater && feetState.getFluidState().is(FluidTags.WATER)) {
+        if (inWater) {
             return true;
         }
         BlockPos floor = feet.below();
@@ -271,6 +273,9 @@ final class LocalReachabilityFilter {
         if (!s.getFluidState().isEmpty()) {
             return allowWater && s.getFluidState().is(FluidTags.WATER);
         }
-        return s.getCollisionShape(client.level, cell).isEmpty();
+        var shape = s.getCollisionShape(client.level, cell);
+        if (shape.isEmpty()) return true;
+        // Vanilla thin snow layers (<= 2 layers, height <= 0.25) are freely traversable without jumping.
+        return s.is(Blocks.SNOW) && shape.max(Direction.Axis.Y) <= 0.25;
     }
 }
