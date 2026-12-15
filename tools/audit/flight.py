@@ -55,9 +55,9 @@ def analyze(root):
             if k=='ActionAttempt': actions.add(source)
             if k=='DecisionPlanned' and source=='goal.execute': step=p.get('step','');item=p.get('item','')
             if k=='RouteRequested':
-                row=dict(tick=w-start,purpose=p['purpose'],goals=p['goals'],nextFail=0,meters=0)
+                row=dict(tick=w-start,purpose=p.get('purpose','unknown'),goals=p.get('goals'),nextFail=0,meters=0)
                 segments.append(row)
-                current=purpose=p['purpose'];routes[purpose]+=1
+                current=purpose=p.get('purpose','unknown');routes[purpose]+=1
                 goal=(purpose,set(),tuple(math.floor(view[a]) for a in 'xyz'))
             if k=='RouteCandidate' and goal: goal[1].add(tuple(p['destination']['rows']))
             if k=='RouteState' and p.get('calculating',''): flags.add('calc')
@@ -68,7 +68,7 @@ def analyze(root):
                 if row: row['nextFail']+=1
             if k=='RoutePublished' and p.get('status','')=='RETRY': flags.add('retry')
             if k=='RouteCancelled':
-                reason=p['reason']; cancels[reason]+=1
+                reason=p.get('reason','unknown'); cancels[reason]+=1
                 if row: row.update(reason=reason,duration=w-start-row['tick']+1)
                 if goal and lastFailed and goal[0]==lastFailed[0] and goal[2]==lastFailed[2] and goal[1]:
                     if goal[1]<=lastFailed[1]: subset+=1
