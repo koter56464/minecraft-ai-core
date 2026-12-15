@@ -32,7 +32,11 @@ def analyze(root):
     visits=0; purpose=''; useful=[]; categories=Counter(); overlap=Counter(); routes=Counter()
     cancels=Counter(); failures=Counter(); time=Counter(); stepTime=Counter(); goal=None; lastFailed=None
     nextFailures=Counter(); advisory=Counter(); samples=Counter(); receipts=Counter(); distance=Counter(); identical=0; subset=0; closed=None; phase=''
+    gcfile=root/'run/gc.log'
+    pauses=[float(x) for x in re.findall(r'Pause .*? ([0-9.]+)ms',gcfile.read_text())] if gcfile.exists() else []
     suspended=False
+    nextFailMotion=Counter(); slow=Counter(); broken=Counter(); byItem=Counter()
+    gaps=0; row=None; segments=[]; actualActive=[]
     for w in sorted(events):
         actions=set(); flags=set(); step=''; item=''; motion=0; current=purpose
         for seq,k,source,p in sorted(events[w]):
@@ -42,20 +46,30 @@ def analyze(root):
             if w<=start or w>end: continue
             if k=='LeaseEnded' and p.get('executor')=='CANCELLED_BY_GUARD': suspended=True
             if k=='LeaseBound': suspended=False
+            if k=='RecordingGap': gaps+=1
+            if k=='ExecutionTiming':
+                actualActive.append(p['connectedNs']/1e6)
+                if p['connectedNs']>1500000: slow[p.get('step') or p.get('phase') or 'idle']+=1
             if k=='Observed': samples[w]+=1
             if k=='ExecutionTiming': phase=p['phase']
             if k=='ActionAttempt': actions.add(source)
             if k=='DecisionPlanned' and source=='goal.execute': step=p.get('step','');item=p.get('item','')
             if k=='RouteRequested':
+                row=dict(tick=w-start,purpose=p['purpose'],goals=p['goals'],nextFail=0,meters=0)
+                segments.append(row)
                 current=purpose=p['purpose'];routes[purpose]+=1
                 goal=(purpose,set(),tuple(math.floor(view[a]) for a in 'xyz'))
             if k=='RouteCandidate' and goal: goal[1].add(tuple(p['destination']['rows']))
             if k=='RouteState' and p.get('calculating',''): flags.add('calc')
             if k=='RouteState' and 'event' in p: advisory[p['event']]+=1
-            if k=='RouteState' and p.get('event')=='NEXT_CALC_FAILED': nextFailures[current]+=1
+            if k=='RouteState' and p.get('event')=='NEXT_CALC_FAILED':
+                nextFailures[current]+=1
+                flags.add('nextFail')
+                if row: row['nextFail']+=1
             if k=='RoutePublished' and p.get('status','')=='RETRY': flags.add('retry')
             if k=='RouteCancelled':
                 reason=p['reason']; cancels[reason]+=1
+                if row: row.update(reason=reason,duration=w-start-row['tick']+1)
                 if goal and lastFailed and goal[0]==lastFailed[0] and goal[2]==lastFailed[2] and goal[1]:
                     if goal[1]<=lastFailed[1]: subset+=1
                     if goal[1]==lastFailed[1]: identical+=1
@@ -78,8 +92,13 @@ def analyze(root):
                 motion=math.dist(prev,pos)
                 path+=motion;up+=max(0,pos[1]-prev[1]);down+=max(0,prev[1]-pos[1])
                 distance[current or 'off_route']+=motion
+            if current and row:
+                row['meters']=round(row['meters']+motion,4)
+            if 'nextFail' in flags: nextFailMotion['moving' if motion>.001 else 'still']+=1
             home='RETURN' in current and 'SCAFFOLD' not in current
             mining=any(a.endswith(('.clickBlock','.onPlayerDamageBlock')) for a in actions)
+            if mining: broken[item or 'none']+=1
+            byItem[item or 'none']+=motion
             craft=step.startswith('CRAFT') or any('CraftingExecutor.handleContainerInput' in a for a in actions)
             pickup='PICKUP' in current or 'pickup' in flags or 'receipt' in flags
             combat=any(a.startswith('MeleeExecutor.') for a in actions)
@@ -97,7 +116,9 @@ def analyze(root):
                 useful.append(w)
         prev=pos
     assert sum(categories.values())==end-start, (start,end,categories)
-    return dict(start=start,end=end,ticks=end-start,server=server,closed=closed,observed=len(samples),
+    return dict(gc=stats(pauses),activeCore=stats(actualActive),slowTicks=slow,gaps=gaps,
+                nextFailMotion=nextFailMotion,breakByItem=broken,metersByItem={k:round(v,1) for k,v in byItem.items()},
+                segments=segments,start=start,end=end,ticks=end-start,server=server,closed=closed,observed=len(samples),
                 outcome=outcome,advisory=advisory,nextFailures=nextFailures,capture=stats(capture),connected=stats(connected),exclusive=categories,
                 overlap=overlap,meters=round(path,2),up=round(up,1),down=round(down,1),cells=len(seen),
                 revisits=visits,requests=sum(routes.values()),routes=routes,time=time,items=stepTime,
