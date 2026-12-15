@@ -499,8 +499,9 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
                 && !knowledge.isInsideProtectedZone(dimension, cell.below()));
     }
 
-    // Same one-block reversible steps as PickupTerrain.hasExit. A canopy may provide
-    // transit, never the anchor. Baritone still validates and executes the actual leg.
+    // Before the first anchor only, there is no return obligation to the spawn
+    // canopy. Match the no-damage descent bound of the native movement scope.
+    // The destination still needs a verified floor and actual grounded arrival.
     private BlockPos findInitialHome(BlockPos start) {
         BlockPos[] result = {null};
         BlockPos.breadthFirstTraversal(start, 36, 1536, (from, enqueue) -> {
@@ -508,7 +509,13 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
                 BlockPos next = from.relative(dir);
                 enqueue.accept(next);
                 if (clear(toPoint(from.above(2)))) enqueue.accept(next.above());
-                if (clear(toPoint(next.above()))) enqueue.accept(next.below());
+                if (!clear(toPoint(next.above()))) continue;
+                BlockPos through = next;
+                for (int drop = 1; drop <= BaritoneSettingsScope.MAX_FALL_HEIGHT_NO_WATER_LIMIT; drop++) {
+                    if (!clear(toPoint(through)) || !homeTravelAllowed(through)) break;
+                    through = through.below();
+                    enqueue.accept(through);
+                }
             }
         }, cell -> {
             if (horizontalDistanceSq(start, cell) > 16 * 16 || Math.abs(start.getY() - cell.getY()) > 20
@@ -3092,7 +3099,9 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
             return protection.isProtectedForTravel(pos);
         }
 
-        @Override public boolean requiresReversibleTravel() { return true; }
+        @Override public boolean requiresReversibleTravel() {
+            return homeDestination == null || world.recordedHome() != null;
+        }
 
         @Override public boolean isPickupStandable(Point p) { return PickupTerrain.walkable(client, p); }
 
