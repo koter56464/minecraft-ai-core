@@ -230,28 +230,25 @@ public final class ResourceDependencyPlanner {
         int crafts = (deficit + recipe.outputCount() - 1) / recipe.outputCount();
         Map<String, Integer> needed = ingredients(recipe, crafts);
 
-        // Acquire surface/wood ingredients before smelted underground outputs (*_ingot)
-        // and reserve them across nested tool-tier prerequisites so sticks/planks are
-        // crafted on the surface once instead of triggering a mid-cave surface climb.
-        var orderedNeeded = orderedIngredients(needed);
-        Map<String, Integer> reservedWood = new HashMap<>();
-        for (var entry : orderedNeeded) {
-            String ing = entry.getKey();
-            int totalRequired = entry.getValue();
-            int have = ctx.inv.getOrDefault(ing, 0);
-            if (have < totalRequired) {
-                String err = acquire(ing, totalRequired - have, ctx, stack, depth + 1);
+        // Acquire portable inputs first. Equal-cost dependencies retain recipe order.
+        // Debit in this private branch immediately: neither siblings nor a nested
+        // workstation may spend the same unit. A failed branch is discarded wholesale.
+        var inputs = new ArrayList<>(needed.entrySet());
+        // Held units are fungible. Let earlier prerequisites claim them first.
+        inputs.sort(java.util.Comparator.comparingInt(e ->
+                ctx.inv.getOrDefault(e.getKey(), 0) >= e.getValue() ? 2 : portableInput(e.getKey()) ? 0 : 1));
+        for (var entry : inputs) {
+            String id = entry.getKey();
+            int amount = entry.getValue();
+            int missing = amount - ctx.inv.getOrDefault(id, 0);
+            if (missing > 0) {
+                String err = acquire(id, missing, ctx, stack, depth + 1);
                 if (err != null) return err;
             }
-            if (ingredientOrderPriority(ing) == 0 && needsSmeltedIngredient(needed)) {
-                int nowHave = ctx.inv.getOrDefault(ing, 0);
-                if (nowHave >= totalRequired) {
-                    int rem = nowHave - totalRequired;
-                    if (rem == 0) ctx.inv.remove(ing);
-                    else ctx.inv.put(ing, rem);
-                    reservedWood.put(ing, totalRequired);
-                }
-            }
+            int left = ctx.inv.getOrDefault(id, 0) - amount;
+            if (left < 0) return "SIMULATION_UNDERFLOW:" + id;
+            if (left == 0) ctx.inv.remove(id);
+            else ctx.inv.put(id, left);
         }
 
         // Ensure a 3x3 crafting table is available before 3x3 crafts.
@@ -279,30 +276,6 @@ public final class ResourceDependencyPlanner {
             ctx.furnaceReady = true;
         }
 
-        // Restore wood reserved for this recipe before post-workstation checks & consumption.
-        reservedWood.forEach((ing, qty) -> ctx.inv.merge(ing, qty, Integer::sum));
-
-        // A workstation craft may have consumed some ingredients reserved for this step.
-        for (var entry : orderedNeeded) {
-            String ing = entry.getKey();
-            int totalRequired = entry.getValue();
-            int have = ctx.inv.getOrDefault(ing, 0);
-            if (have < totalRequired) {
-                String err = acquire(ing, totalRequired - have, ctx, stack, depth + 1);
-                if (err != null) return err;
-            }
-        }
-
-        // Consume ingredients and credit full output yield (preserving surplus for subsequent steps!).
-        for (var entry : needed.entrySet()) {
-            String ing = entry.getKey();
-            int totalRequired = entry.getValue();
-            int remaining = ctx.inv.getOrDefault(ing, 0) - totalRequired;
-            if (remaining < 0) return "SIMULATION_UNDERFLOW:" + ing;
-            if (remaining == 0) ctx.inv.remove(ing);
-            else ctx.inv.put(ing, remaining);
-        }
-
         if (ctx.steps.size() >= MAX_STEPS) return "MAX_PLAN_STEPS_EXCEEDED";
         int produced = crafts * recipe.outputCount();
         StepKind kind = recipe.requiresFurnace() ? StepKind.SMELT
@@ -312,31 +285,9 @@ public final class ResourceDependencyPlanner {
         return null;
     }
 
-    private static List<Map.Entry<String, Integer>> orderedIngredients(Map<String, Integer> needed) {
-        var list = new ArrayList<>(needed.entrySet());
-        // Stable sort: only pull surface wood (stick/planks/log) ahead of deep-mined/smelted
-        // outputs (*_ingot, diamond, emerald, ancient_debris), while preserving raw_iron -> coal
-        // order for existing GoalProofContractTest & StageBArchitectureExperimentsTest contracts.
-        list.sort(java.util.Comparator.comparingInt(e -> ingredientOrderPriority(e.getKey())));
-        return list;
-    }
-
-    private static boolean needsSmeltedIngredient(Map<String, Integer> needed) {
-        for (String ing : needed.keySet()) {
-            if (ingredientOrderPriority(ing) == 2) return true;
-        }
-        return false;
-    }
-
-    private static int ingredientOrderPriority(String itemId) {
-        if (itemId == null) return 1;
-        if (itemId.equals("minecraft:stick") || itemId.endsWith("_planks") || itemId.endsWith("_log")) {
-            return 0;
-        }
-        if (itemId.endsWith("_ingot")) {
-            return 2;
-        }
-        return 1;
+    private boolean portableInput(String id) {
+        return catalog.gatherSourceFor(id).map(s -> s.requiredPickaxeTier() == ToolTier.NONE)
+                .orElseGet(() -> catalog.recipesFor(id).stream().anyMatch(r -> r.gridSize() == 2));
     }
 
     private static Context copyContext(Context src) {
@@ -346,11 +297,29 @@ public final class ResourceDependencyPlanner {
     }
 
     private static List<PlanStep> coalesceGatherSteps(List<PlanStep> raw) {
+        // Combine repeated visits to the same tool-free source inside a portable
+        // crafting segment. Do not cross a station, a tool gate or a different source.
         List<PlanStep> merged = new ArrayList<>();
+        int portable = -1;
         for (PlanStep step : raw) {
+            if (step.kind() == StepKind.GATHER_BLOCK && step.gatherSource().requiredPickaxeTier() == ToolTier.NONE) {
+                if (portable >= 0) {
+                    var first = merged.get(portable);
+                    if (first.outputItem().equals(step.outputItem())
+                            && first.targetAmount() + step.targetAmount() <= MAX_TARGET_COUNT) {
+                        merged.set(portable, new PlanStep(first.kind(), first.outputItem(),
+                                first.targetAmount() + step.targetAmount(), null, first.gatherSource()));
+                        continue;
+                    }
+                }
+                portable = merged.size();
+            } else if (step.kind() != StepKind.CRAFT_2X2) {
+                portable = -1;
+            }
             if (!merged.isEmpty() && step.kind() == StepKind.GATHER_BLOCK) {
                 PlanStep prev = merged.getLast();
                 if (prev.kind() == StepKind.GATHER_BLOCK && Objects.equals(prev.outputItem(), step.outputItem())) {
+                    if (portable >= 0) portable = merged.size() - 1;
                     merged.set(merged.size() - 1, new PlanStep(
                             StepKind.GATHER_BLOCK,
                             prev.outputItem(),

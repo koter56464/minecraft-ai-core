@@ -197,6 +197,18 @@ final class StageDExecutionLayerContractTest {
                 "All sticks must be ready BEFORE descending for diamond: " + steps);
     }
 
+    @Test
+    void portableGatherBatchesDoNotCrossToolAndStationBoundaries() {
+        var planner = new ResourceDependencyPlanner();
+        var result = planner.plan("minecraft:stone_axe", 1, Map.of(), false);
+        assertTrue(result.ok());
+        assertTrue(result.steps().getFirst().targetAmount() >= 2, result.steps().toString());
+        assertTrue(result.steps().getFirst().gatherSource().isTreeLog());
+        var torch = planner.plan("minecraft:torch", 4, Map.of("minecraft:coal", 1), false);
+        assertTrue(torch.ok());
+        assertTrue(torch.steps().stream().noneMatch(s -> "minecraft:coal".equals(s.outputItem())));
+    }
+
     private static final class GuardSim extends MinimalPort {
         final CoreEngine engine = new CoreEngine(this);
         final ControlManager control = new ControlManager(engine, this);
