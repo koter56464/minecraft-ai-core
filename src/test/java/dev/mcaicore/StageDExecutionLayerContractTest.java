@@ -175,6 +175,28 @@ final class StageDExecutionLayerContractTest {
         assertTrue(mission.causalFailureDiagnostic().contains("PRIMARY=PICKUP_FALL_TOO_DEEP_4"));
     }
 
+    @Test
+    void plannerSchedulesSurfaceSticksBeforeUndergroundIronAndDiamonds() {
+        var planner = new ResourceDependencyPlanner();
+        var result = planner.plan("minecraft:diamond_pickaxe", 1, Map.of(), false, false, s -> true);
+        assertTrue(result.ok(), "Diamond pickaxe plan should succeed: " + result.failureReason());
+        var steps = result.steps();
+        int lastStickCraftIdx = -1;
+        int firstRawIronIdx = -1;
+        int firstDiamondIdx = -1;
+        for (int i = 0; i < steps.size(); i++) {
+            var s = steps.get(i);
+            if ("minecraft:stick".equals(s.outputItem())) lastStickCraftIdx = i;
+            if ("minecraft:raw_iron".equals(s.outputItem()) && firstRawIronIdx < 0) firstRawIronIdx = i;
+            if ("minecraft:diamond".equals(s.outputItem()) && firstDiamondIdx < 0) firstDiamondIdx = i;
+        }
+        assertTrue(lastStickCraftIdx >= 0 && firstRawIronIdx >= 0 && firstDiamondIdx >= 0);
+        assertTrue(lastStickCraftIdx < firstRawIronIdx,
+                "All sticks must be crafted on the surface BEFORE descending for raw_iron: " + steps);
+        assertTrue(lastStickCraftIdx < firstDiamondIdx,
+                "All sticks must be ready BEFORE descending for diamond: " + steps);
+    }
+
     private static final class GuardSim extends MinimalPort {
         final CoreEngine engine = new CoreEngine(this);
         final ControlManager control = new ControlManager(engine, this);

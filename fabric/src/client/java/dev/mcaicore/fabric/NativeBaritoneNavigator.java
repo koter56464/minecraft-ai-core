@@ -566,7 +566,7 @@ final class NativeBaritoneNavigator {
         if (Flight.enabled()) Flight.event("RouteState", "native", "pathing", pathing,
                 "calculating", calculating, "goalActive", goalActive, "sameGoal", activeGoal == activeLeg.goal(),
                 "targetSatisfied", targetSatisfied);
-        if (activeGoal != activeLeg.goal() && (pathing || goalActive)) {
+        if (activeGoal != null && activeGoal != activeLeg.goal() && (pathing || goalActive)) {
             return failHard("FOREIGN_GOAL_DETECTED");
         }
         if (advisoryCalcFailed && !pathing && !calculating) {

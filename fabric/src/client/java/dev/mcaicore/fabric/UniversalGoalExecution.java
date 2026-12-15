@@ -2488,10 +2488,16 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
                 && Math.abs(pos.getX() - lastClusterAnchor.getX()) <= 2
                 && Math.abs(pos.getZ() - lastClusterAnchor.getZ()) <= 2
                 && Math.abs(pos.getY() - lastClusterAnchor.getY()) <= 5;
-        boolean lowerTrunk = source.isTreeLog() && lastClusterAnchor != null
-                && pos.getX() == lastClusterAnchor.getX() && pos.getZ() == lastClusterAnchor.getZ()
-                && pos.getY() <= lastClusterAnchor.getY() + 1;
-        boolean dropLedge = !isLoaded(pos.below()) || client.level.getBlockState(pos.below()).getCollisionShape(client.level, pos.below()).isEmpty();
+        boolean lowerTrunk = source.isTreeLog() && (
+                (lastClusterAnchor != null && pos.getX() == lastClusterAnchor.getX()
+                        && pos.getZ() == lastClusterAnchor.getZ() && pos.getY() <= lastClusterAnchor.getY() + 1)
+                || (pos.getY() <= player.getY() + 1 && isLoaded(pos.below())
+                        && !client.level.getBlockState(pos.below()).getCollisionShape(client.level, pos.below()).isEmpty()
+                        && !client.level.getBlockState(pos.below()).is(net.minecraft.tags.BlockTags.LEAVES)));
+        boolean dropLedge = !isLoaded(pos.below())
+                || client.level.getBlockState(pos.below()).getCollisionShape(client.level, pos.below()).isEmpty()
+                || (source.isTreeLog() && dy >= 2 && isLoaded(pos.below())
+                        && !client.level.getBlockState(pos.below()).is(BlockTags.LOGS));
         double pSucc = inReach ? blockCooldowns.peekSuccessProbability(pos, tick) : blockCooldowns.successProbability(pos, tick);
         return ActionCostModel.evaluateBlock(horiz, dy, inReach, obstacle, breakTicks,
                 sameCluster, lowerTrunk, dropLedge, wear, pSucc);

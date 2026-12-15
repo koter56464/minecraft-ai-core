@@ -230,14 +230,27 @@ public final class ResourceDependencyPlanner {
         int crafts = (deficit + recipe.outputCount() - 1) / recipe.outputCount();
         Map<String, Integer> needed = ingredients(recipe, crafts);
 
-        // Acquire all missing ingredients first.
-        for (var entry : needed.entrySet()) {
+        // Acquire surface/wood ingredients before smelted underground outputs (*_ingot)
+        // and reserve them across nested tool-tier prerequisites so sticks/planks are
+        // crafted on the surface once instead of triggering a mid-cave surface climb.
+        var orderedNeeded = orderedIngredients(needed);
+        Map<String, Integer> reservedWood = new HashMap<>();
+        for (var entry : orderedNeeded) {
             String ing = entry.getKey();
             int totalRequired = entry.getValue();
             int have = ctx.inv.getOrDefault(ing, 0);
             if (have < totalRequired) {
                 String err = acquire(ing, totalRequired - have, ctx, stack, depth + 1);
                 if (err != null) return err;
+            }
+            if (ingredientOrderPriority(ing) == 0 && needsSmeltedIngredient(needed)) {
+                int nowHave = ctx.inv.getOrDefault(ing, 0);
+                if (nowHave >= totalRequired) {
+                    int rem = nowHave - totalRequired;
+                    if (rem == 0) ctx.inv.remove(ing);
+                    else ctx.inv.put(ing, rem);
+                    reservedWood.put(ing, totalRequired);
+                }
             }
         }
 
@@ -266,8 +279,11 @@ public final class ResourceDependencyPlanner {
             ctx.furnaceReady = true;
         }
 
+        // Restore wood reserved for this recipe before post-workstation checks & consumption.
+        reservedWood.forEach((ing, qty) -> ctx.inv.merge(ing, qty, Integer::sum));
+
         // A workstation craft may have consumed some ingredients reserved for this step.
-        for (var entry : needed.entrySet()) {
+        for (var entry : orderedNeeded) {
             String ing = entry.getKey();
             int totalRequired = entry.getValue();
             int have = ctx.inv.getOrDefault(ing, 0);
@@ -294,6 +310,33 @@ public final class ResourceDependencyPlanner {
         ctx.steps.add(new PlanStep(kind, recipe.outputItem(), produced, recipe, null));
         ctx.inv.merge(recipe.outputItem(), produced, Integer::sum);
         return null;
+    }
+
+    private static List<Map.Entry<String, Integer>> orderedIngredients(Map<String, Integer> needed) {
+        var list = new ArrayList<>(needed.entrySet());
+        // Stable sort: only pull surface wood (stick/planks/log) ahead of deep-mined/smelted
+        // outputs (*_ingot, diamond, emerald, ancient_debris), while preserving raw_iron -> coal
+        // order for existing GoalProofContractTest & StageBArchitectureExperimentsTest contracts.
+        list.sort(java.util.Comparator.comparingInt(e -> ingredientOrderPriority(e.getKey())));
+        return list;
+    }
+
+    private static boolean needsSmeltedIngredient(Map<String, Integer> needed) {
+        for (String ing : needed.keySet()) {
+            if (ingredientOrderPriority(ing) == 2) return true;
+        }
+        return false;
+    }
+
+    private static int ingredientOrderPriority(String itemId) {
+        if (itemId == null) return 1;
+        if (itemId.equals("minecraft:stick") || itemId.endsWith("_planks") || itemId.endsWith("_log")) {
+            return 0;
+        }
+        if (itemId.endsWith("_ingot")) {
+            return 2;
+        }
+        return 1;
     }
 
     private static Context copyContext(Context src) {

@@ -50,12 +50,18 @@ final class MeleeExecutor {
     private int weaponSlot() {
         var inv = client.player.getInventory();
         int axe = -1;
+        int pickaxe = -1;
+        int shovel = -1;
         for (int slot = 0; slot < 9; slot++) {
             var stack = inv.getItem(slot);
             if (stack.is(ItemTags.SWORDS)) return slot;
             if (axe < 0 && stack.is(ItemTags.AXES)) axe = slot;
+            if (pickaxe < 0 && stack.is(ItemTags.PICKAXES)) pickaxe = slot;
+            if (shovel < 0 && stack.is(ItemTags.SHOVELS)) shovel = slot;
         }
-        return axe >= 0 ? axe : inv.getSelectedSlot();
+        if (axe >= 0) return axe;
+        if (pickaxe >= 0) return pickaxe;
+        return shovel >= 0 ? shovel : inv.getSelectedSlot();
     }
 
     private ItemStack weapon() {
