@@ -1484,8 +1484,10 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
         if (universalGoal.active() || (snap.activeTaskId() == null && oakMission != null
                 && oakMission.state().phase() == dev.mcaicore.C4OakMission.Phase.IDLE)) {
             String item = HudText.name("item", st.targetItem());
+            String reason = snap.owner() == dev.mcaicore.ControlOwner.GUARD && universalGoal.suspended()
+                    ? world.currentGuardPlan().reason() : st.reason();
             String summary = HudText.text("goal", item, HudText.state(st.phase()),
-                    st.currentCount(), st.targetCount(), HudText.reasonSuffix(st.reason()));
+                    st.currentCount(), st.targetCount(), HudText.reasonSuffix(reason));
             var step = universalGoal.currentStep();
             if (step == null) return summary;
             String action = HudText.text("step." + step.kind().name().toLowerCase(java.util.Locale.ROOT),

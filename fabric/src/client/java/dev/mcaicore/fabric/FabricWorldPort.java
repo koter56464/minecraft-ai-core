@@ -402,9 +402,14 @@ public final class FabricWorldPort implements GuardPort {
         boolean criticalTool = mining && !UniversalGoalExecution.canKeepMining(tool);
         threats = observeHostiles(player);
         var verdict = threats.assess(player.getHealth());
+        // Loss of proximity is expected while escaping. Preserve only a live
+        // hostile retreat. performGuardStep revalidates the anchor each tick.
+        boolean completingRetreat = guardRouteIssued && retreatRouteActive && !blastRoute
+                && "HOSTILE_THREAT".equals(plan.reason()) && guardRouteDestination != null
+                && !reachedGuardRouteDestination() && hostileRouteBusy(threats.tick());
         return new SurvivalGuard.Reading(safety, player.isOnFire(),
                 player.isEyeInFluid(FluidTags.WATER), player.getHealth(), criticalTool,
-                verdict.imminentThreat(), threats.escapeBudget() != Integer.MAX_VALUE);
+                verdict.imminentThreat() || completingRetreat, threats.escapeBudget() != Integer.MAX_VALUE);
     }
 
     private Snapshot observeHostiles(LocalPlayer player) {
@@ -765,6 +770,11 @@ public final class FabricWorldPort implements GuardPort {
         blastRoute = false;
     }
 
+    private boolean hostileRouteBusy(long now) {
+        return now - routeStarted < 4 || baritone.getCustomGoalProcess().isActive()
+                || baritone.getPathingBehavior().isPathing();
+    }
+
     private void respondToHostiles() {
         var player = client.player;
         long now = client.level.getGameTime();
@@ -775,11 +785,10 @@ public final class FabricWorldPort implements GuardPort {
         int budget = threats.escapeBudget();
         boolean urgent = budget != Integer.MAX_VALUE;
         if (guardRouteIssued) {
-            boolean busy = baritone.getCustomGoalProcess().isActive() || baritone.getPathingBehavior().isPathing();
             boolean unsafe = !safeFromThreats(guardRouteDestination);
             boolean late = urgent && (!blastRoute || budget == 0
                     || (!baritone.getPathingBehavior().isPathing() && now - routeStarted >= 3));
-            if (!unsafe && !late && (busy || now - routeStarted < 4)) return;
+            if (!unsafe && !late && hostileRouteBusy(now)) return;
             traceThreat("route", unsafe ? "threat_changed" : late ? "deadline" : "failed");
             cancelBaritoneRouteImmediately("hostile_route_failed");
             guardRouteIssued = retreatRouteActive = blastRoute = false;
