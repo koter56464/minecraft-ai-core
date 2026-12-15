@@ -219,7 +219,7 @@ final class NativeBaritoneNavigator {
             case "PLAYER_OUTSIDE_TRAVEL_BOUNDS", "PLAYER_CHUNK_UNLOADED", "NO_PLAYER",
                     "PLAYER_IN_PROTECTED_AREA", "NO_ACTIVE_TOKEN", "SETTINGS_OWNED_BY_GUARD",
                     "TOKEN_OR_EPOCH_INVALIDATED", "TRAVEL_BOUND_EXCEEDED", "PROTECTED_AREA_VIOLATION",
-                    "CHUNK_UNLOADED", "PLAYER_OUTSIDE_HOME_RADIUS", "START_EXCEPTION" -> true;
+                    "CHUNK_UNLOADED", "PLAYER_OUTSIDE_HOME_RADIUS", "START_EXCEPTION", "FOREIGN_GOAL_DETECTED" -> true;
             default -> false;
         };
     }
@@ -506,6 +506,20 @@ final class NativeBaritoneNavigator {
         checkedCurrent = current;
         checkedNext = next;
 
+        // The behavior may clear its goal during arrival. A remaining executor
+        // still needs an exact path or custom-process identity before handoff.
+        Goal activeGoal = port.activeGoal();
+        boolean pathing = port.isPathing();
+        boolean calculating = port.isCalcInProgress();
+        boolean goalActive = port.isCustomGoalActive();
+        if (pathing || goalActive) {
+            boolean ownsProcess = goalActive && port.ownsCustomGoal(activeLeg.goal());
+            boolean ownsPath = current != null && current.getPath() != null
+                    && current.getPath().getGoal() == activeLeg.goal();
+            if (foreignGoal(activeGoal != null, activeGoal == activeLeg.goal(), goalActive, ownsProcess, ownsPath))
+                return failHard("FOREIGN_GOAL_DETECTED");
+        }
+
         // 4. Independent arrival verification (never trust AT_GOAL alone).
         boolean targetSatisfied = (continuousFollow || (pickupPurpose(activeLeg.purpose())
                 ? world.isPickupStandable(player.blockPos()) : world.isStandable(player.blockPos())))
@@ -558,17 +572,10 @@ final class NativeBaritoneNavigator {
         }
 
         // 5. Verify Baritone is still driving our exact goal.
-        Goal activeGoal = port.activeGoal();
         if (activeGoal == activeLeg.goal()) pendingGoalRefresh = false;
-        boolean pathing = port.isPathing();
-        boolean calculating = port.isCalcInProgress();
-        boolean goalActive = port.isCustomGoalActive();
         if (Flight.enabled()) Flight.event("RouteState", "native", "pathing", pathing,
                 "calculating", calculating, "goalActive", goalActive, "sameGoal", activeGoal == activeLeg.goal(),
                 "targetSatisfied", targetSatisfied);
-        if (activeGoal != null && activeGoal != activeLeg.goal() && (pathing || goalActive)) {
-            return failHard("FOREIGN_GOAL_DETECTED");
-        }
         if (advisoryCalcFailed && !pathing && !calculating) {
             return failSafe("CALC_FAILED");
         }
@@ -664,6 +671,12 @@ final class NativeBaritoneNavigator {
     void cancelHard(String reason) {
         requireClientThread();
         clearStateAndCancel(true, reason);
+    }
+
+    static boolean foreignGoal(boolean present, boolean same, boolean customActive,
+                               boolean ownsProcess, boolean ownsPath) {
+        if (customActive && !ownsProcess) return true;
+        return present ? !same : !ownsProcess && !ownsPath;
     }
 
     private Result failSafe(String reason) {

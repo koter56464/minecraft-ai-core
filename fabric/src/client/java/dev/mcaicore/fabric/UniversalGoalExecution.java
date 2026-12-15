@@ -161,6 +161,10 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
 
     private boolean singleTargetRoutes;
     private int singleTargetBudget;
+    private Set<Point> failedApproachCells = Set.of();
+    private BlockPos failedApproachOrigin;
+    private long failedApproachTick;
+    private List<Point> dispatchedApproach = List.of();
     private final FailureCooldownMap<BlockPos> blockCooldowns = new FailureCooldownMap<>();
     private final DecisionDiagnostics.IdleTracker idleTracker = new DecisionDiagnostics.IdleTracker("goal");
     private record PreparedBlock(BlockPos pos, BlockState state, ResourceKey<Level> dimension, int playerId,
@@ -1064,6 +1068,8 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         lastTools = availableTools();
         this.singleTargetRoutes = false;
         this.singleTargetBudget = 0;
+        failedApproachCells = Set.of();
+        dispatchedApproach = List.of();
         this.preparedNextBlock = null;
         this.previewed = false;
         this.lastClusterAnchor = null;
@@ -1411,6 +1417,11 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
                         oreCandidates.addAll(oreApproaches);
                     } else {
                         defer(oreApproaches.getFirst(), tick, false);
+                    }
+                    if ("CALC_FAILED".equals(nativeNav.lastFailure())) {
+                        failedApproachOrigin = client.player.blockPosition().immutable();
+                        failedApproachCells = Set.copyOf(dispatchedApproach);
+                        failedApproachTick = tick;
                     }
                     oreApproaches = List.of();
                     if (nativeNav.fatalFailure() != null) return StepTickResult.failed(nativeNav.fatalFailure());
@@ -2683,11 +2694,18 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
                             && horizontalDistanceSq(blockPos(g), first) <= 2
                             && PickupTerrain.walkable(client, g) && raycastBlock(first, eyeAt(g), 0.25) != null)
                             .toList() : List.<Point>of();
-            var preferred = contact.isEmpty() ? inner : contact;
+            List<Point> ideal = contact.isEmpty() ? inner : contact;
+            // Do not constrain a retry to a failed contact subset when a different
+            // verified interaction stance exists. Never blacklist the target.
+            List<Point> alternatives = !failedApproachCells.isEmpty() && player.equals(failedApproachOrigin)
+                    && tick - failedApproachTick <= 20
+                    ? goals.stream().filter(p -> !failedApproachCells.contains(p)).toList() : List.of();
+            var preferred = alternatives.isEmpty() ? ideal : alternatives;
             if (nativeNav.startLeg("GOAL_ORE_APPROACH", preferred.isEmpty() ? List.copyOf(goals) : preferred,
                     cell -> (preferred.isEmpty() || preferred.contains(cell)) && ores.stream().anyMatch(pos -> isLoaded(pos)
                             && matchesGatherBlock(pos, source) && world.miningHit(pos) != null),
                     tick, C4SegmentedRoute.PLANNING_TIMEOUT)) {
+                dispatchedApproach = preferred.isEmpty() ? List.copyOf(goals) : preferred;
                 oreApproaches = List.copyOf(ores);
                 return true;
             }

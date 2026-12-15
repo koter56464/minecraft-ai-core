@@ -13,6 +13,14 @@ final class ExecutionAuditTest {
         assertFalse(pending.reobserveGeometry(200));
     }
 
+    @Test void clearedBehaviorNeedsIndependentOwnershipWhileDriving() {
+        assertTrue(NativeBaritoneNavigator.foreignGoal(false, false, false, false, false));
+        assertFalse(NativeBaritoneNavigator.foreignGoal(false, false, false, false, true));
+        assertFalse(NativeBaritoneNavigator.foreignGoal(false, false, true, true, false));
+        assertTrue(NativeBaritoneNavigator.foreignGoal(true, false, true, true, false));
+        assertTrue(NativeBaritoneNavigator.foreignGoal(true, true, true, false, true));
+    }
+
     @Test void tiedOutboundStepTurnsInsteadOfExtendingTheSameTunnel() {
         var target = new BlockPos(0, -50, 0);
         double turn = UniversalGoalExecution.staircaseTieBreak(new BlockPos(1, 0, 1), target, 3);
