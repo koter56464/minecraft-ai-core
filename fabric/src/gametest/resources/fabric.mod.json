@@ -17,6 +17,7 @@
       "dev.mcaicore.fabric.SpawnHomeRegressionGameTest",
       "dev.mcaicore.fabric.GuardMiningRecoveryGameTest",
       "dev.mcaicore.fabric.MixedBoundaryGameTest",
+      "dev.mcaicore.fabric.BoundaryRefreshGameTest",
       "dev.mcaicore.fabric.UniversalGoalRecoveryGameTest",
       "dev.mcaicore.fabric.CreeperEscapeGameTest",
       "dev.mcaicore.fabric.MeleeGameTest",

@@ -1352,8 +1352,10 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
                             // permitted local alternatives before reporting the boundary.
                             if (ore && startExcavation(step.gatherSource(), tick, null)) return StepTickResult.RUNNING;
                             if (!deferred.isEmpty()) return blockedSource(step,tick);
-                            if (rejectedBoundary != null) return StepTickResult.failed(ExecutionBounds.reject(
-                                    "PICKUP_OUTSIDE_HOME_RADIUS", world.recordedHome(), rejectedBoundary));
+                            if (rejectedBoundary != null && isLoaded(rejectedBoundary)
+                                    && matchesGatherBlock(rejectedBoundary, step.gatherSource()))
+                                return StepTickResult.failed(ExecutionBounds.reject(
+                                        "PICKUP_OUTSIDE_HOME_RADIUS", world.recordedHome(), rejectedBoundary));
                             return exploreGatherFrontier(tick);
                         }
                     } else {
@@ -1572,7 +1574,8 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
     private boolean validLog(BlockPos pos, ItemRecipe.GatherSource source, long tick) {
         return isLoaded(pos) && withinHorizontalRadius(pos, searchRadius) && !travelledFloors.contains(pos)
                 && !blockCooldowns.isOnCooldown(pos, tick) && matchesGatherBlock(pos, source)
-                && withinPickupEnvelope(pos) && hasDryExposure(pos) && world.miningAllowed(pos)
+                && !drops.nearUnsafeDrop(pos) && ExecutionBounds.possibleContact(world.recordedHome(), pos)
+                && hasDryExposure(pos) && world.miningAllowed(pos)
                 && !protection.previewHarvestTarget(pos, configSupplier.get().protectStructures()).protectedCell();
     }
 
@@ -2250,6 +2253,8 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
 
     private boolean scanOreChunks(ItemRecipe.GatherSource source, long tick) {
         if (oreFilter == null) {
+            // Keep evidence across slices of this scan only.
+            rejectedBoundary = null;
             if (tick - stepStarted < 20 && !isLoaded(originAnchor)) return false;
             oreFilter = new BlockOptionalMetaLookup(source.blockIds().stream()
                     .map(FabricBlockValidationPort::findBlock).filter(Objects::nonNull).toList());
@@ -2465,6 +2470,8 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         if (client.player == null || client.level == null || source == null) return null;
         BlockPos origin = client.player.blockPosition();
         boolean protect = configSupplier.get().protectStructures();
+        // A previous scan may have had a different origin, radius, or world.
+        rejectedBoundary = null;
         int r = requireReach ? Math.min(5, searchRadius) : searchRadius;
         BlockOptionalMetaLookup lookup = new BlockOptionalMetaLookup(source.blockIds().stream()
                 .map(FabricBlockValidationPort::findBlock).filter(Objects::nonNull).toList());

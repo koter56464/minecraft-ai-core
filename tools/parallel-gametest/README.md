@@ -80,7 +80,7 @@ All 26 original fast Single-Player Client GameTests — including `AiCoreGuiGame
 4. **Memory & GPU init budget:** Each Minecraft 26.3 Client GameTest JVM uses ~1.4–1.9 GB peak RSS (`~6.2 GB` combined at 4 workers with `-Xmx2G`). Keep `--stagger 1.5` (seconds) so 4 GLFW/OpenGL contexts do not initialize in the exact same millisecond. Going above 4 workers on this machine is not recommended due to OpenGL context contention and diminishing returns.
 5. **Disk space:** Worker `run/` directories remain under `<out>` for post-mortem log/journal inspection; remove old `fabric/build/parallel-gametest/*` folders periodically.
 
-The fast preset now also runs SpawnHomeRegression, GuardMiningRecovery and MixedBoundary.
+The fast preset now also runs SpawnHomeRegression, GuardMiningRecovery, MixedBoundary and BoundaryRefresh.
 These exercise a replayed spawn, a controlled threat and a controlled resource boundary.
 Count a natural mission only from a separate Natural run with its server postconditions.
 The all preset covers registered entrypoints. Use --tests for the additional stress classes.
