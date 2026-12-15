@@ -730,8 +730,17 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
         // Stage C1: the whole connected tick is atomic with respect to the
         // ControlManager monitor, so no command can interleave with a human or
         // Guard transition, and CoreEngine is only mutated under that monitor.
+        long started = flight == null ? 0 : System.nanoTime();
         control.runLocked(() -> connectedTick(client));
-        if (flight != null) flight.timing(client.getFps());
+        if (flight != null) {
+            long elapsed = System.nanoTime() - started;
+            var state = universalGoal == null ? null : universalGoal.state();
+            Flight.event("ExecutionTiming", "client", "connectedNs", elapsed,
+                    "phase", state == null ? null : state.phase().name(),
+                    "step", state == null ? null : state.currentStepSummary(),
+                    "index", state == null ? -1 : state.stepIndex());
+            flight.timing(client.getFps());
+        }
     }
 
     public static void observeCorrection(net.minecraft.world.phys.Vec3 from) {
