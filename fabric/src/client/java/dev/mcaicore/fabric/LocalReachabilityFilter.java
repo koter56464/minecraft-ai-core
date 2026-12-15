@@ -13,7 +13,7 @@ import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
 
 /**
- * Fast, sound, zero-chunk-loading bounded 3D local reachability filter on the client thread.
+ * Bounded, loaded-chunk-only 3D local reachability filter on the client thread.
  *
  * <p>Uses a bidirectional finite-basin enclosure certificate inspired by Phase 2 M2
  * {@code BaritoneCompatibleReachabilityCertifier}:
@@ -24,7 +24,7 @@ import net.minecraft.world.level.block.state.BlockState;
  *       entire backward-reachable basin under non-breaking Baritone moves (cardinal + collision-free
  *       diagonal walk, 1-block step-up, 1–3 block safe drop, optional shallow water) exhausts
  *       without touching unloaded chunks and without intersecting the player's forward ball,
- *       the candidate is <b>mathematically proven unreachable</b> under {@code allowBreak=false, allowPlace=false}.</li>
+ *       the candidate is closed in the modeled graph. Unsupported movement edges require delegation.</li>
  *   <li>When both forward and reverse searches remain open past their bounded node caps, returns
  *       {@link Verdict#OPEN_DELEGATE_BARITONE} (zero false rejections on long winding paths).</li>
  * </ul>
@@ -165,6 +165,10 @@ final class LocalReachabilityFilter {
         boolean reverseTouchedUnloaded = false;
         while (!queue.isEmpty() && reverseVisited.size() < REVERSE_MAX_NODES) {
             BlockPos v = queue.poll();
+            // The local graph does not model swimming vertically or native
+            // gap jumps. A missing edge here is not an enclosure certificate.
+            if (allowWaterTravel && client.level.getBlockState(v).getFluidState().is(FluidTags.WATER))
+                return Verdict.OPEN_DELEGATE_BARITONE;
             // Any predecessor u from which a single forward move u -> v is valid:
             for (Direction dir : Direction.Plane.HORIZONTAL) {
                 BlockPos horiz = v.relative(dir);
@@ -172,6 +176,10 @@ final class LocalReachabilityFilter {
                     reverseTouchedUnloaded = true;
                     continue;
                 }
+                if (isPassableSpace(client, horiz, allowWaterTravel)
+                        && isPassableSpace(client, horiz.above(), allowWaterTravel)
+                        && isPassableSpace(client, horiz.below(), allowWaterTravel))
+                    return Verdict.OPEN_DELEGATE_BARITONE;
                 // Predecessor 1: flat walk horiz -> v
                 if (canEnter(client, horiz, allowWaterTravel, withinBounds, isProtected)) {
                     if (forwardVisited.contains(horiz.asLong())) return Verdict.CERTIFIED_LOCAL_REACHABLE;
