@@ -55,7 +55,6 @@ public final class PostBlastCraterWorld implements BlastWorldView {
 
     /** True iff voxel (bx, by, bz) was destroyed (turned to air) by an earlier explosion crater. */
     public boolean isCratered(int bx, int by, int bz) {
-        if (delegate.isBlastResistant(bx, by, bz)) return false;
         double vx = bx + 0.5, vy = by + 0.5, vz = bz + 0.5;
         boolean inAny = false;
         for (Crater c : craters) {
@@ -66,6 +65,7 @@ public final class PostBlastCraterWorld implements BlastWorldView {
             }
         }
         if (!inAny) return false;
+        if (delegate.isBlastResistant(bx, by, bz)) return false;
         if (!protectedZones.isEmpty()) {
             VoxelPos vp = new VoxelPos(bx, by, bz);
             for (ProtectedZone pz : protectedZones) {
