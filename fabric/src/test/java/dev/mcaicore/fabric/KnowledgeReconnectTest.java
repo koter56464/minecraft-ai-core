@@ -14,6 +14,33 @@ import static org.junit.jupiter.api.Assertions.*;
 class KnowledgeReconnectTest {
     private static final String DIM = "minecraft:overworld";
 
+    @Test void distinctLossyWorldNamesCannotShareOrClearEachOthersProtection(@TempDir Path root) {
+        for (String prefix : new String[]{"sp_", "sp_" + "a".repeat(70)}) {
+            String one = prefix + "мир_19";
+            String two = prefix + "дом_19";
+            var a = new WorldKnowledgeStore(root, one, null);
+            a.addProtectedZone(new WorldKnowledgeStore.ProtectedZone(DIM, BlockPos.ZERO, 4, "keep"));
+            a.save();
+            var b = new WorldKnowledgeStore(root, two, null);
+            assertFalse(b.isInsideProtectedZone(DIM, BlockPos.ZERO));
+            b.clearAll();
+            assertTrue(new WorldKnowledgeStore(root, one, null).isInsideProtectedZone(DIM, BlockPos.ZERO));
+        }
+    }
+
+    @Test void legacyRestrictionsSurviveMigrationWithoutResurrectingAfterClear(@TempDir Path root) throws Exception {
+        Path old = Files.createDirectories(root.resolve("mcaicore-knowledge")).resolve("sp_____19.properties");
+        String data = "zone.0=minecraft:overworld|0,0,0|4|legacy\nfurnace.0=minecraft:overworld|0,0,0\n";
+        Files.writeString(old, data);
+        String key = "sp_мир_19";
+        var a = new WorldKnowledgeStore(root, key, null);
+        assertTrue(a.isInsideProtectedZone(DIM, BlockPos.ZERO));
+        assertEquals(0, a.summary().furnaces(), "Ambiguous observations are not portable");
+        a.clearAll();
+        assertFalse(new WorldKnowledgeStore(root, key, null).isInsideProtectedZone(DIM, BlockPos.ZERO));
+        assertEquals(data, Files.readString(old));
+    }
+
     @Test void reconnectSeesLatestZonesAndNeverResurrectsClearedData(@TempDir Path root) throws Exception {
         var old = new WorldKnowledgeStore(root, "lab", null);
         for (int i = 0; i < 80; i++) {

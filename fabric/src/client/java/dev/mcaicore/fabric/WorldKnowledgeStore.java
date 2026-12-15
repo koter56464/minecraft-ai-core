@@ -114,17 +114,33 @@ public final class WorldKnowledgeStore {
     private boolean dirty;
 
     WorldKnowledgeStore(Path configDir, String rawWorldKey, Logger log) {
-        this.worldKey = sanitizeWorldKey(rawWorldKey);
+        String legacy = legacyWorldKey(rawWorldKey);
+        // A lossy filename cannot identify a world. Keep compatible names for
+        // exact keys, and use a separator that the old sanitizer never emitted.
+        this.worldKey = rawWorldKey == null || rawWorldKey.isBlank() || legacy.equals(rawWorldKey)
+                ? legacy : legacy.substring(0, Math.min(27, legacy.length())) + "~"
+                    + java.util.UUID.nameUUIDFromBytes(rawWorldKey.getBytes(StandardCharsets.UTF_8));
         this.file = configDir == null ? null
                 : fileState(configDir.resolve("mcaicore-knowledge").resolve(this.worldKey + ".properties"));
         this.log = log;
         if (file != null) synchronized (file) {
             writePending();
-            load(file.path);
+            Path old = file.path.resolveSibling(legacy + ".properties");
+            if (!legacy.equals(worldKey) && file.pending == null && Files.notExists(file.path) && Files.exists(old)) {
+                // Older names could belong to multiple worlds. Carry restrictions
+                // forward conservatively, never station observations or writes.
+                load(old);
+                craftingTables.clear();
+                furnaces.clear();
+                storages.clear();
+                if (log != null) log.info("MCAICORE inherited {} legacy zones for {}", protectedZones.size(), worldKey);
+            } else {
+                load(file.path);
+            }
         }
     }
 
-    static String sanitizeWorldKey(String raw) {
+    private static String legacyWorldKey(String raw) {
         if (raw == null || raw.isBlank()) return "default";
         String cleaned = raw.strip().toLowerCase(Locale.ROOT).replaceAll("[^a-z0-9._-]", "_");
         if (cleaned.length() > 64) cleaned = cleaned.substring(0, 64);
@@ -233,16 +249,8 @@ public final class WorldKnowledgeStore {
         furnaces.clear();
         storages.clear();
         protectedZones.clear();
-        dirty = false;
-        if (file != null) synchronized (file) {
-            file.pending = null;
-            try {
-                Files.deleteIfExists(file.path);
-            } catch (IOException ex) {
-                dirty = true;
-                if (log != null) log.warn("MCAICORE failed to clear world knowledge at {}", file.path, ex);
-            }
-        }
+        // A persisted empty snapshot prevents reimporting legacy zones.
+        save();
     }
 
     public void clearProtectedZones() {
