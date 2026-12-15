@@ -139,6 +139,10 @@ public final class ActionCostModel {
             long lastFailTick;
             double failX, failY, failZ;
             boolean hasPos;
+
+            boolean expired(long tick) {
+                return tick - lastFailTick > MAX_COOLDOWN_TICKS * 2;
+            }
         }
 
         private final LinkedHashMap<K, Entry> entries = new LinkedHashMap<>();
@@ -151,7 +155,7 @@ public final class ActionCostModel {
         public void recordFailure(K key, long tick, double x, double y, double z) {
             if (key == null) return;
             Entry e = entries.remove(key);
-            if (e == null) {
+            if (e == null || e.expired(tick)) {
                 if (entries.size() >= CAPACITY) entries.pollFirstEntry();
                 e = new Entry();
             }
@@ -160,11 +164,11 @@ public final class ActionCostModel {
             long backoff = Math.min(MAX_COOLDOWN_TICKS, BASE_COOLDOWN_TICKS * (1L << Math.min(3, e.failures - 1)));
             e.cooldownUntil = tick + backoff;
             e.lastFailTick = tick;
-            if (Double.isFinite(x) && Double.isFinite(y) && Double.isFinite(z)) {
+            e.hasPos = Double.isFinite(x) && Double.isFinite(y) && Double.isFinite(z);
+            if (e.hasPos) {
                 e.failX = x;
                 e.failY = y;
                 e.failZ = z;
-                e.hasPos = true;
             }
         }
 
@@ -182,6 +186,7 @@ public final class ActionCostModel {
                 double dy = curY - e.failY;
                 double dz = curZ - e.failZ;
                 if (dx * dx + dy * dy + dz * dz > releaseDist * releaseDist) {
+                    e.hasPos = false; // Consume the movement once per failed approach.
                     e.cooldownUntil = tick;
                     e.failures = Math.max(0, e.failures - 1);
                     return false;
@@ -203,8 +208,7 @@ public final class ActionCostModel {
         private double probability(K key, long tick, boolean prune) {
             Entry e = entries.get(key);
             if (e == null || e.failures <= 0) return 1.0;
-            long elapsed = Math.max(0L, tick - e.lastFailTick);
-            if (elapsed > MAX_COOLDOWN_TICKS * 2) {
+            if (e.expired(tick)) {
                 if (prune) entries.remove(key);
                 return 1.0;
             }
@@ -220,7 +224,7 @@ public final class ActionCostModel {
         }
 
         public void pruneExpired(long tick) {
-            entries.values().removeIf(e -> tick - e.lastFailTick > MAX_COOLDOWN_TICKS * 2);
+            entries.values().removeIf(e -> e.expired(tick));
         }
 
         public int size() {

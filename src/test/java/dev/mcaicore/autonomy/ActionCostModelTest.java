@@ -51,6 +51,30 @@ final class ActionCostModelTest {
     }
 
     @Test
+    void repeatedObservationsOfOneMoveReleaseOnlyOneFailure() {
+        var map = new FailureCooldownMap<String>();
+        map.recordFailure("cow", 10, 0, 0, 0);
+        map.recordFailure("cow", 100, 0, 0, 0);
+        assertFalse(map.isOnCooldown("cow", 101, 4, 0, 0, 3));
+        double remaining = map.peekSuccessProbability("cow", 101);
+        assertTrue(remaining < 1);
+        for (int tick = 102; tick < 120; tick++) {
+            assertFalse(map.isOnCooldown("cow", tick, 4, 0, 0, 3));
+            assertEquals(remaining, map.peekSuccessProbability("cow", tick));
+        }
+    }
+
+    @Test
+    void expiredHistoryCannotExtendNewFailureWithoutAScoringPass() {
+        var map = new FailureCooldownMap<String>();
+        map.recordFailure("drop", 10);
+        assertEquals(1.0, map.peekSuccessProbability("drop", 1500));
+        map.recordFailure("drop", 1500);
+        assertTrue(map.isOnCooldown("drop", 1579));
+        assertFalse(map.isOnCooldown("drop", 1580));
+    }
+
+    @Test
     void scoringAPreviewDoesNotPruneFailureHistory() {
         var map = new FailureCooldownMap<String>();
         map.recordFailure("ore", 100);
