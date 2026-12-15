@@ -31,7 +31,8 @@ def analyze(root):
     view={}; prev=None; last=None; seen=set(); path=0; up=down=0
     visits=0; purpose=''; useful=[]; categories=Counter(); overlap=Counter(); routes=Counter()
     cancels=Counter(); failures=Counter(); time=Counter(); stepTime=Counter(); goal=None; lastFailed=None
-    samples=Counter(); receipts=Counter(); distance=Counter(); identical=0; subset=0; closed=None; phase=''
+    nextFailures=Counter(); advisory=Counter(); samples=Counter(); receipts=Counter(); distance=Counter(); identical=0; subset=0; closed=None; phase=''
+    suspended=False
     for w in sorted(events):
         actions=set(); flags=set(); step=''; item=''; motion=0; current=purpose
         for seq,k,source,p in sorted(events[w]):
@@ -39,6 +40,8 @@ def analyze(root):
             if k=='RecordingClosed': closed=p
             if k=='MissionEnded': outcome=p
             if w<=start or w>end: continue
+            if k=='LeaseEnded' and p.get('executor')=='CANCELLED_BY_GUARD': suspended=True
+            if k=='LeaseBound': suspended=False
             if k=='Observed': samples[w]+=1
             if k=='ExecutionTiming': phase=p['phase']
             if k=='ActionAttempt': actions.add(source)
@@ -48,6 +51,8 @@ def analyze(root):
                 goal=(purpose,set(),tuple(math.floor(view[a]) for a in 'xyz'))
             if k=='RouteCandidate' and goal: goal[1].add(tuple(p['destination']['rows']))
             if k=='RouteState' and p.get('calculating',''): flags.add('calc')
+            if k=='RouteState' and 'event' in p: advisory[p['event']]+=1
+            if k=='RouteState' and p.get('event')=='NEXT_CALC_FAILED': nextFailures[current]+=1
             if k=='RoutePublished' and p.get('status','')=='RETRY': flags.add('retry')
             if k=='RouteCancelled':
                 reason=p['reason']; cancels[reason]+=1
@@ -73,12 +78,12 @@ def analyze(root):
                 motion=math.dist(prev,pos)
                 path+=motion;up+=max(0,pos[1]-prev[1]);down+=max(0,prev[1]-pos[1])
                 distance[current or 'off_route']+=motion
-            home='RETURN' in current and 'SCAFFOLD' not in current or phase=='RETURNING_HOME'
+            home='RETURN' in current and 'SCAFFOLD' not in current
             mining=any(a.endswith(('.clickBlock','.onPlayerDamageBlock')) for a in actions)
             craft=step.startswith('CRAFT') or any('CraftingExecutor.handleContainerInput' in a for a in actions)
             pickup='PICKUP' in current or 'pickup' in flags or 'receipt' in flags
             combat=any(a.startswith('MeleeExecutor.') for a in actions)
-            recover='REJOIN' in current or phase=='SUSPENDED' or 'ESCAPE' in current
+            recover='REJOIN' in current or suspended or phase=='SUSPENDED' or 'ESCAPE' in current
             checks=[('place','place' in flags),('combat',combat),('eat/use',view.get('using')),
                     ('break',mining),('smelt',step=='SMELT'),('craft',craft),('pickup',pickup),
                     ('return',home),('recovery',recover),('move',motion>.001),
@@ -93,7 +98,7 @@ def analyze(root):
         prev=pos
     assert sum(categories.values())==end-start, (start,end,categories)
     return dict(start=start,end=end,ticks=end-start,server=server,closed=closed,observed=len(samples),
-                outcome=outcome,capture=stats(capture),connected=stats(connected),exclusive=categories,
+                outcome=outcome,advisory=advisory,nextFailures=nextFailures,capture=stats(capture),connected=stats(connected),exclusive=categories,
                 overlap=overlap,meters=round(path,2),up=round(up,1),down=round(down,1),cells=len(seen),
                 revisits=visits,requests=sum(routes.values()),routes=routes,time=time,items=stepTime,
                 metersByRoute={k:round(v,1) for k,v in distance.items()},cancels=cancels,
