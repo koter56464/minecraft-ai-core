@@ -1,5 +1,9 @@
 package dev.mcaicore.fabric;
 
+import static dev.mcaicore.fabric.PickupTerrain.blockPos;
+import static dev.mcaicore.fabric.PickupTerrain.horizontalDistanceSq;
+import static dev.mcaicore.fabric.PickupTerrain.toPoint;
+
 import dev.mcaicore.Flight;
 
 import baritone.api.BaritoneAPI;
@@ -2457,12 +2461,6 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         return horizontalDistanceSq(pos, origin) <= (long) radius * radius;
     }
 
-    private static long horizontalDistanceSq(BlockPos first, BlockPos second) {
-        long dx = (long) first.getX() - second.getX();
-        long dz = (long) first.getZ() - second.getZ();
-        return dx * dx + dz * dz;
-    }
-
     private BlockPos findBestGatherBlock(ItemRecipe.GatherSource source, boolean requireReach, long tick) {
         if (client.player == null || client.level == null || source == null) return null;
         BlockPos origin = client.player.blockPosition();
@@ -3033,32 +3031,16 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
     }
 
     private boolean isLoaded(BlockPos pos) {
-        return client.level != null && client.level.getChunkSource().hasChunk(
-                SectionPos.blockToSectionCoord(pos.getX()), SectionPos.blockToSectionCoord(pos.getZ()));
+        return client.level != null && client.level.hasChunkAt(pos);
     }
 
     private boolean clear(Point p) {
-        BlockPos bp = new BlockPos(p.x(), p.y(), p.z());
-        if (!isLoaded(bp)) return false;
-        BlockState state = client.level.getBlockState(bp);
-        return state.getFluidState().isEmpty() && state.getCollisionShape(client.level, bp).isEmpty()
-                && !state.is(Blocks.FIRE) && !state.is(Blocks.SOUL_FIRE) && !state.is(Blocks.POWDER_SNOW)
-                && !state.is(Blocks.SWEET_BERRY_BUSH) && !state.is(Blocks.WITHER_ROSE);
+        return PickupTerrain.dryClear(client, p);
     }
 
     private boolean standable(Point p) {
-        if (!clear(p) || !clear(p.offset(0, 1, 0))) return false;
-        BlockPos floor = new BlockPos(p.x(), p.y() - 1, p.z());
-        BlockState state = client.level.getBlockState(floor);
-        return state.isFaceSturdy(client.level, floor, Direction.UP)
-                && state.getFluidState().isEmpty() && !state.is(Blocks.MAGMA_BLOCK);
+        return PickupTerrain.dryStandable(client, p);
     }
-
-    private static Point toPoint(BlockPos p) {
-        return new Point(p.getX(), p.getY(), p.getZ());
-    }
-
-    private static BlockPos blockPos(Point p) { return new BlockPos(p.x(), p.y(), p.z()); }
 
     private final class GoalNavWorldAccess implements NativeBaritoneNavigator.WorldAccess {
         @Override

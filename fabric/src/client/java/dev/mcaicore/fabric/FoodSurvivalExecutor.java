@@ -1,5 +1,9 @@
 package dev.mcaicore.fabric;
 
+import static dev.mcaicore.fabric.PickupTerrain.blockPos;
+import static dev.mcaicore.fabric.PickupTerrain.horizontalDistanceSq;
+import static dev.mcaicore.fabric.PickupTerrain.toPoint;
+
 import dev.mcaicore.Flight;
 
 import baritone.api.IBaritone;
@@ -1291,39 +1295,15 @@ final class FoodSurvivalExecutor {
     }
 
     private boolean isLoaded(BlockPos pos) {
-        return client.level != null && client.level.getChunkSource().hasChunk(
-                SectionPos.blockToSectionCoord(pos.getX()), SectionPos.blockToSectionCoord(pos.getZ()));
+        return client.level != null && client.level.hasChunkAt(pos);
     }
 
     private boolean clear(Point p) {
-        BlockPos bp = blockPos(p);
-        if (!isLoaded(bp)) return false;
-        BlockState state = client.level.getBlockState(bp);
-        return state.getFluidState().isEmpty() && state.getCollisionShape(client.level, bp).isEmpty()
-                && !state.is(Blocks.FIRE) && !state.is(Blocks.SOUL_FIRE) && !state.is(Blocks.POWDER_SNOW)
-                && !state.is(Blocks.SWEET_BERRY_BUSH) && !state.is(Blocks.WITHER_ROSE);
+        return PickupTerrain.dryClear(client, p);
     }
 
     private boolean standable(Point p) {
-        if (!clear(p) || !clear(p.offset(0, 1, 0))) return false;
-        BlockPos floor = new BlockPos(p.x(), p.y() - 1, p.z());
-        BlockState state = client.level.getBlockState(floor);
-        return state.isFaceSturdy(client.level, floor, Direction.UP)
-                && state.getFluidState().isEmpty() && !state.is(Blocks.MAGMA_BLOCK);
-    }
-
-    private static long horizontalDistanceSq(BlockPos first, BlockPos second) {
-        long dx = (long) first.getX() - second.getX();
-        long dz = (long) first.getZ() - second.getZ();
-        return dx * dx + dz * dz;
-    }
-
-    private static Point toPoint(BlockPos p) {
-        return new Point(p.getX(), p.getY(), p.getZ());
-    }
-
-    private static BlockPos blockPos(Point p) {
-        return new BlockPos(p.x(), p.y(), p.z());
+        return PickupTerrain.dryStandable(client, p);
     }
 
     private final class FoodNavWorldAccess implements NativeBaritoneNavigator.WorldAccess {

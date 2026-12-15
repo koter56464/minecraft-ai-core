@@ -22,6 +22,37 @@ import net.minecraft.world.phys.AABB;
 final class PickupTerrain {
     private PickupTerrain() {}
 
+    static boolean dryClear(Minecraft client, Point p) {
+        BlockPos bp = blockPos(p);
+        if (client.level == null || !client.level.hasChunkAt(bp)) return false;
+        BlockState state = client.level.getBlockState(bp);
+        return state.getFluidState().isEmpty() && state.getCollisionShape(client.level, bp).isEmpty()
+                && !state.is(Blocks.FIRE) && !state.is(Blocks.SOUL_FIRE) && !state.is(Blocks.POWDER_SNOW)
+                && !state.is(Blocks.SWEET_BERRY_BUSH) && !state.is(Blocks.WITHER_ROSE);
+    }
+
+    static boolean dryStandable(Minecraft client, Point p) {
+        if (!dryClear(client, p) || !dryClear(client, p.offset(0, 1, 0))) return false;
+        BlockPos floor = new BlockPos(p.x(), p.y() - 1, p.z());
+        BlockState state = client.level.getBlockState(floor);
+        return state.isFaceSturdy(client.level, floor, Direction.UP)
+                && state.getFluidState().isEmpty() && !state.is(Blocks.MAGMA_BLOCK);
+    }
+
+    static long horizontalDistanceSq(BlockPos first, BlockPos second) {
+        long dx = (long) first.getX() - second.getX();
+        long dz = (long) first.getZ() - second.getZ();
+        return dx * dx + dz * dz;
+    }
+
+    static Point toPoint(BlockPos p) {
+        return new Point(p.getX(), p.getY(), p.getZ());
+    }
+
+    static BlockPos blockPos(Point p) {
+        return new BlockPos(p.x(), p.y(), p.z());
+    }
+
     static boolean touching(Minecraft client, ItemEntity item) {
         return C4FabricExecution.canTouch(client.player.getBoundingBox(), item.getBoundingBox());
     }
