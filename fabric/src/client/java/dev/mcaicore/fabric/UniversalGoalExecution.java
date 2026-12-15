@@ -3477,6 +3477,11 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
             return protection.isProtectedForTravel(pos);
         }
 
+        @Override
+        public long protectionRevision() {
+            return protection.protectionRevision();
+        }
+
         @Override public boolean requiresReversibleTravel() {
             return surveyingHome || homeDestination == null || world.recordedHome() != null;
         }

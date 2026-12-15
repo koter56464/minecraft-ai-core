@@ -1354,6 +1354,11 @@ final class FoodSurvivalExecutor {
             return protection.isProtectedForTravel(pos);
         }
 
+        @Override
+        public long protectionRevision() {
+            return protection.protectionRevision();
+        }
+
         @Override public boolean requiresReversibleTravel() { return false; }
 
         @Override public boolean hasPickupExit(BlockPos landing, BlockPos departure) {

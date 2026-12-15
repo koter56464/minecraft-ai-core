@@ -111,6 +111,7 @@ public final class WorldKnowledgeStore {
     private final Set<DimPos> furnaces = new LinkedHashSet<>();
     private final Set<DimPos> storages = new LinkedHashSet<>();
     private final List<ProtectedZone> protectedZones = new ArrayList<>();
+    private long protectionRevision;
     private boolean dirty;
 
     WorldKnowledgeStore(Path configDir, String rawWorldKey, Logger log) {
@@ -172,9 +173,12 @@ public final class WorldKnowledgeStore {
         protectedZones.removeIf(zone::covers);
         if (protectedZones.size() >= MAX_ENTRIES_PER_CATEGORY) return false;
         protectedZones.add(zone);
+        protectionRevision++;
         dirty = true;
         return true;
     }
+
+    public long protectionRevision() { return protectionRevision; }
 
     List<ProtectedZone> observedZones() { return List.copyOf(protectedZones); }
 
@@ -248,7 +252,10 @@ public final class WorldKnowledgeStore {
         craftingTables.clear();
         furnaces.clear();
         storages.clear();
-        protectedZones.clear();
+        if (!protectedZones.isEmpty()) {
+            protectedZones.clear();
+            protectionRevision++;
+        }
         // A persisted empty snapshot prevents reimporting legacy zones.
         save();
     }
@@ -256,6 +263,7 @@ public final class WorldKnowledgeStore {
     public void clearProtectedZones() {
         if (!protectedZones.isEmpty()) {
             protectedZones.clear();
+            protectionRevision++;
             dirty = true;
             saveIfDirty();
         }
@@ -402,6 +410,7 @@ public final class WorldKnowledgeStore {
             int radius = Integer.parseInt(parts[2].strip());
             if (protectedZones.size() < MAX_ENTRIES_PER_CATEGORY) {
                 protectedZones.add(new ProtectedZone(parts[0].strip(), new BlockPos(x, y, z), radius, parts[3].strip()));
+                protectionRevision++;
             }
         } catch (NumberFormatException ignored) { }
     }

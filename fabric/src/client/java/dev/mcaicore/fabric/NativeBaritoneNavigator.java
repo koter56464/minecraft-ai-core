@@ -3,6 +3,7 @@ package dev.mcaicore.fabric;
 import dev.mcaicore.Flight;
 
 import baritone.api.event.events.PathEvent;
+import baritone.api.pathing.calc.IPath;
 import baritone.api.pathing.goals.Goal;
 import baritone.api.pathing.goals.GoalBlock;
 import baritone.api.pathing.goals.GoalComposite;
@@ -54,6 +55,7 @@ final class NativeBaritoneNavigator {
         boolean isWithinTravelBounds(BlockPos pos);
         boolean isProtected(BlockPos pos);
         default boolean isProtectedForPickup(BlockPos pos) { return isProtected(pos); }
+        default long protectionRevision() { return 0L; }
         default boolean requiresReversibleTravel() { return false; }
     }
 
@@ -132,6 +134,11 @@ final class NativeBaritoneNavigator {
     }
     private IPathExecutor checkedCurrent;
     private IPathExecutor checkedNext;
+    private IPath checkedCurrentPath;
+    private IPath checkedNextPath;
+    private int checkedCurrentLength;
+    private int checkedNextLength;
+    private long checkedProtectionRevision = Long.MIN_VALUE;
 
     // Advisory-only callback latches; never directly mutate mission state.
     private boolean advisoryCalcFailed;
@@ -496,15 +503,29 @@ final class NativeBaritoneNavigator {
         }
 
         // 3. Enforce bounds/protection/chunk residency on Baritone's current and next planned paths.
+        long protectionRev = world.protectionRevision();
+        if (protectionRev != checkedProtectionRevision) {
+            checkedCurrent = null;
+            checkedNext = null;
+            checkedCurrentPath = null;
+            checkedNextPath = null;
+            checkedCurrentLength = 0;
+            checkedNextLength = 0;
+            checkedProtectionRevision = protectionRev;
+        }
         IPathExecutor current = port.currentPath();
         IPathExecutor next = port.nextPath();
-        String pathViolation = inspectPath(current, checkedCurrent);
-        if (pathViolation == null) pathViolation = inspectPath(next, checkedNext);
+        String pathViolation = inspectPath(current, checkedCurrent, checkedCurrentPath, checkedCurrentLength);
+        if (pathViolation == null) pathViolation = inspectPath(next, checkedNext, checkedNextPath, checkedNextLength);
         if (pathViolation != null) {
             return failHard(pathViolation);
         }
         checkedCurrent = current;
+        checkedCurrentPath = current != null ? current.getPath() : null;
+        checkedCurrentLength = checkedCurrentPath != null ? checkedCurrentPath.positions().size() : 0;
         checkedNext = next;
+        checkedNextPath = next != null ? next.getPath() : null;
+        checkedNextLength = checkedNextPath != null ? checkedNextPath.positions().size() : 0;
 
         // The behavior may clear its goal during arrival. A remaining executor
         // still needs an exact path or custom-process identity before handoff.
@@ -708,6 +729,11 @@ final class NativeBaritoneNavigator {
         settledTicks = 0;
         checkedCurrent = null;
         checkedNext = null;
+        checkedCurrentPath = null;
+        checkedNextPath = null;
+        checkedCurrentLength = 0;
+        checkedNextLength = 0;
+        checkedProtectionRevision = Long.MIN_VALUE;
         advisoryCalcFailed = false;
         advisoryCanceled = false;
         lastAdvisoryEvent = null;
@@ -735,6 +761,11 @@ final class NativeBaritoneNavigator {
         settledTicks = 0;
         checkedCurrent = null;
         checkedNext = null;
+        checkedCurrentPath = null;
+        checkedNextPath = null;
+        checkedCurrentLength = 0;
+        checkedNextLength = 0;
+        checkedProtectionRevision = Long.MIN_VALUE;
         advisoryCalcFailed = false;
         advisoryCanceled = false;
         lastAdvisoryEvent = null;
@@ -756,10 +787,15 @@ final class NativeBaritoneNavigator {
                 && leg.controlEpoch() == current.controlEpoch();
     }
 
-    private String inspectPath(IPathExecutor executor, IPathExecutor alreadyChecked) {
-        if (executor == null || executor == alreadyChecked) return null;
+    private String inspectPath(IPathExecutor executor, IPathExecutor alreadyChecked,
+                               IPath alreadyCheckedPath, int alreadyCheckedLength) {
+        if (executor == null) return null;
         var path = executor.getPath();
         if (path == null) return null;
+        if (executor == alreadyChecked && path == alreadyCheckedPath
+                && path.positions().size() == alreadyCheckedLength) {
+            return null;
+        }
         BlockPos previous = null;
         for (BlockPos raw : path.positions()) {
             // Normalize BetterBlockPos (custom hashCode in Baritone) to standard BlockPos.

@@ -67,6 +67,10 @@ final class ClientWorldProtection {
         this.knowledge = knowledge;
     }
 
+    long protectionRevision() {
+        return knowledge == null ? 0L : knowledge.protectionRevision();
+    }
+
     /** Records a temporary workstation placed by the bot so it does not trigger self-protection. */
     void rememberBotStation(BlockPos pos) {
         if (pos == null || client.level == null) return;

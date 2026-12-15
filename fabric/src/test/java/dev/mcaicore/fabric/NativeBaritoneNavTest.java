@@ -244,8 +244,13 @@ final class NativeBaritoneNavTest {
                 new Point(0, 64, 0), 0.5, 64.0, 0.5, 0.0, 0.0, 0.0, true);
         int travelRadius = 20;
         final Set<BlockPos> protectedBlocks = new HashSet<>();
+        long protectionRevision;
         final Set<BlockPos> unloadedBlocks = new HashSet<>();
         final Set<Point> nonStandable = new HashSet<>();
+
+        void addProtectedBlock(BlockPos pos) {
+            if (protectedBlocks.add(pos)) protectionRevision++;
+        }
 
         @Override public NativeBaritoneNavigator.PlayerState player() { return player; }
         @Override public boolean isChunkLoaded(BlockPos pos) { return !unloadedBlocks.contains(pos); }
@@ -254,6 +259,7 @@ final class NativeBaritoneNavTest {
             return pos.distSqr(new BlockPos(0, 64, 0)) <= (double) travelRadius * travelRadius;
         }
         @Override public boolean isProtected(BlockPos pos) { return protectedBlocks.contains(pos); }
+        @Override public long protectionRevision() { return protectionRevision; }
     }
 
     private static final class FakeGuardPort implements GuardPort {
@@ -752,6 +758,50 @@ final class NativeBaritoneNavTest {
         env.nextPath = FakeBaritoneEnv.pathOf(new BlockPos(2, 64, 0), new BlockPos(15, 64, 0));
         assertEquals(NativeBaritoneNavigator.Result.FAILED, nav.tick(6));
         assertEquals("PATH_OUTSIDE_TRAVEL_BOUNDS", nav.lastFailure());
+        assertFalse(nav.isActive());
+    }
+
+    @Test
+    void newProtectedZoneOrPathChangeInvalidatesInspectPathCache() {
+        var settings = new FakeSettings();
+        var scope = new BaritoneSettingsScope(settings);
+        var env = new FakeBaritoneEnv();
+        var port = new FabricBaritonePort(null, env.baritone, scope, () -> true);
+        var world = new FakeWorldAccess();
+        world.travelRadius = 20;
+        var token = new AtomicReference<>(new CoreEngine.Token(UUID.randomUUID(), 1L));
+        var nav = new NativeBaritoneNavigator(port, world, token::get, () -> { }, NOPLogger.NOP_LOGGER);
+
+        // 1. Active path starts clean and is cached by inspectPath.
+        assertTrue(nav.startLeg("TREE_APPROACH", List.of(new Point(8, 64, 0)), new Point(8, 64, 0)::equals, 1, 120));
+        env.currentPath = FakeBaritoneEnv.pathOf(new BlockPos(1, 64, 0), new BlockPos(4, 64, 0), new BlockPos(8, 64, 0));
+        assertEquals(NativeBaritoneNavigator.Result.MOVING, nav.tick(2));
+
+        // Adding a new protected zone over the SAME active IPathExecutor must trigger proactive abort.
+        world.addProtectedBlock(new BlockPos(4, 64, 0));
+        assertEquals(NativeBaritoneNavigator.Result.FAILED, nav.tick(3));
+        assertEquals("PATH_IN_PROTECTED_AREA", nav.lastFailure());
+        assertFalse(nav.isActive());
+
+        // 2. Replacing IPath inside the SAME IPathExecutor instance also invalidates inspectPath cache.
+        var dynamicPath = new AtomicReference<IPath>(FakeBaritoneEnv.pathOf(
+                new BlockPos(1, 64, 0), new BlockPos(2, 64, 0), new BlockPos(3, 64, 0)).getPath());
+        IPathExecutor mutableExecutor = (IPathExecutor) Proxy.newProxyInstance(
+                FakeBaritoneEnv.class.getClassLoader(),
+                new Class<?>[]{IPathExecutor.class},
+                (p, m, args) -> switch (m.getName()) {
+                    case "getPath" -> dynamicPath.get();
+                    case "getPosition" -> 0;
+                    default -> null;
+                });
+        assertTrue(nav.startLeg("TREE_APPROACH", List.of(new Point(8, 64, 0)), new Point(8, 64, 0)::equals, 4, 120));
+        env.currentPath = mutableExecutor;
+        assertEquals(NativeBaritoneNavigator.Result.MOVING, nav.tick(5));
+
+        dynamicPath.set(FakeBaritoneEnv.pathOf(
+                new BlockPos(1, 64, 0), new BlockPos(4, 64, 0), new BlockPos(8, 64, 0)).getPath());
+        assertEquals(NativeBaritoneNavigator.Result.FAILED, nav.tick(6));
+        assertEquals("PATH_IN_PROTECTED_AREA", nav.lastFailure());
         assertFalse(nav.isActive());
     }
 
