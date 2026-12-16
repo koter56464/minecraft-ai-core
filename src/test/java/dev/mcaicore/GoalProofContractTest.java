@@ -19,6 +19,32 @@ final class GoalProofContractTest {
     private static final String PLANKS = "minecraft:oak_planks";
     private static final String COBBLE = "minecraft:cobblestone";
 
+    @Test void exhaustedApproachBudgetReplacesStoneEvenWithAnOldPickAndResumesOriginalGoal() {
+        var f = new Fixture(true);
+        f.inventory.put("minecraft:stone_pickaxe", 1);
+        f.inventory.put("minecraft:stick", 2);
+        f.inventory.put(COBBLE, 3);
+        f.inventory.put("minecraft:crafting_table", 1);
+        f.start("diamond", 3);
+        f.step = () -> {
+            f.step = () -> StepTickResult.RUNNING;
+            return StepTickResult.replan("APPROACH_TOOL_DEPLETED");
+        };
+        f.tick(2);
+        assertEquals(3, f.snapshot().targetCount());
+        assertEquals("minecraft:diamond", f.mission.state().targetItem());
+        assertEquals("minecraft:crafting_table", f.mission.currentStep().outputItem());
+        f.step = () -> { f.step = () -> StepTickResult.RUNNING; return StepTickResult.COMPLETED; };
+        f.tick(1);
+        assertEquals("minecraft:stone_pickaxe", f.mission.currentStep().outputItem());
+        assertEquals(1, f.mission.currentStep().targetAmount());
+        f.inventory.put("minecraft:stone_pickaxe", 2);
+        f.step = () -> { f.step = () -> StepTickResult.RUNNING; return StepTickResult.COMPLETED; };
+        f.tick(2);
+        assertEquals("minecraft:diamond", f.mission.currentStep().outputItem());
+        assertEquals(0, f.receipts);
+    }
+
     @Test void ingredientRefreshUsesLiveStockButNeverShrinksGoalOrStartsLookahead() {
         for (int held : List.of(23, 5, 0)) {
             var f = new Fixture(true);

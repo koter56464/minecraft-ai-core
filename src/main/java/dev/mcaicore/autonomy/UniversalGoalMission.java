@@ -550,6 +550,7 @@ public final class UniversalGoalMission {
                     var budget = actuator.miningBudget(current, searchRadius);
                     if (budget != null) {
                         if (budget.missingTool()) {
+                            if (budget.tierUses() >= budget.cuts() && replenishApproachTool()) return;
                             var inventory = new java.util.HashMap<>(actuator.planningInventorySnapshot());
                             inventory.keySet().removeIf(id -> RecipeCatalog.standard().pickaxeTierOf(id).satisfies(budget.tier()));
                             if (!replan("INSUFFICIENT_TOOL_DURABILITY", inventory))
@@ -626,6 +627,11 @@ public final class UniversalGoalMission {
                         reconcileOutput(now);
                         return;
                     }
+                    if ("APPROACH_TOOL_DEPLETED".equals(res.detail())) {
+                        if (!replenishApproachTool())
+                            finish(Phase.FAILED, "INSUFFICIENT_TOOL_DURABILITY", TaskOutcome.PATH_FAILED);
+                        return;
+                    }
                     if (!replan(res.detail() != null ? res.detail() : "STEP_REPLAN")) {
                         finish(Phase.FAILED, res.detail() != null ? res.detail() : "REPLAN_EXHAUSTED",
                                 TaskOutcome.PATH_FAILED);
@@ -697,6 +703,27 @@ public final class UniversalGoalMission {
         if (failure.idleTicks() < 80) return StepTickResult.RUNNING;
         return StepTickResult.failed(failure.access() == Access.FORBIDDEN
                 ? "SOURCE_PROTECTED" : "NO_ACCESSIBLE_SOURCE");
+    }
+
+    /** Use one replan for the supply chain and reserve another for POST_PLAN_DEFICIT.
+     * The latter observes actual consumption and receipts, including partial ore stock. */
+    private boolean replenishApproachTool() {
+        if (replans + 2 > MAX_REPLANS) return false;
+        String tool = RecipeCatalog.standard().pickaxeItemForTier(ItemRecipe.ToolTier.STONE);
+        var inventory = actuator.planningInventorySnapshot();
+        var replacement = planner.plan(tool, inventory.getOrDefault(tool, 0) + 1,
+                inventory, actuator.hasNearbyCraftingTable(), actuator.hasNearbyFurnace(),
+                actuator.availableSources(searchRadius));
+        if (!replacement.ok() || replacement.steps().isEmpty()) return false;
+        replans++;
+        Flight.plan("goal.replan", "attempt", replans, "reason", "INSUFFICIENT_TOOL_DURABILITY", "step", stepIndex);
+        departureReserve = 0;
+        upcoming = null;
+        steps = replacement.steps();
+        stepIndex = 0;
+        stepStarted = false;
+        reason = "REPLAN:APPROACH_TOOL_DEPLETED";
+        return true;
     }
 
     private boolean replan(String why) {

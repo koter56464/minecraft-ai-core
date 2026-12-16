@@ -1708,6 +1708,11 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
                         }
                         boolean ore = isOre(step.gatherSource());
                         revisitDeferred(tick);
+                        if (ore && excavationLegs > 0 && drops.pendingDrops.isEmpty()
+                                && activeDescentPlan == null && routedDrop == null && tick >= pickupWaitUntil
+                                && totalUsablePickaxeCuts() < reservedTierCuts + 8) {
+                            return StepTickResult.replan("APPROACH_TOOL_DEPLETED");
+                        }
                         if (failedLocalRoutes >= MAX_FAILED_APPROACHES && !oreCandidates.isEmpty()) {
                             // Partial paths and a move to dry land are not a successful approach.
                             // Keep the safe excavation strategy until a live hit, a changed
