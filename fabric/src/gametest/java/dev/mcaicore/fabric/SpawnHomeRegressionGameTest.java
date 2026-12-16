@@ -23,10 +23,11 @@ public final class SpawnHomeRegressionGameTest implements FabricClientGameTest {
             GameplayTestSupport.ready(ctx,world,core);
             world.getConnection().waitForChunksDownload();
             // Some generator versions place air at the recorded coordinates. Select the
-            // closest actual canopy, without inspecting exits or changing terrain.
+            // natural canopy in the original column. Moving horizontally could select
+            // an unrelated, isolated tree. Never inspect exits or change the terrain.
             var start = world.getServer().computeOnServer(s -> {
                 var level = s.overworld();
-                return BlockPos.betweenClosedStream(observed.offset(-8,-8,-8), observed.offset(8,8,8))
+                return BlockPos.betweenClosedStream(observed.below(16), observed.above(16))
                         .filter(p -> level.getBlockState(p.below()).is(net.minecraft.tags.BlockTags.LEAVES)
                                 && level.isEmptyBlock(p) && level.isEmptyBlock(p.above()))
                         .map(BlockPos::immutable)
