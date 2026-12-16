@@ -529,7 +529,7 @@ public final class UniversalGoalMission {
                         ? upcoming : StepPreparation.at(steps, stepIndex, targetItem);
                 upcoming = null;
                 if (prepared.ingredientDemand() >= 0) {
-                    int quota = prepared.liveQuota(actuator.planningInventorySnapshot());
+                    int quota = prepared.expeditionQuota(actuator.planningInventorySnapshot(), steps, searchRadius);
                     if (quota != current.targetAmount()) {
                         Flight.plan("goal.refresh", "item", current.outputItem(), "planned", current.targetAmount(),
                                 "required", prepared.ingredientDemand(), "remaining", quota);

@@ -41,6 +41,26 @@ public record StepPreparation(int index, PlanStep step, Map<String, Integer> inp
         };
     }
 
+    int expeditionQuota(Map<String, Integer> inventory, List<PlanStep> plan, int radius) {
+        int base = liveQuota(inventory);
+        if (base <= 0 || radius < 24 || step.gatherSource() == null || !step.gatherSource().isTreeLog()) return base;
+        // Count actual handle commitments and yields, including tools after the last mine.
+        // Carry one log only when the projected surplus cannot fund a replacement underground.
+        int spare = inventory.getOrDefault(RecipeCatalog.STICK, 0);
+        boolean deep = false;
+        int tools = 0;
+        for (int i = index + 1; i < plan.size(); i++) {
+            var next = plan.get(i);
+            if (next.gatherSource() != null
+                    && next.gatherSource().requiredPickaxeTier().satisfies(ItemRecipe.ToolTier.IRON)) deep = true;
+            if (RecipeCatalog.STICK.equals(next.outputItem())) spare += next.targetAmount();
+            int handles = inputsOf(next).getOrDefault(RecipeCatalog.STICK, 0);
+            spare -= handles;
+            if (handles > 0) tools++;
+        }
+        return deep && tools >= 2 && spare < 2 ? base + 1 : base;
+    }
+
     int liveQuota(Map<String, Integer> inventory) {
         if (ingredientDemand < 0) return step.targetAmount();
         return Math.max(0, ingredientDemand - inventory.getOrDefault(step.outputItem(), 0));
