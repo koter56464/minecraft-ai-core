@@ -2202,6 +2202,9 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
             for (int dy : new int[]{-1, 0, 1}) {
                 if (pickupTarget != null && player.getY() == pickupTarget.getY() && dy != 0) continue;
                 BlockPos landing = player.relative(side).offset(0, dy, 0);
+                if (pickupTarget != null && source != null
+                        && player.getY() - pickupTarget.getY() > PickupDescentPolicy.MAX_SAFE_NO_DAMAGE_DROP
+                        && !deepStep(player, landing, pickupTarget)) continue;
                 if (!ExecutionBounds.contains(home, landing)
                         || (pickupTarget == null && !withinOutboundExcavationMargin(home, player, landing))
                         || !withinStepOrHomeBound(home, originAnchor, landing, searchRadius)
@@ -3236,6 +3239,22 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         return true;
     }
 
+    static boolean deepStep(BlockPos start, BlockPos landing, BlockPos drop) {
+        return start.getY() - landing.getY() == 1
+                && horizontalDistanceSq(start, landing) == 1
+                && digDistance(landing, drop) < digDistance(start, drop);
+    }
+
+    private boolean hasLowerStep(BlockPos start, BlockPos drop) {
+        for (Direction side : Direction.Plane.HORIZONTAL) {
+            BlockPos foot = start.relative(side).below();
+            if (deepStep(start, foot, drop) && ExecutionBounds.contains(world.recordedHome(), foot)
+                    && world.validateHomeGround(foot, true) == null && excavationCellSafe(foot)
+                    && excavationCellSafe(foot.above()) && excavationCellSafe(foot.above(2))) return true;
+        }
+        return false;
+    }
+
     private boolean recoverDeepDropStaircase(ItemEntity item, ItemRecipe.GatherSource source,
                                              GatherDrops.Pending pending, long tick) {
         BlockPos drop = item.blockPosition();
@@ -3247,7 +3266,23 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
                 || departure.distSqr(drop) > 49
                 || !isLoaded(drop) || !ExecutionBounds.contains(world.recordedHome(), drop)
                 || protection.isProtectedForTravel(drop) || world.validateHomeGround(drop, true) != null
-                || !world.hasUsablePickaxe() || !startExcavation(source, tick, drop)) return false;
+                || !client.player.onGround() || !world.hasUsablePickaxe()) return false;
+        if (!hasLowerStep(departure, drop)) {
+            // Search along the lip, not just towards the item. On a thin ledge the
+            // only reversible cut may be behind us. Never walk onto the future cut.
+            BlockPos stance = PickupTerrain.nearestStance(departure, 5, 96,
+                    cell -> cell.getY() == departure.getY() && isLoaded(cell)
+                            && ExecutionBounds.contains(world.recordedHome(), cell)
+                            && !protection.isProtectedForTravel(cell) && standable(toPoint(cell)),
+                    cell -> false, cell -> !cell.equals(departure) && cell.distSqr(drop) <= 49
+                            && hasLowerStep(cell, drop));
+            if (stance == null || !startHomeLeg("GOAL_EXCAVATION_SETUP", stance, tick)) return false;
+            excavationLanding = stance;
+            excavationDeparture = null;
+            pending.recoveringAt(stance);
+            return true;
+        }
+        if (!startExcavation(source, tick, drop)) return false;
         deepDrop = drop.immutable();
         clearedAt = -1;
         pending.recoveringAt(excavationLanding);
