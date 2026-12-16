@@ -125,6 +125,29 @@ public final class CoreEngine {
                 planningTimeout, Objects.requireNonNull(receipts));
     }
 
+    // Local mining only. Never replay a token across tasks, takeover or authority rotation.
+    // C3 commands have independent session/epoch validation and lease semantics.
+    private final java.util.LinkedHashMap<String, Token> localStarts = new java.util.LinkedHashMap<>();
+
+    /** Replay window covers the last 64 accepted local starts in this engine. */
+    public StartResult startMiningIdempotent(String commandId, String itemId, int goalCount, int tickBudget) {
+        if (commandId == null || commandId.isBlank() || commandId.length() > 256)
+            throw new IllegalArgumentException("Invalid command ID");
+        Token previous = localStarts.get(commandId);
+        if (previous != null) {
+            if (controlOwner() == ControlOwner.AGENT && previous.equals(currentToken())
+                    && Objects.equals(itemId, targetItem) && goalCount == goal && tickBudget == maxTicks)
+                return new StartResult(StartOutcome.ACCEPTED, previous, status);
+            return new StartResult(StartOutcome.BUSY, null, status);
+        }
+        StartResult result = tryStartMining(itemId, goalCount, tickBudget);
+        if (result.outcome() == StartOutcome.ACCEPTED) {
+            if (localStarts.size() >= 64) localStarts.pollFirstEntry();
+            localStarts.put(commandId, result.token());
+        }
+        return result;
+    }
+
     /** Preferred API for the AI bridge: BUSY is a typed outcome, never an exception. */
     public StartResult tryStartMining(String itemId, int goalCount, int tickBudget) {
         if (controlOwner() != ControlOwner.NONE) {
