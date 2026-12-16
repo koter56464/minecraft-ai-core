@@ -56,7 +56,9 @@ final class MeleeExecutor {
             var stack = inv.getItem(slot);
             if (stack.is(ItemTags.SWORDS)) return slot;
             if (axe < 0 && stack.is(ItemTags.AXES)) axe = slot;
-            if (pickaxe < 0 && stack.is(ItemTags.PICKAXES)) pickaxe = slot;
+            if (stack.is(ItemTags.PICKAXES) && UniversalGoalExecution.canKeepMining(stack)
+                    && (pickaxe < 0 || stack.getMaxDamage() > inv.getItem(pickaxe).getMaxDamage()))
+                pickaxe = slot;
             if (shovel < 0 && stack.is(ItemTags.SHOVELS)) shovel = slot;
         }
         if (axe >= 0) return axe;
@@ -73,6 +75,8 @@ final class MeleeExecutor {
         ItemStack stack = weapon();
         if (stack.is(ItemTags.SWORDS)) return 6.0;
         if (stack.is(ItemTags.AXES)) return 7.0;
+        if (stack.is(net.minecraft.world.item.Items.IRON_PICKAXE)) return 4.0;
+        if (stack.is(net.minecraft.world.item.Items.STONE_PICKAXE)) return 3.0;
         return 2.0;
     }
 

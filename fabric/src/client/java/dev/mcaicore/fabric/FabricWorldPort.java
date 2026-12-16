@@ -102,6 +102,9 @@ public final class FabricWorldPort implements GuardPort {
     private long routeStarted;
     private final MovementWindow retreatMovement = new MovementWindow();
     private boolean emergencyForward;
+    private int defenseTarget = -1;
+    private long defendUntil;
+    private long retreatUntil;
     private boolean blastRoute;
     private double hostileRouteBestDistSq = Double.MAX_VALUE;
     private int hostileRouteStartY = Integer.MIN_VALUE;
@@ -513,7 +516,11 @@ public final class FabricWorldPort implements GuardPort {
             }
         }
         boolean survivalGuard = plan.mode() == GuardMode.ACTIVE || next.mode() == GuardMode.ACTIVE;
-        boolean keepRetreat = !survivalGuard && GuardRoutePolicy.preserveActiveRetreat(
+        boolean keepHostile = survivalGuard && guardRouteIssued && retreatRouteActive
+                && "HOSTILE_THREAT".equals(plan.reason()) && "HOSTILE_THREAT".equals(next.reason())
+                && next.mode() == GuardMode.ACTIVE && !reachedGuardRouteDestination()
+                && guardRouteDestination != null && isSafeAnchor(guardRouteDestination, null);
+        boolean keepRetreat = keepHostile || !survivalGuard && GuardRoutePolicy.preserveActiveRetreat(
                 retreatRouteActive, next, guardRouteIssued,
                 reachedGuardRouteDestination(),
                 guardRouteDestination != null && isSafeAnchor(guardRouteDestination, null));
@@ -809,10 +816,9 @@ public final class FabricWorldPort implements GuardPort {
 
     private void releaseEmergencyStep() {
         if (emergencyForward) {
-            var forward = client.options.keyUp;
-            long call9 = Flight.attempt("FabricWorldPort.setDown");
-            forward.setDown(isWindowActive() && !isGuiOpen() && isGameplayKeyDown(forward));
-            Flight.returned("FabricWorldPort.setDown", call9);
+            var input = baritone.getInputOverrideHandler();
+            input.setInputForceState(Input.MOVE_FORWARD, false);
+            input.setInputForceState(Input.SPRINT, false);
             emergencyForward = false;
         }
     }
@@ -824,6 +830,8 @@ public final class FabricWorldPort implements GuardPort {
         releaseEmergencyStep();
         releaseShieldGuard();
         emergencyLane = null;
+        defenseTarget = -1;
+        defendUntil = retreatUntil = 0;
         nextLaneProbe = nextHostileRetreatProbe = 0;
         blastRoute = false;
         hostileRouteBestDistSq = Double.MAX_VALUE;
@@ -890,7 +898,7 @@ public final class FabricWorldPort implements GuardPort {
     static List<BlockPos> selectCaveSealCells(BlockPos playerPos, double mobX, double mobY, double mobZ,
                                               boolean hasCeiling, double threatDistSq,
                                               Predicate<BlockPos> isSolidWall, Predicate<BlockPos> canPlace) {
-        if (playerPos == null || !hasCeiling || threatDistSq < 36.0 || threatDistSq > 196.0
+        if (playerPos == null || !hasCeiling || threatDistSq < 3.24 || threatDistSq > 196.0
                 || isSolidWall == null || canPlace == null) {
             return List.of();
         }
@@ -908,6 +916,7 @@ public final class FabricWorldPort implements GuardPort {
         int px = -sz;
         int pz = sx;
         for (int dist : new int[]{2, 1}) {
+            if (Math.sqrt(threatDistSq) < dist + 0.75) continue;
             BlockPos base = playerPos.offset(sx * dist, 0, sz * dist);
             BlockPos left = base.offset(px, 0, pz);
             BlockPos right = base.offset(-px, 0, -pz);
@@ -967,6 +976,36 @@ public final class FabricWorldPort implements GuardPort {
                 || baritone.getPathingBehavior().isPathing();
     }
 
+    static boolean canFinish(float hp, float remaining, double damage, boolean isolated) {
+        return isolated && hp >= 10 && damage >= 2 && remaining > 0
+                && remaining <= damage * (hp >= 16 ? 3 : 2);
+    }
+
+    private boolean finishCloseThreat(long now) {
+        if (melee == null || now < retreatUntil || client.player.isUsingItem()) return false;
+        HostileObservation closest = null;
+        for (var mob : threats.observations()) {
+            if (!mob.hasLineOfSight() || mob.distanceSq() > 36) continue;
+            if (mob.creeper() || closest != null) return false;
+            closest = mob;
+        }
+        if (closest == null || !(client.level.getEntity(closest.entityId()) instanceof LivingEntity target)
+                || !melee.reachable(target)) return false;
+        if (defenseTarget != -1 && (now >= defendUntil || defenseTarget != target.getId())) {
+            defenseTarget = -1;
+            retreatUntil = now + 40;
+            return false;
+        }
+        if (!canFinish(client.player.getHealth(), target.getHealth(), melee.estimatedWeaponDamage(), true))
+            return false;
+        if (defenseTarget == -1) {
+            defenseTarget = target.getId();
+            defendUntil = now + 44;
+        }
+        melee.defend(target);
+        return true;
+    }
+
     private void respondToHostiles() {
         var player = client.player;
         long now = client.level.getGameTime();
@@ -976,6 +1015,9 @@ public final class FabricWorldPort implements GuardPort {
         }
         int budget = threats.escapeBudget();
         boolean urgent = budget != Integer.MAX_VALUE;
+        boolean approachingBlast = threats.observations().stream().anyMatch(m -> m.creeper()
+                && m.hasLineOfSight() && m.distanceSq() <= HostileThreatPolicy.CREEPER_PROXIMITY_RADIUS_SQ);
+        if (urgent || approachingBlast) releaseShieldGuard();
         boolean inWaterThreat = shouldPreferDryShoreInWater(player.isInWater(), true);
         if (useInput.owns(UseOwner.SHIELD) && now >= shieldUntilTick) {
             releaseShieldGuard();
@@ -987,7 +1029,7 @@ public final class FabricWorldPort implements GuardPort {
                         || player.blockPosition().distSqr(guardRouteDestination) > 20.0 * 20.0));
             boolean looping = retreatMovement.loop(now, player.getX(), player.getY(), player.getZ());
             boolean waterStuckNow = looping || (inWaterThreat && isWaterStuck(inWaterTicks) && now - routeStarted >= 35);
-            boolean late = urgent && (!blastRoute || budget == 0
+            boolean late = urgent && (!blastRoute
                     || (!baritone.getPathingBehavior().isPathing() && now - routeStarted >= 3));
             double curDistSq = guardRouteDestination != null
                     ? player.blockPosition().distSqr(guardRouteDestination) : Double.MAX_VALUE;
@@ -1011,7 +1053,7 @@ public final class FabricWorldPort implements GuardPort {
                         || Math.abs(guardRouteDestination.getY() - player.blockPosition().getY()) >= 12);
             if (!unsafe && !waterStuckNow && !late && !stalled && !takingExposedDamage && hostileRouteBusy(now)) {
                 // While retreating from a visible ranged threat, deploy shield or tactical cover if LOS isn't broken yet.
-                handleRangedDefenseAndCaveSeal(now, !urgent);
+                if (!urgent && !approachingBlast) handleRangedDefenseAndCaveSeal(now, true);
                 return;
             }
             recordFailedHostileRetreat(guardRouteDestination, now, unsafe ? 40L : 120L);
@@ -1039,12 +1081,13 @@ public final class FabricWorldPort implements GuardPort {
             }
             return;
         }
-        if (urgent) {
-            escapeBlast(now, budget);
+        if (urgent || approachingBlast) {
+            escapeBlast(now, urgent ? budget : 0);
             return;
         }
         releaseEmergencyStep();
         emergencyLane = null;
+        if (!inWaterThreat && finishCloseThreat(now)) return;
         if (inWaterThreat && isWaterStuck(inWaterTicks)) {
             tryPlaceWaterEscapeBlock(now);
         }
@@ -1105,6 +1148,8 @@ public final class FabricWorldPort implements GuardPort {
         requestGuardRoute(destination);
         if (!guardRouteIssued) return false;
         retreatRouteActive = true;
+        defenseTarget = -1;
+        retreatUntil = threats.tick() + 40;
         blastRoute = blast;
         routeStarted = threats.tick();
         hostileRouteBestDistSq = client.player != null
@@ -1156,6 +1201,16 @@ public final class FabricWorldPort implements GuardPort {
             emergencyLane = p.onGround() ? LocalEscape.choose(threats, localTerrain, p.getX(), p.getY(), p.getZ()) : null;
             if (emergencyLane == null) {
                 traceThreat("reject", "no_loaded_walkable_lane");
+                // A flat ray can fail on stairs. Delegate the change in height to
+                // Baritone once, without restarting a calculation each tick.
+                if (now >= nextHostileRetreatProbe) {
+                    nextHostileRetreatProbe = now + 8;
+                    BlockPos fallback = findHostileEscape(p.blockPosition(), now, false);
+                    if (fallback != null) {
+                        releaseEmergencyStep();
+                        if (startHostileRoute(fallback, true)) return;
+                    }
+                }
             } else {
                 var lane = emergencyLane;
                 BlockPos end = BlockPos.containing(p.getX() + lane.dx() * lane.steps() / 2,
@@ -1192,9 +1247,11 @@ public final class FabricWorldPort implements GuardPort {
         long call10 = Flight.attempt("FabricWorldPort.setYRot");
         p.setYRot((float) Math.toDegrees(Math.atan2(-lane.dx(), lane.dz())));
         Flight.returned("FabricWorldPort.setYRot", call10);
-        long call11 = Flight.attempt("FabricWorldPort.setDown");
-        client.options.keyUp.setDown(true);
-        Flight.returned("FabricWorldPort.setDown", call11);
+        long call11 = Flight.attempt("FabricWorldPort.setInputForceState", "escape", true);
+        var input = baritone.getInputOverrideHandler();
+        input.setInputForceState(Input.MOVE_FORWARD, true);
+        input.setInputForceState(Input.SPRINT, p.getFoodData().getFoodLevel() > 6);
+        Flight.returned("FabricWorldPort.setInputForceState", call11);
         emergencyForward = true;
     }
 
@@ -1348,7 +1405,7 @@ public final class FabricWorldPort implements GuardPort {
                         pos -> isChunkLoaded(pos) && !client.level.getBlockState(pos).getCollisionShape(client.level, pos).isEmpty(),
                         this::canPlaceGuardBlockAt);
                 if (!sealCells.isEmpty() && tryPlaceGuardBlock(sealCells.getFirst(), now)) {
-                    nextCaveSealTick = now + 20;
+                    nextCaveSealTick = now + 4;
                     return true;
                 }
             }
@@ -1421,6 +1478,7 @@ public final class FabricWorldPort implements GuardPort {
                     if (isRetreatCooledDown(cell, now)) continue;
                     if (validateHomeGround(cell, true) != null || !isClearAnchorSpace(cell)
                             || !isClearAnchorSpace(cell.above())) continue;
+                    if (!safeFromThreats(cell)) continue;
                     if (requireScreened) {
                         if (screenedFromVisibleThreats(cell)) candidates.add(cell);
                     } else if (safeFromThreats(cell)) {
