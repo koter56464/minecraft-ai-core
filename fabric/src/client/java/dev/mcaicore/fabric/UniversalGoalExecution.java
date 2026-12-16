@@ -8,6 +8,7 @@ import dev.mcaicore.Flight;
 
 import baritone.api.BaritoneAPI;
 import baritone.api.IBaritone;
+import baritone.api.utils.input.Input;
 import baritone.api.utils.BlockOptionalMetaLookup;
 import baritone.api.utils.RayTraceUtils;
 import baritone.api.utils.RotationUtils;
@@ -207,6 +208,22 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
     private boolean sweepingClusterDrops;
     private PickupDescentPolicy.Plan activeDescentPlan;
     private long scaffoldReturnStartedTick;
+    private boolean scaffoldJump;
+    private BlockPos deepDrop;
+    private long clearedAt;
+
+    private void releaseScaffoldJump() {
+        if (scaffoldJump) baritone.getInputOverrideHandler().setInputForceState(Input.JUMP, false);
+        scaffoldJump = false;
+    }
+
+    static boolean canDescendStep(int remainingDepth, int blocks, boolean reversible) {
+        return reversible || blocks >= Math.max(0, remainingDepth - 1);
+    }
+
+    static boolean waitForPillarLanding(boolean grounded, int remainingRise, boolean placedBelow) {
+        return !grounded && remainingRise >= 0 && placedBelow;
+    }
     private final ArrayDeque<BlockPos> temporaryPlacedBlocks = new ArrayDeque<>();
     private long currentTick;
     private boolean breaking;
@@ -758,10 +775,10 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
     }
 
     private void releaseHurdleKeys() {
-        if (hurdleKeysHeld && client.options != null) {
-            client.options.keyUp.setDown(false);
-            client.options.keySprint.setDown(false);
-            client.options.keyJump.setDown(false);
+        if (hurdleKeysHeld) {
+            baritone.getInputOverrideHandler().setInputForceState(Input.MOVE_FORWARD, false);
+            baritone.getInputOverrideHandler().setInputForceState(Input.SPRINT, false);
+            baritone.getInputOverrideHandler().setInputForceState(Input.JUMP, false);
             hurdleKeysHeld = false;
         }
     }
@@ -818,15 +835,14 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         double tx = plan.beyond().getX() + 0.5 - px;
         double tz = plan.beyond().getZ() + 0.5 - pz;
         client.player.setYRot((float) Math.toDegrees(Math.atan2(-tx, tz)));
-        client.player.setSprinting(true);
-        client.options.keyUp.setDown(true);
-        client.options.keySprint.setDown(true);
+        baritone.getInputOverrideHandler().setInputForceState(Input.MOVE_FORWARD, true);
+        baritone.getInputOverrideHandler().setInputForceState(Input.SPRINT, true);
         hurdleKeysHeld = true;
         var vel = client.player.getDeltaMovement();
         double hSpeed = Math.hypot(vel.x, vel.z);
         boolean shouldJump = !plan.jumped() && client.player.onGround()
                 && distToFace <= 1.35 && distToFace >= 0.40 && hSpeed >= 0.14;
-        client.options.keyJump.setDown(shouldJump);
+        baritone.getInputOverrideHandler().setInputForceState(Input.JUMP, shouldJump);
         if (shouldJump) {
             hurdlePlan = new HurdlePlan(plan.owner(), plan.wall(), plan.beyond(),
                     plan.dx(), plan.dz(), plan.startedTick(), true, false);
@@ -1211,6 +1227,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
 
     @Override
     public void pause() {
+        releaseScaffoldJump();
         try {
             if (nativeNav.isActive()) nativeNav.cancelHard("GOAL_PAUSED");
         } finally {
@@ -1276,6 +1293,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
             pendingGatherPickups.clear();
             craftBegun = false;
             pickupWaitUntil = 0;
+            deepDrop = null;
             excavationLanding = null;
             excavationDeparture = null;
             excavationBlock = null;
@@ -2368,6 +2386,23 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
             }
             return StepTickResult.RUNNING;
         }
+        // The cut itself may supply a block. Never count it before observing inventory.
+        if (deepDrop != null) {
+            if (clearedAt < 0) clearedAt = tick;
+            int rise = excavationDeparture.getY() - excavationLanding.getY();
+            boolean reversible = rise >= 0 && rise <= 1
+                    && client.player.onGround() && client.player.blockPosition().equals(excavationDeparture)
+                    && standable(toPoint(excavationDeparture)) && standable(toPoint(excavationLanding))
+                    && (rise == 0 || clear(toPoint(excavationLanding.above(2))));
+            int stock = PickupDescentPolicy.countDisposableScaffoldBlocks(client);
+            if (!canDescendStep(excavationDeparture.getY() - deepDrop.getY(), stock, reversible)) {
+                if (tick - clearedAt < 18) return StepTickResult.RUNNING;
+                finishExcavationLeg(source);
+                return StepTickResult.failed("PICKUP_NO_SCAFFOLD_BLOCKS");
+            }
+            // Only this adjacent step is certified. The remaining drop gets its own
+            // live landing, column and inventory proof from PickupDescentPolicy.
+        }
         Point goal = toPoint(excavationLanding);
         if (!nativeNav.startLeg("GOAL_EXCAVATION_STEP", List.of(goal), goal::equals,
                 tick, C4SegmentedRoute.PLANNING_TIMEOUT)) finishExcavationLeg(source);
@@ -2376,6 +2411,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
 
     private void finishExcavationLeg(ItemRecipe.GatherSource source) {
         stopBreaking();
+        deepDrop = null;
         excavationLanding = null;
         excavationDeparture = null;
         excavationBlock = null;
@@ -3212,6 +3248,8 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
                 || !isLoaded(drop) || !ExecutionBounds.contains(world.recordedHome(), drop)
                 || protection.isProtectedForTravel(drop) || world.validateHomeGround(drop, true) != null
                 || !world.hasUsablePickaxe() || !startExcavation(source, tick, drop)) return false;
+        deepDrop = drop.immutable();
+        clearedAt = -1;
         pending.recoveringAt(excavationLanding);
         log.info("MCAICORE pickup_staircase_descent item={} depth={} drop={} landing={}",
                 source.itemId(), depth, drop, excavationLanding);
@@ -3442,6 +3480,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
      * without a staircase, tracking all temporary blocks for safe cleanup.
      */
     private StepTickResult tickScaffoldReturn(long tick) {
+        releaseScaffoldJump();
         if (activeDescentPlan == null || client.player == null || client.level == null) {
             activeDescentPlan = null;
             return StepTickResult.RUNNING;
@@ -3505,6 +3544,15 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
                 return StepTickResult.failed(nativeNav.lastFailure());
             return StepTickResult.RUNNING;
         }
+        int rise = activeDescentPlan.departureY() - playerPos.getY();
+        if (playerPos.getY() < col.getY()) return StepTickResult.failed("SCAFFOLD_BASE_CHANGED");
+        // The last placement can consume the final item several ticks before landing.
+        // A jump alone is not a placement: require solid support at the new height.
+        boolean supported = client.level.getBlockState(playerPos.below())
+                .isFaceSturdy(client.level, playerPos.below(), Direction.UP);
+        if (waitForPillarLanding(client.player.onGround(), rise, supported)) return StepTickResult.RUNNING;
+        if (client.player.onGround() && PickupDescentPolicy.countDisposableScaffoldBlocks(client) < rise - 1)
+            return StepTickResult.failed("SCAFFOLD_RESERVE_LOST");
         // Step 3: jump-place a disposable solid block beneath feet and record it in temporaryPlacedBlocks.
         int slot = PickupDescentPolicy.findHotbarScaffoldSlot(client);
         if (slot < 0) {
@@ -3517,7 +3565,8 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         }
         if (client.player.onGround()) {
             if (client.player.getDeltaMovement().horizontalDistance() > 0.06) return StepTickResult.RUNNING;
-            client.player.jumpFromGround();
+            baritone.getInputOverrideHandler().setInputForceState(Input.JUMP, true);
+            scaffoldJump = true;
             return StepTickResult.RUNNING;
         }
         // Find highest solid support in column below current feet Y.
@@ -3528,13 +3577,14 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
                 && client.level.getWorldBorder().isWithinBounds(placeAt) && client.player.mayBuild()
                 && client.player.getY() >= placeAt.getY() + 1.01
                 && client.level.getBlockState(placeAt).canBeReplaced()
+                && !protection.inspectHarvestTarget(support, configSupplier.get().protectStructures()).protectedCell()
                 && client.level.getBlockState(support).isFaceSturdy(client.level, support, Direction.UP)
                 && !protection.inspectHarvestTarget(placeAt, configSupplier.get().protectStructures()).protectedCell()) {
             Vec3 hitPos = Vec3.atBottomCenterOf(placeAt);
             lookAt(hitPos);
             BlockHitResult hit = new BlockHitResult(hitPos, Direction.UP, support, false);
             var result = crafting.placeSelectedBlock(hit);
-            if (result.consumesAction()) {
+            if (result.consumesAction() && client.level.getBlockState(placeAt).isFaceSturdy(client.level, placeAt, Direction.UP)) {
                 temporaryPlacedBlocks.addLast(placeAt.immutable());
                 Flight.event("PlacementAttempt", "scaffold", "pos", placeAt);
             }
