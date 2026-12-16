@@ -123,6 +123,21 @@ final class GatherDropsTest {
     }
 
     @Test
+    void missedContactsPermitBoundedReplacementOnlyAfterSettleAndBeforeAnyRecovery() {
+        var pending = new GatherDrops.Pending(block, 0, 0);
+        pending.recordLocalFailure("STOPPED_WITHOUT_VERIFIED_ARRIVAL", 0);
+        assertFalse(pending.missedContactTwice(10));
+        pending.recordLocalFailure("STOPPED_WITHOUT_VERIFIED_ARRIVAL", 10);
+        assertFalse(pending.missedContactTwice(17));
+        assertTrue(pending.missedContactTwice(18));
+        assertFalse(pending.abandonedUnsafe);
+        pending.recoveringAt(block);
+        assertFalse(pending.missedContactTwice(19));
+        pending.waitingForContact(block, 20);
+        assertFalse(pending.missedContactTwice(30));
+    }
+
+    @Test
     void stoppedPickupWaitsWithoutRefundingRetriesOrDeclaringTheDropLost() {
         var pending = new GatherDrops.Pending(block, 0, 0);
         pending.retargets = 2;

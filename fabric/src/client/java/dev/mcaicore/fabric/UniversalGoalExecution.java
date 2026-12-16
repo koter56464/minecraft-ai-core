@@ -3754,8 +3754,9 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
             return StepTickResult.RUNNING;
         }
         if (recoverDrop(item, source, pending, tick)) return StepTickResult.RUNNING;
-        if (pending.exhaustedLocalPath()) {
-            Flight.event("Rejected", "goal.pickup", "origin", pending.origin, "reason", "LOCAL_CALC_FAILED");
+        if (pending.exhaustedLocalPath() || pending.missedContactTwice(tick)) {
+            Flight.event("Rejected", "goal.pickup", "origin", pending.origin, "reason",
+                    pending.exhaustedLocalPath() ? "LOCAL_CALC_FAILED" : "STOPPED_WITHOUT_VERIFIED_ARRIVAL");
             drops.abandon(pending, item.blockPosition());
         } else {
             return StepTickResult.failed("PICKUP_RETRY_EXHAUSTED");

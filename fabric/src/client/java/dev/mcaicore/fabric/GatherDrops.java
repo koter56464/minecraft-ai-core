@@ -25,6 +25,11 @@ final class GatherDrops {
         // A rejected route start or a failure on a different drop cannot release this reservation.
         boolean abandonedUnsafe;
         private boolean lastLegCalcFailed;
+        private int stoppedLegs;
+
+        boolean missedContactTwice(long tick) {
+            return stoppedLegs >= 2 && tick >= settleUntil && recoveryLanding == null;
+        }
         Vec3 destination;
         private BlockPos recoveryLanding;
         private long settleUntil;
@@ -67,7 +72,10 @@ final class GatherDrops {
         boolean recordLocalFailure(String reason, long tick) {
             // Baritone can stop above its endpoint. Wait for residual movement and
             // the take packet, without refunding a retry or promoting it to a receipt.
-            if ("STOPPED_WITHOUT_VERIFIED_ARRIVAL".equals(reason)) settleUntil = tick + 8;
+            if ("STOPPED_WITHOUT_VERIFIED_ARRIVAL".equals(reason)) {
+                stoppedLegs++;
+                settleUntil = tick + 8;
+            } else stoppedLegs = 0;
             lastLegCalcFailed = "CALC_FAILED".equals(reason);
             if (!lastLegCalcFailed && !"STOPPED_WITHOUT_VERIFIED_ARRIVAL".equals(reason)
                     && !"PLANNING_TIMEOUT".equals(reason) && !"STALLED".equals(reason)) return false;
@@ -80,6 +88,7 @@ final class GatherDrops {
         }
 
         void resetRouteFailures() {
+            stoppedLegs = 0;
             attempts = 0;
             lastLegCalcFailed = false;
         }
