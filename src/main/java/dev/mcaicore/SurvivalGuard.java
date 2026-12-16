@@ -29,7 +29,12 @@ public final class SurvivalGuard {
 
     public record Reading(SafetyReading safety, boolean burning, boolean submerged,
                           float health, boolean criticalMiningTool, boolean imminentHostileThreat,
-                          boolean imminentBlast) {
+                          boolean imminentBlast, boolean localShelter) {
+        public Reading(SafetyReading safety, boolean burning, boolean submerged, float health,
+                       boolean criticalMiningTool, boolean imminentHostileThreat, boolean imminentBlast) {
+            this(safety, burning, submerged, health, criticalMiningTool, imminentHostileThreat, imminentBlast, false);
+        }
+
         public Reading(SafetyReading safety, boolean burning, boolean submerged, float health,
                        boolean criticalMiningTool, boolean imminentHostileThreat) {
             this(safety, burning, submerged, health, criticalMiningTool, imminentHostileThreat, false);
@@ -203,17 +208,14 @@ public final class SurvivalGuard {
                         : GuardPlan.Action.HALT_AND_ALERT, "HOSTILE_THREAT");
             }
             if (reading.health() <= policy.lowHealthRetreatThreshold()) {
-                // Once safely at verified HOME with no hostile/lava/air threat:
-                // 1) Eat up to vanilla natural health-regeneration threshold (food >= 18) if carrying food.
-                // 2) If carrying no food and proactive foraging is enabled (not starving <= 6), latch
-                //    lowHealthForagingPermitted so FoodSurvivalCoordinator can step outside HOME (>3 blocks)
-                //    to acquire food without oscillating back into LOW_HEALTH retreat every 5 ticks.
-                //    Any hostile threat, hazard, acquired food, or starvation immediately clears the latch.
+                // A revalidated dry anchor can support a meal. Only HOME can grant a foraging latch.
+                if ((safety.atHome() || (reading.localShelter() && safety.safeAnchorKnown()
+                        && !reading.submerged() && !safety.lavaNearby()))
+                        && policy.autoEatEnabled() && safety.food() < 18 && safety.hasFood()) {
+                    lowHealthForagingPermitted = false;
+                    return active(GuardPlan.Action.EAT_FOOD, "LOW_FOOD");
+                }
                 if (safety.atHome()) {
-                    if (policy.autoEatEnabled() && safety.food() < 18 && safety.hasFood()) {
-                        lowHealthForagingPermitted = false;
-                        return active(GuardPlan.Action.EAT_FOOD, "LOW_FOOD");
-                    }
                     if (policy.allowProactiveFoodAcquisition() && safety.food() < 18
                             && !safety.hasFood() && safety.food() > 6) {
                         lowHealthForagingPermitted = true;

@@ -446,12 +446,22 @@ public final class FabricWorldPort implements GuardPort {
         var verdict = threats.assess(player.getHealth());
         // Loss of proximity is expected while escaping. Preserve only a live
         // hostile retreat. performGuardStep revalidates the anchor each tick.
-        boolean completingRetreat = guardRouteIssued && retreatRouteActive && !blastRoute
+        boolean sheltered = atLocalShelter();
+        boolean completingRetreat = !sheltered && guardRouteIssued && retreatRouteActive && !blastRoute
                 && "HOSTILE_THREAT".equals(plan.reason()) && guardRouteDestination != null
                 && !reachedGuardRouteDestination() && hostileRouteBusy(threats.tick());
         return new SurvivalGuard.Reading(safety, player.isOnFire(),
                 player.isEyeInFluid(FluidTags.WATER), player.getHealth(), criticalTool,
-                verdict.imminentThreat() || completingRetreat, threats.escapeBudget() != Integer.MAX_VALUE);
+                verdict.imminentThreat() || completingRetreat, threats.escapeBudget() != Integer.MAX_VALUE, sheltered);
+    }
+
+    private boolean atLocalShelter() {
+        var player = client.player;
+        // readSafety just revalidated the remembered anchor, including floor, ledges and mobs.
+        return player != null && player.onGround() && !player.isInWater() && !player.isInLava()
+                && player.hurtTime == 0 && player.getAirSupply() > 180
+                && player.blockPosition().equals(safeAnchor) && safeFromThreats(safeAnchor)
+                && threats.observations().stream().noneMatch(HostileObservation::hasLineOfSight);
     }
 
     private Snapshot observeHostiles(LocalPlayer player) {
@@ -707,12 +717,12 @@ public final class FabricWorldPort implements GuardPort {
                     break;
                 }
                 if (activeSurvivalGuard && "LOW_HEALTH".equals(plan.reason())
-                        && isAtVerifiedHome()
+                        && (isAtVerifiedHome() || (client.player.getFoodData().getFoodLevel() >= 18 && atLocalShelter()))
                         && (!hasHostileThreat() || safeFromThreats(client.player.blockPosition()))) {
-                    // Already arrived at safe HOME anchor; hold quietly while vanilla natural regeneration
+                    // At a verified anchor, hold quietly while vanilla natural regeneration
                     // restores health (never trip alertNoSafeRoute with requireMovement=true at HOME).
                     if (guardRouteIssued) {
-                        cancelBaritoneRoute("low_health_holding_at_home");
+                        cancelBaritoneRoute("low_health_holding_at_anchor");
                         guardRouteIssued = false;
                         retreatRouteActive = false;
                         guardRouteDestination = null;
@@ -1103,12 +1113,13 @@ public final class FabricWorldPort implements GuardPort {
                 double homeDistSq = home != null ? player.blockPosition().distSqr(home) : Double.MAX_VALUE;
                 int verticalGap = home != null ? Math.abs(home.getY() - player.blockPosition().getY()) : Integer.MAX_VALUE;
                 boolean preferCover = preferScreenedCoverOverDistantHome(homeDistSq, verticalGap, hasVisibleCloseThreat(), false);
-                escape = preferCover ? findHostileEscape(player.blockPosition(), now, true) : null;
+                // findHostileEscape ranks screened sites first, then other verified local exits.
+                escape = preferCover ? findHostileEscape(player.blockPosition(), now, false) : null;
                 if (escape == null) {
                     escape = selectRetreatAnchor(player.blockPosition(), home, safeAnchor, true,
                             p -> !isRetreatCooledDown(p, now) && acceptableRetreat(p, p.equals(home) ? "home" : "remembered"));
                 }
-                if (escape == null) escape = findHostileEscape(player.blockPosition(), now, false);
+                if (escape == null && !preferCover) escape = findHostileEscape(player.blockPosition(), now, false);
             }
             if (escape != null && startHostileRoute(escape, false)) return;
             traceThreat("reject", "no_verified_route");

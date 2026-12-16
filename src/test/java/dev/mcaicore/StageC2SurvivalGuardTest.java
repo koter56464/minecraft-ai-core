@@ -168,6 +168,23 @@ final class StageC2SurvivalGuardTest {
     }
 
     @Test
+    void lowHealthMealAtLocalShelterIsRevokedImmediatelyOnDanger() {
+        var sim = new Sim();
+        sim.health = 4;
+        sim.food = 12;
+        sim.anchor = sim.hasFood = sim.sheltered = true;
+        assertEquals(GuardPlan.Action.EAT_FOOD, sim.tick().plan().action());
+        sim.enemy = true;
+        assertEquals("HOSTILE_THREAT", sim.tick().plan().reason());
+        sim.enemy = false;
+        sim.sheltered = false;
+        assertEquals("LOW_HEALTH", sim.tick().plan().reason());
+        sim.sheltered = true;
+        sim.food = 18;
+        assertEquals("LOW_HEALTH", sim.tick().plan().reason());
+    }
+
+    @Test
     void starvingWithoutFoodHaltsAndToolProtectionIsLowerPriority() {
         var sim = new Sim();
         sim.criticalTool = true;
@@ -231,7 +248,7 @@ final class StageC2SurvivalGuardTest {
         final SurvivalGuard guard;
         boolean lava, burning, submerged, criticalTool, route, routeAtFirstRescueStep;
         boolean anchor = true;
-        boolean hasFood;
+        boolean hasFood, sheltered, enemy;
         int air = 300, food = 20;
         float health = 20;
         int reads, planChanges, rescueSteps, airSteps, replans;
@@ -255,7 +272,7 @@ final class StageC2SurvivalGuardTest {
         void submerge() { submerged = true; air = 100; }
         SurvivalGuard.TickResult tick() { return guard.tick(engine::tick, false); }
         SurvivalGuard.Reading reading() {
-            return new SurvivalGuard.Reading(readSafety(), burning, submerged, health, criticalTool);
+            return new SurvivalGuard.Reading(readSafety(), burning, submerged, health, criticalTool, enemy, false, sheltered);
         }
 
         @Override public SafetyReading readSafety() {
