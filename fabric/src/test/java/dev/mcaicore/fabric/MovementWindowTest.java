@@ -4,6 +4,18 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 final class MovementWindowTest {
+    @Test void slowWaterLoopDuringReplanningIsMeasuredFromEntry() {
+        var water = new MovementWindow(180);
+        var crossing = new MovementWindow(180);
+        boolean loop = false;
+        for (int i = 0; i < 155; i++) {
+            double angle = 2 * Math.PI * i / 155;
+            loop |= water.loop(i, 1.75 * Math.cos(angle), 0, 1.75 * Math.sin(angle));
+            assertFalse(crossing.loop(i, i * .07, 0, 0));
+        }
+        assertTrue(loop);
+    }
+
     @Test void circlesTripButWalkingAndPositionCorrectionsDoNot() {
         var circle = new MovementWindow();
         var walk = new MovementWindow();

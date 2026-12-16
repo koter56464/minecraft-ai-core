@@ -2,8 +2,15 @@ package dev.mcaicore.fabric;
 
 /** Sliding path length vs. straight-line progress, across short legs of one task. */
 final class MovementWindow {
-    private static final int SIZE = 120;
-    private final double[] xs = new double[SIZE], ys = new double[SIZE], zs = new double[SIZE];
+    private final double[] xs, ys, zs;
+
+    MovementWindow() { this(120); }
+
+    MovementWindow(int capacity) {
+        xs = new double[capacity];
+        ys = new double[capacity];
+        zs = new double[capacity];
+    }
     private int start, count;
     private long last;
     private double length;
@@ -20,17 +27,17 @@ final class MovementWindow {
         if (tick < last || tick - last > 10) clear();
         last = tick;
         if (count > 0) {
-            double step = distance((start + count - 1) % SIZE, x, y, z);
+            double step = distance((start + count - 1) % xs.length, x, y, z);
             if (step > 2) clear(); // position correction
             else length += step;
         }
-        if (count == SIZE) {
-            int next = (start + 1) % SIZE;
+        if (count == xs.length) {
+            int next = (start + 1) % xs.length;
             length -= distance(start, xs[next], ys[next], zs[next]);
             start = next;
             count--;
         }
-        int index = (start + count++) % SIZE;
+        int index = (start + count++) % xs.length;
         xs[index] = x;
         ys[index] = y;
         zs[index] = z;

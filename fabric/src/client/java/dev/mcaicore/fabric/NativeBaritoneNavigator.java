@@ -95,6 +95,7 @@ final class NativeBaritoneNavigator {
     private long nextLegId = 1;
     private LegIdentity activeLeg;
     private final MovementWindow movement = new MovementWindow();
+    private final MovementWindow swim = new MovementWindow(180);
     private final java.util.Map<Point, Long> loopTargets = new java.util.HashMap<>();
     private long movementEpoch = Long.MIN_VALUE;
     private List<Point> activeGoalPoints = List.of();
@@ -123,7 +124,7 @@ final class NativeBaritoneNavigator {
     private long requestTick;
     private int rejectedBounds, rejectedProtection, rejectedUnloaded;
 
-    void recordProgress() { movement.clear(); }
+    void recordProgress() { movement.clear(); swim.clear(); }
 
     void resetFailures() {
         recordProgress();
@@ -298,7 +299,7 @@ final class NativeBaritoneNavigator {
         }
 
         if (movementEpoch != tok.controlEpoch()) {
-            movement.clear();
+            recordProgress();
             loopTargets.clear();
             movementEpoch = tok.controlEpoch();
         }
@@ -620,6 +621,25 @@ final class NativeBaritoneNavigator {
         if (Flight.enabled()) Flight.event("RouteState", "native", "pathing", pathing,
                 "calculating", calculating, "goalActive", goalActive, "sameGoal", activeGoal == activeLeg.goal(),
                 "targetSatisfied", targetSatisfied);
+        // A player can keep swimming while Baritone recalculates. Include those
+        // samples and anchor a second window at water entry, excluding the run-up.
+        if (!continuousFollow && !activeGoalPoints.isEmpty()) {
+            boolean wet = world.isPlayerInWater();
+            if (!wet) swim.clear();
+            boolean loop = movement.loop(tick, player.x(), player.y(), player.z());
+            if (wet) loop |= swim.loop(tick, player.x(), player.y(), player.z());
+            if (loop) {
+                recordProgress();
+                var path = current == null ? null : current.getPath();
+                BlockPos end = path == null || path.positions().isEmpty() ? playerBlock : path.positions().getLast();
+                Point stuck = activeGoalPoints.stream().min(java.util.Comparator.comparingDouble(
+                        p -> toBlockPos(p).distSqr(end))).orElseThrow();
+                loopTargets.put(stuck, tick + 300);
+                log.info("MCAICORE route_loop purpose={} blocked={} water={} until={}",
+                        activeLeg.purpose(), stuck, wet, tick + 300);
+                return failSafe("STALLED");
+            }
+        }
         if (advisoryCalcFailed && !pathing && !calculating) {
             return failSafe("CALC_FAILED");
         }
@@ -690,19 +710,6 @@ final class NativeBaritoneNavigator {
             return Result.MOVING;
         }
         calcWaitStartTick = Long.MIN_VALUE;
-
-        if (!continuousFollow && !activeGoalPoints.isEmpty()
-                && movement.loop(tick, player.x(), player.y(), player.z())) {
-            // Use the actual endpoint for composites. Do not poison other alternatives.
-            var path = current == null ? null : current.getPath();
-            BlockPos end = path == null || path.positions().isEmpty() ? playerBlock : path.positions().getLast();
-            Point stuck = activeGoalPoints.stream().min(java.util.Comparator.comparingDouble(
-                    p -> toBlockPos(p).distSqr(end))).orElseThrow();
-            loopTargets.put(stuck, tick + 300);
-            log.info("MCAICORE route_loop purpose={} blocked={} water={} until={}",
-                    activeLeg.purpose(), stuck, world.isPlayerInWater(), tick + 300);
-            return failSafe("STALLED");
-        }
 
         // Track movement progress while pathing using Euclidean distance to nearest goal cell
         // (avoids static BaritoneAPI/Minecraft registry initialization during heuristic queries).
