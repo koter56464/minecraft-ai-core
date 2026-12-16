@@ -735,6 +735,7 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
         // Guard transition, and CoreEngine is only mutated under that monitor.
         long started = flight == null ? 0 : System.nanoTime();
         tickSampleNs = tickGuardNs = tickFoodNs = tickGoalNs = tickScanNs = 0L;
+        LocalReachabilityFilter.budget.reset();
         control.runLocked(() -> connectedTick(client));
         if (flight != null) {
             long elapsed = System.nanoTime() - started;
@@ -743,6 +744,9 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
             Flight.event("ExecutionTiming", "client", "connectedNs", elapsed,
                     "sampleNs", tickSampleNs, "guardNs", tickGuardNs,
                     "foodNs", tickFoodNs, "goalNs", tickGoalNs, "scanNs", tickScanNs,
+                    "reachNs", LocalReachabilityFilter.budget.nanos,
+                    "reachCalls", LocalReachabilityFilter.budget.calls,
+                    "reachExhausted", LocalReachabilityFilter.budget.exhausted,
                     "phase", state == null ? null : state.phase().name(),
                     "step", state == null ? null : state.currentStepSummary(),
                     "index", state == null ? -1 : state.stepIndex());

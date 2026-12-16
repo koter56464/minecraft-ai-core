@@ -41,7 +41,22 @@ final class LocalReachabilityFilter {
     private static final int FORWARD_MAX_NODES = 160;
     private static final int REVERSE_MAX_NODES = 96;
     private static final int MAX_SAFE_DROP = BaritoneSettingsScope.MAX_FALL_HEIGHT_NO_WATER_LIMIT;
-    static final long DEFAULT_TIME_BUDGET_NS = 1_500_000L;
+    static final long DEFAULT_TIME_BUDGET_NS = 400_000L;
+
+    // All consumers run on the client thread, including nested replans.
+    static final TickBudget budget = new TickBudget();
+
+    static final class TickBudget {
+        long nanos;
+        int calls, exhausted;
+        void reset() { nanos = calls = exhausted = 0; }
+        long remaining() { return Math.max(0, DEFAULT_TIME_BUDGET_NS - nanos); }
+        void charge(long elapsed) {
+            nanos += elapsed;
+            calls++;
+            if (remaining() == 0) exhausted++;
+        }
+    }
 
     private LocalReachabilityFilter() {}
 
@@ -52,25 +67,32 @@ final class LocalReachabilityFilter {
             boolean allowWaterTravel,
             Predicate<BlockPos> withinBounds,
             Predicate<BlockPos> isProtected) {
-        return classify(client, playerPos, candidateGoals, allowWaterTravel,
-                withinBounds, isProtected, DEFAULT_TIME_BUDGET_NS);
+        long start = System.nanoTime();
+        try {
+            long left = budget.remaining();
+            if (left == 0) return Verdict.OPEN_DELEGATE_BARITONE;
+            return search(client, playerPos, candidateGoals, allowWaterTravel,
+                    withinBounds, isProtected, start + left);
+        } finally {
+            budget.charge(System.nanoTime() - start);
+        }
     }
 
-    static Verdict classify(
+    private static Verdict search(
             Minecraft client,
             BlockPos playerPos,
             List<Point> candidateGoals,
             boolean allowWaterTravel,
             Predicate<BlockPos> withinBounds,
             Predicate<BlockPos> isProtected,
-            long timeBudgetNs) {
+            long deadlineNs) {
         if (client.level == null || playerPos == null || candidateGoals == null || candidateGoals.isEmpty()) {
             return Verdict.PROVEN_SEALED_TARGET_POCKET;
         }
-        long deadlineNs = timeBudgetNs > 0 ? System.nanoTime() + timeBudgetNs : Long.MAX_VALUE;
         LongOpenHashSet goalSet = new LongOpenHashSet(candidateGoals.size() * 2);
         List<BlockPos> validGoals = new java.util.ArrayList<>(candidateGoals.size());
         for (Point g : candidateGoals) {
+            if (System.nanoTime() - deadlineNs >= 0) return Verdict.OPEN_DELEGATE_BARITONE;
             BlockPos bp = new BlockPos(g.x(), g.y(), g.z());
             if (!client.level.hasChunkAt(bp)) return Verdict.OPEN_DELEGATE_BARITONE;
             if (!withinBounds.test(bp) || isProtected.test(bp)) continue;
@@ -91,10 +113,9 @@ final class LocalReachabilityFilter {
         forwardVisited.add(playerPos.asLong());
         queue.add(playerPos);
         boolean forwardTouchedUnloaded = false;
-        int popped = 0;
 
         while (!queue.isEmpty() && forwardVisited.size() < FORWARD_MAX_NODES) {
-            if ((++popped & 7) == 0 && System.nanoTime() >= deadlineNs) {
+            if (System.nanoTime() - deadlineNs >= 0) {
                 return Verdict.OPEN_DELEGATE_BARITONE;
             }
             BlockPos cur = queue.poll();
@@ -173,6 +194,7 @@ final class LocalReachabilityFilter {
         LongOpenHashSet reverseVisited = new LongOpenHashSet(REVERSE_MAX_NODES * 2);
         queue.clear();
         for (BlockPos g : validGoals) {
+            if (System.nanoTime() - deadlineNs >= 0) return Verdict.OPEN_DELEGATE_BARITONE;
             if (forwardVisited.contains(g.asLong())) {
                 return Verdict.CERTIFIED_LOCAL_REACHABLE;
             }
@@ -181,9 +203,8 @@ final class LocalReachabilityFilter {
             }
         }
         boolean reverseTouchedUnloaded = false;
-        popped = 0;
         while (!queue.isEmpty() && reverseVisited.size() < REVERSE_MAX_NODES) {
-            if ((++popped & 7) == 0 && System.nanoTime() >= deadlineNs) {
+            if (System.nanoTime() - deadlineNs >= 0) {
                 return Verdict.OPEN_DELEGATE_BARITONE;
             }
             BlockPos v = queue.poll();
