@@ -1144,6 +1144,8 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         bulkOre = step.targetAmount() > 2;
         stop();
         this.searchRadius = radius;
+        spaceAttempted = false;
+        spacePending = null;
         this.stepStarted = tick;
         this.originAnchor = client.player != null ? client.player.blockPosition().immutable() : null;
         this.stepInitialItemCount = step.outputItem() == null ? 0 : world.inventoryCount(step.outputItem());
@@ -1385,6 +1387,73 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         lastBreakStage = -1;
     }
 
+    private record SpaceAttempt(CoreEngine.Token owner, int slot, ItemStack stack, BlockPos feet,
+                                Vec3 aim, long started, boolean thrown) {}
+    private SpaceAttempt spacePending;
+    private boolean spaceAttempted;
+
+    private StepTickResult makeGatherSpace(PlanStep step, CoreEngine.Token token, long tick) {
+        var p = client.player;
+        var inv = p.getInventory();
+        var menu = p.inventoryMenu;
+        var fail = StepTickResult.failed("INVENTORY_FULL");
+        if (spaceAttempted && spacePending == null) return fail;
+        if (!isOre(step.gatherSource()) || p.containerMenu != menu || !menu.getCarried().isEmpty()
+                || !p.onGround() || p.isInWater() || p.isUsingItem() || client.gui.screen() != null
+                || nativeNav.isActive() || breaking || excavationLanding != null || !drops.pendingDrops.isEmpty()
+                || !homeTravelAllowed(p.blockPosition()) || !token.equals(tokenSupplier.get())) return fail;
+        if (spacePending == null) {
+            BlockPos face = preplanNextInReachBlock(step.gatherSource(), null, tick);
+            if (face == null || !world.miningAllowed(face) || exposedDropEdge(face)) return fail;
+            int slot = -1;
+            for (int i = 9; i < 36; i++) {
+                ItemStack stack = inv.getItem(i);
+                if (stack.isEmpty() || (slot >= 0 && inv.getItem(slot).getCount() <= stack.getCount())) continue;
+                String id = ClientCraftingExecutor.itemIdOf(stack);
+                if (!GatherSpace.disposable(i, id, step.outputItem(), stack.getComponentsPatch().isEmpty(),
+                        inv.countItem(stack.getItem()) - stack.getCount())) continue;
+                if (nearbyDrops(id).isEmpty()) slot = i;
+            }
+            if (slot < 0) return fail;
+            Vec3 away = p.position().subtract(Vec3.atCenterOf(face)).multiply(1, 0, 1);
+            if (away.lengthSqr() < 0.25) return fail;
+            Vec3 aim = p.getEyePosition().add(away.normalize().scale(4));
+            for (int i = 1; i <= 4; i++) {
+                BlockPos cell = BlockPos.containing(p.position().add(away.normalize().scale(i)));
+                if (!homeTravelAllowed(cell) || !standable(toPoint(cell))
+                        || world.validateHomeGround(cell, true) != null) return fail;
+            }
+            lookAt(aim);
+            spacePending = new SpaceAttempt(token, slot, inv.getItem(slot).copy(), p.blockPosition(), aim, tick, false);
+            spaceAttempted = true;
+            return StepTickResult.RUNNING;
+        }
+        SpaceAttempt req = spacePending;
+        int age = (int)(tick - req.started());
+        if (!token.equals(req.owner()) || !p.blockPosition().equals(req.feet()) || age > 36) return fail;
+        if (!req.thrown()) {
+            if (age < 2) return StepTickResult.RUNNING;
+            if (!ItemStack.matches(inv.getItem(req.slot()), req.stack()) || inv.getFreeSlot() >= 0
+                    || p.getViewVector(1).dot(req.aim().subtract(p.getEyePosition()).normalize()) < 0.98) return fail;
+            var operation = net.minecraft.world.inventory.ContainerInput.THROW;
+            long call = Flight.attempt("ClientCraftingExecutor.handleContainerInput",
+                    "slot", req.slot(), "button", 1, "operation", operation);
+            client.gameMode.handleContainerInput(menu.containerId, req.slot(), 1, operation, p);
+            Flight.returned("ClientCraftingExecutor.handleContainerInput", call);
+            spacePending = new SpaceAttempt(token, req.slot(), req.stack(), req.feet(), req.aim(), tick, true);
+            return StepTickResult.RUNNING;
+        }
+        for (var item : nearbyDrops(ClientCraftingExecutor.itemIdOf(req.stack()))) {
+            if (ItemStack.matches(item.getItem(), req.stack()) && GatherSpace.separated(age,
+                    inv.getItem(req.slot()).isEmpty(), item.position().subtract(p.position()).horizontalDistanceSqr())) {
+                spacePending = null;
+                log.info("MCAICORE gather_space_verified slot={} count={}", req.slot(), req.stack().getCount());
+                break;
+            }
+        }
+        return StepTickResult.RUNNING;
+    }
+
     private StepTickResult tickGather(PlanStep step, long tick) {
         currentTick = tick;
         var token = tokenSupplier.get();
@@ -1425,9 +1494,11 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
             return StepTickResult.RUNNING;
         }
         var inv = client.player.getInventory();
-        if (inv.getFreeSlot() < 0 && BuiltInRegistries.ITEM.getOptional(net.minecraft.resources.Identifier.parse(step.outputItem()))
-                .map(item -> inv.getSlotWithRemainingSpace(new ItemStack(item)) < 0).orElse(true))
-            return StepTickResult.failed("INVENTORY_FULL");
+        if (spacePending != null || (inv.getFreeSlot() < 0
+                && BuiltInRegistries.ITEM.getOptional(net.minecraft.resources.Identifier.parse(step.outputItem()))
+                .map(item -> inv.getSlotWithRemainingSpace(new ItemStack(item)) < 0).orElse(true))) {
+            return makeGatherSpace(step, token, tick);
+        }
         if (activeDescentPlan != null && activeDescentPlan.kind() == PickupDescentPolicy.PlanKind.SCAFFOLD_EXIT
                 && !nativeNav.isActive() && findNearestMatchingDrop(step) == null) {
             if (client.player.blockPosition().getY() < activeDescentPlan.departureY()) {
