@@ -687,7 +687,7 @@ final class FoodSurvivalExecutor {
     // ------------------------------------------------------------------ dropped food
 
     private ItemEntity findBestFoodDrop() {
-        var area = client.player.getBoundingBox().inflate(SEARCH_RADIUS, 12, SEARCH_RADIUS);
+        var area = client.player.getBoundingBox().inflate(supplyRadius(), 12, supplyRadius());
         return client.level.getEntitiesOfClass(ItemEntity.class, area, e -> {
                     if (!e.isAlive() || e.isRemoved() || dropCooldowns.isOnCooldown(e.getUUID(), currentTick, e.getX(),e.getY(),e.getZ(),3.0)) return false;
                     if (!isLoaded(e.blockPosition()) || !withinFoodBounds(e.blockPosition())) return false;
@@ -775,6 +775,10 @@ final class FoodSurvivalExecutor {
         BlockState state = client.level.getBlockState(pos);
         return state.is(Blocks.SWEET_BERRY_BUSH)
                 && state.getValue(SweetBerryBushBlock.AGE) >= 2;
+    }
+
+    private int supplyRadius() {
+        return localSupplyOnly ? Math.min(48, 4 * supplyMargin()) : SEARCH_RADIUS;
     }
 
     private int supplyMargin() {
@@ -926,7 +930,7 @@ final class FoodSurvivalExecutor {
     private LivingEntity currentPrey() {
         var prey = targetPrey.entity();
         return client.level.getEntity(prey.getId()) == prey && prey.getUUID().equals(targetPrey.uuid())
-                && client.player.getBoundingBox().inflate(SEARCH_RADIUS + 8, 16, SEARCH_RADIUS + 8)
+                && client.player.getBoundingBox().inflate(supplyRadius() + 8, 16, supplyRadius() + 8)
                         .intersects(prey.getBoundingBox())
                 && isValidPrey(prey, configSupplier.get().protectStructures()) ? prey : null;
     }
@@ -959,7 +963,7 @@ final class FoodSurvivalExecutor {
     }
 
     private LivingEntity findBestFoodMob() {
-        var area = client.player.getBoundingBox().inflate(SEARCH_RADIUS, 16, SEARCH_RADIUS);
+        var area = client.player.getBoundingBox().inflate(supplyRadius(), 16, supplyRadius());
         boolean protect = configSupplier.get().protectStructures();
         LivingEntity best = null;
         CostBreakdown bestCost = null;

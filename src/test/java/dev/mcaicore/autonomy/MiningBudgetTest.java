@@ -10,6 +10,11 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 final class MiningBudgetTest {
+    @org.junit.jupiter.api.Test void surfaceOreLegCanSupplyLaterDeepWork() {
+        var b = MiningBudget.estimate(ItemRecipe.ToolTier.STONE, 3, true, 48, 20, 2, 100, 100, 20, 12, 0);
+        org.junit.jupiter.api.Assertions.assertEquals(14, b.departureTarget(true));
+        org.junit.jupiter.api.Assertions.assertEquals(b.reserveTarget(), b.departureTarget(false));
+    }
     @Test void shortWorkHasNoExpeditionMinimum() {
         var near = MiningBudget.estimate(ToolTier.IRON, 3, true, 12, 0, 0, 3, 3, 20, 12, 0);
         assertEquals(0, near.reserveTarget());

@@ -36,6 +36,12 @@ public record MiningBudget(ToolTier tier, int cuts, int tierUses, int totalUses,
         return Math.clamp(workFood + returnFood - Math.max(0, margin) + 2, 3, 16);
     }
 
+    /** Supply a long chain while still on the surface, even before its first ore leg. */
+    public int departureTarget(boolean deepWorkAhead) {
+        return deepWorkAhead && climb <= 12 && workFood > 0
+                ? Math.max(14, reserveTarget()) : reserveTarget();
+    }
+
     public boolean missingExitFood() {
         return returnFood > 0 && margin + carriedFood < returnFood;
     }
