@@ -134,6 +134,16 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
     private final ExecutionContract.LyapunovProgressMonitor excavationProgress =
             new ExecutionContract.LyapunovProgressMonitor(0.5, 6, MAX_EXCAVATION_SAFETY_CEILING);
     private boolean stoneQuarryMode;
+    private int quarryScanCursor;
+    private BlockPos quarryScanOrigin;
+    private final ArrayDeque<ChunkPos> gatherScanChunks = new ArrayDeque<>();
+    private BlockOptionalMetaLookup gatherScanLookup;
+    private BlockPos gatherScanOrigin;
+    private int gatherScanRadius;
+    private boolean gatherScanRequireReach;
+    private BlockPos gatherScanBest;
+    private double gatherScanBestCost = Double.POSITIVE_INFINITY;
+    private boolean gatherScanInProgress;
     private BlockPos reclaimTableTarget;
     private long reclaimTableStartedTick;
     private boolean reclaimTableBroken;
@@ -1084,6 +1094,9 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         progressHint = null;
         excavationProgress.reset();
         stoneQuarryMode = false;
+        quarryScanCursor = 0;
+        quarryScanOrigin = null;
+        resetGatherBlockScan();
         primaryStepFailure = null;
         originCatchPos = null;
         reclaimTableTarget = null;
@@ -1228,6 +1241,9 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
             reclaimTableBroken = false;
             originCatchPos = null;
             stoneQuarryMode = false;
+        quarryScanCursor = 0;
+        quarryScanOrigin = null;
+        resetGatherBlockScan();
             preparedNextBlock = null;
             lastClusterAnchor = null;
             sweepingClusterDrops = false;
@@ -1568,8 +1584,12 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
                             return exploreGatherFrontier(tick);
                         }
                     } else {
-                        targetBlock = findBestGatherBlock(step.gatherSource(),
-                                failedGatherApproaches >= MAX_FAILED_APPROACHES, tick);
+                        if (!tickFindBestGatherBlock(step.gatherSource(),
+                                failedGatherApproaches >= MAX_FAILED_APPROACHES, tick)) {
+                            return StepTickResult.RUNNING;
+                        }
+                        targetBlock = gatherScanBest;
+                        resetGatherBlockScan();
                         // For cobblestone near HOME, avoid marching 60-90 blocks to hazardous cliff overhangs:
                         // if no safe flat exposed stone exists within 20 blocks, open a clean 2-4 step
                         // local overburden staircase quarry right near HOME.
@@ -1580,11 +1600,16 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
                                     : horizontalDistanceSq(client.player.blockPosition(), targetBlock);
                             double homeDistSq = horizontalDistanceSq(client.player.blockPosition(), world.recordedHome());
                             if (ExpeditionLogisticsPolicy.shouldOpenLocalStoneQuarry(
-                                    step.outputItem(), nearestDistSq, homeDistSq)
-                                    && seedLocalStoneQuarryHints(step.gatherSource())) {
-                                stoneQuarryMode = true;
-                                targetBlock = null;
-                                if (startExcavation(step.gatherSource(), tick, null)) return StepTickResult.RUNNING;
+                                    step.outputItem(), nearestDistSq, homeDistSq)) {
+                                boolean quarryReady = seedLocalStoneQuarryHints(step.gatherSource());
+                                if (quarryReady && veinHints.isEmpty() && quarryScanCursor < QuarryOffsets.ORDERED.size()) {
+                                    return StepTickResult.RUNNING;
+                                }
+                                if (quarryReady && !veinHints.isEmpty()) {
+                                    stoneQuarryMode = true;
+                                    targetBlock = null;
+                                    if (startExcavation(step.gatherSource(), tick, null)) return StepTickResult.RUNNING;
+                                }
                             }
                         } else if (stoneQuarryMode && targetBlock == null && !veinHints.isEmpty()
                                 && startExcavation(step.gatherSource(), tick, null)) {
@@ -2532,17 +2557,32 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         return List.copyOf(offsets);
     }
 
+    private static final long QUARRY_SCAN_BUDGET_NS = 400_000L;
+    private static final long SELECT_CANDIDATE_BUDGET_NS = 600_000L;
+
     private boolean seedLocalStoneQuarryHints(ItemRecipe.GatherSource source) {
         if (client.player == null || client.level == null) return false;
         BlockPos origin = client.player.blockPosition();
+        if (!origin.equals(quarryScanOrigin)) {
+            quarryScanOrigin = origin.immutable();
+            quarryScanCursor = 0;
+        }
         BlockPos home = world.recordedHome();
         boolean protect = configSupplier.get().protectStructures();
         int added = 0;
-        for (BlockPos offset : QuarryOffsets.ORDERED) {
-            BlockPos pos = origin.offset(offset);
+        long deadlineNs = System.nanoTime() + QUARRY_SCAN_BUDGET_NS;
+        List<BlockPos> offsets = QuarryOffsets.ORDERED;
+        while (quarryScanCursor < offsets.size()) {
+            BlockPos pos = origin.offset(offsets.get(quarryScanCursor++));
             if (!isLoaded(pos) || !ExecutionBounds.contains(home, pos)
-                    || travelledFloors.contains(pos) || !matchesGatherBlock(pos, source)) continue;
-            if (!world.miningAllowed(pos) || protection.previewHarvestTarget(pos, protect).protectedCell()) continue;
+                    || travelledFloors.contains(pos) || !matchesGatherBlock(pos, source)) {
+                if ((quarryScanCursor & 31) == 0 && System.nanoTime() >= deadlineNs) break;
+                continue;
+            }
+            if (!world.miningAllowed(pos) || protection.previewHarvestTarget(pos, protect).protectedCell()) {
+                if (System.nanoTime() >= deadlineNs) break;
+                continue;
+            }
             // Verify overburden above is soft dirt/grass or stone (no water/lava/sand/gravel hazard)
             boolean safeOverburden = true;
             for (int y = pos.getY() + 1; y <= origin.getY() + 1; y++) {
@@ -2553,14 +2593,18 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
                     break;
                 }
             }
-            if (!safeOverburden) continue;
+            if (!safeOverburden) {
+                if (System.nanoTime() >= deadlineNs) break;
+                continue;
+            }
             if (veinHints.add(pos.immutable())) added++;
-            if (added >= 24) break;
+            if (added >= 24 || System.nanoTime() >= deadlineNs) break;
         }
         if (added > 0) {
-            log.info("MCAICORE local_stone_quarry_seeded origin={} hints={}", origin.toShortString(), added);
+            log.info("MCAICORE local_stone_quarry_seeded origin={} hints={} cursor={}/{}",
+                    origin.toShortString(), added, quarryScanCursor, offsets.size());
         }
-        return added > 0;
+        return added > 0 || !veinHints.isEmpty() || quarryScanCursor < offsets.size();
     }
 
     private StepTickResult exploreGatherFrontier(long tick) {
@@ -2756,7 +2800,11 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         int examined = 0;
         int batchSize = singleTargetRoutes ? 1 : 6;
         if (singleTargetRoutes && --singleTargetBudget <= 0) singleTargetRoutes = false;
-        while (!oreCandidates.isEmpty() && examined++ < 16 && ores.size() < batchSize) {
+        long selectDeadlineNs = System.nanoTime() + SELECT_CANDIDATE_BUDGET_NS;
+        Point playerPt = toPoint(player);
+        while (!oreCandidates.isEmpty() && examined < 16 && ores.size() < batchSize) {
+            if (examined > 0 && System.nanoTime() >= selectDeadlineNs) break;
+            examined++;
             BlockPos pos = oreCandidates.removeFirst();
             if (blockCooldowns.isOnCooldown(pos, tick)) {
                 if (diag != null && diag.size() < 5) diag.add(new CandidateEval(pos.toShortString(), null, "COOLDOWN_TTL"));
@@ -2775,14 +2823,39 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
                 if (diag != null && diag.size() < 5) diag.add(new CandidateEval(pos.toShortString(), null, "RESTRICTED"));
                 continue;
             }
-            if (world.miningHit(pos) != null && !needsCloserLedgeStance(pos)) {
-                targetBlock = pos;
-                oreCandidates.addAll(ores);
-                if (Flight.enabled()) {
-                    DecisionDiagnostics.recordDecision("goal.mine", pos.toShortString(),
-                            evaluateBlockCost(pos, source, true, tick), "IN_REACH_MIN_COST",
-                            "pos=" + player.toShortString() + ",cands=" + oreCandidates.size(), diag);
+            if (world.miningHit(pos) != null) {
+                if (!needsCloserLedgeStance(pos)) {
+                    targetBlock = pos;
+                    oreCandidates.addAll(ores);
+                    if (Flight.enabled()) {
+                        DecisionDiagnostics.recordDecision("goal.mine", pos.toShortString(),
+                                evaluateBlockCost(pos, source, true, tick), "IN_REACH_MIN_COST",
+                                "pos=" + player.toShortString() + ",cands=" + oreCandidates.size(), diag);
+                    }
+                    return true;
                 }
+                // Block is in reach over a 4+ drop: only reposition if a distinct flush-adjacent stance exists.
+                List<Point> flush = approachCellsFor(pos).stream()
+                        .filter(g -> !g.equals(playerPt) && g.y() <= pos.getY() && g.y() >= pos.getY() - 2
+                                && horizontalDistanceSq(blockPos(g), pos) <= 1
+                                && PickupTerrain.walkable(client, g) && raycastBlock(pos, eyeAt(g), 0.25) != null)
+                        .toList();
+                if (!flush.isEmpty() && nativeNav.startLeg("GOAL_ORE_APPROACH", flush,
+                        cell -> flush.contains(cell) && isLoaded(pos) && matchesGatherBlock(pos, source)
+                                && world.miningHit(pos) != null,
+                        tick, C4SegmentedRoute.PLANNING_TIMEOUT)) {
+                    dispatchedApproach = flush;
+                    oreApproaches = List.of(pos);
+                    oreCandidates.addAll(ores);
+                    return true;
+                }
+                // No distinct flush-adjacent stance exists: defer if other candidates exist, else mine directly
+                // instead of entering a zero-tick ARRIVED_FLOW loop on playerPt.
+                if (!oreCandidates.isEmpty() || !ores.isEmpty()) {
+                    defer(pos, tick, false);
+                    continue;
+                }
+                targetBlock = pos;
                 return true;
             }
             List<Point> approaches = approachCellsFor(pos);
@@ -2892,42 +2965,89 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         return horizontalDistanceSq(pos, origin) <= (long) radius * radius;
     }
 
-    private BlockPos findBestGatherBlock(ItemRecipe.GatherSource source, boolean requireReach, long tick) {
-        if (client.player == null || client.level == null || source == null) return null;
-        BlockPos origin = client.player.blockPosition();
-        boolean protect = configSupplier.get().protectStructures();
-        // A previous scan may have had a different origin, radius, or world.
-        rejectedBoundary = null;
+    private void resetGatherBlockScan() {
+        gatherScanChunks.clear();
+        gatherScanLookup = null;
+        gatherScanOrigin = null;
+        gatherScanBest = null;
+        gatherScanBestCost = Double.POSITIVE_INFINITY;
+        gatherScanInProgress = false;
+    }
+
+    /**
+     * Time-sliced chunk scan for non-ore gather blocks (cobblestone, logs, dirt, etc.).
+     * Returns {@code true} when scan is complete (result in {@link #gatherScanBest}),
+     * or {@code false} when yielding after {@link #CHUNK_SCAN_BUDGET_NS} to resume next tick.
+     */
+    private boolean tickFindBestGatherBlock(ItemRecipe.GatherSource source, boolean requireReach, long tick) {
+        if (client.player == null || client.level == null || source == null) {
+            resetGatherBlockScan();
+            return true;
+        }
         int r = requireReach ? Math.min(5, searchRadius) : searchRadius;
-        BlockOptionalMetaLookup lookup = new BlockOptionalMetaLookup(source.blockIds().stream()
-                .map(FabricBlockValidationPort::findBlock).filter(Objects::nonNull).toList());
-        var scanner = BaritoneAPI.getProvider().getWorldScanner();
-        BlockPos best = null;
-        double bestCost = Double.POSITIVE_INFINITY;
-        for (int cx = (origin.getX() - r) >> 4; cx <= (origin.getX() + r) >> 4; cx++) {
-            for (int cz = (origin.getZ() - r) >> 4; cz <= (origin.getZ() + r) >> 4; cz++) {
-                if (!client.level.getChunkSource().hasChunk(cx, cz)) continue;
-                for (BlockPos p : scanner.scanChunk(baritone.getPlayerContext(), lookup, new ChunkPos(cx, cz), -1, -1)) {
-                    int dx = p.getX() - origin.getX(), dy = p.getY() - origin.getY(), dz = p.getZ() - origin.getZ();
-                    if (dy < -6 || dy > 8 || dx * dx + dz * dz > r * r) continue;
-                    if (travelledFloors.contains(p) || blockCooldowns.isOnCooldown(p, tick) || !isLoaded(p)) continue;
-                    if (!matchesGatherBlock(p, source)) continue;
-                    if (source.requiredPickaxeTier() != ItemRecipe.ToolTier.NONE && !hasDryExposure(p)) continue;
-                    if (!withinPickupEnvelope(p) || !world.miningAllowed(p)) continue;
-                    boolean inReach = world.miningHit(p) != null;
-                    if (requireReach && !inReach) continue;
-                    double cost = evaluateBlockCost(p, source, inReach, tick).total();
-                    if (cost >= bestCost || !hasMaterialContact(p, source)) continue;
-                    if (protection.inspectHarvestTarget(p, protect).protectedCell()) {
-                        blockCooldowns.recordFailure(p.immutable(), tick);
-                        continue;
-                    }
-                    bestCost = cost;
-                    best = p.immutable();
+        if (!gatherScanInProgress || gatherScanRadius != r || gatherScanRequireReach != requireReach) {
+            resetGatherBlockScan();
+            gatherScanOrigin = client.player.blockPosition().immutable();
+            gatherScanRadius = r;
+            gatherScanRequireReach = requireReach;
+            rejectedBoundary = null;
+            gatherScanLookup = new BlockOptionalMetaLookup(source.blockIds().stream()
+                    .map(FabricBlockValidationPort::findBlock).filter(Objects::nonNull).toList());
+            int pcx = gatherScanOrigin.getX() >> 4;
+            int pcz = gatherScanOrigin.getZ() >> 4;
+            var chunks = new ArrayList<ChunkPos>();
+            for (int cx = (gatherScanOrigin.getX() - r) >> 4; cx <= (gatherScanOrigin.getX() + r) >> 4; cx++) {
+                for (int cz = (gatherScanOrigin.getZ() - r) >> 4; cz <= (gatherScanOrigin.getZ() + r) >> 4; cz++) {
+                    if (client.level.getChunkSource().hasChunk(cx, cz)) chunks.add(new ChunkPos(cx, cz));
                 }
             }
+            chunks.sort(Comparator.comparingInt(c -> (c.x() - pcx) * (c.x() - pcx) + (c.z() - pcz) * (c.z() - pcz)));
+            gatherScanChunks.addAll(chunks);
+            gatherScanInProgress = true;
         }
-        return best;
+        BlockPos origin = gatherScanOrigin;
+        boolean protect = configSupplier.get().protectStructures();
+        var scanner = BaritoneAPI.getProvider().getWorldScanner();
+        long scanStartNs = System.nanoTime();
+        long deadlineNs = scanStartNs + CHUNK_SCAN_BUDGET_NS;
+        int scannedChunks = 0;
+        while (!gatherScanChunks.isEmpty() && scannedChunks < MAX_CHUNKS_PER_TICK) {
+            ChunkPos cp = gatherScanChunks.removeFirst();
+            if (!client.level.getChunkSource().hasChunk(cp.x(), cp.z())) continue;
+            // Early ring prune: if we already have a great nearby candidate, skip far-ring chunks.
+            if (gatherScanBest != null && gatherScanBestCost < Double.POSITIVE_INFINITY) {
+                int minDx = Math.max(0, Math.max((cp.x() << 4) - origin.getX(), origin.getX() - ((cp.x() << 4) + 15)));
+                int minDz = Math.max(0, Math.max((cp.z() << 4) - origin.getZ(), origin.getZ() - ((cp.z() << 4) + 15)));
+                if (Math.hypot(minDx, minDz) > gatherScanBestCost + 8.0) {
+                    gatherScanChunks.clear();
+                    break;
+                }
+            }
+            for (BlockPos p : scanner.scanChunk(baritone.getPlayerContext(), gatherScanLookup, cp, -1, -1)) {
+                int dx = p.getX() - origin.getX(), dy = p.getY() - origin.getY(), dz = p.getZ() - origin.getZ();
+                if (dy < -6 || dy > 8 || dx * dx + dz * dz > r * r) continue;
+                // Cheap geometric lower-bound skip before raycasting or protection queries.
+                if (gatherScanBest != null && Math.hypot(dx, dz) > gatherScanBestCost + 6.0) continue;
+                if (travelledFloors.contains(p) || blockCooldowns.isOnCooldown(p, tick) || !isLoaded(p)) continue;
+                if (!matchesGatherBlock(p, source)) continue;
+                if (source.requiredPickaxeTier() != ItemRecipe.ToolTier.NONE && !hasDryExposure(p)) continue;
+                if (!withinPickupEnvelope(p) || !world.miningAllowed(p)) continue;
+                boolean inReach = world.miningHit(p) != null;
+                if (requireReach && !inReach) continue;
+                double cost = evaluateBlockCost(p, source, inReach, tick).total();
+                if (cost >= gatherScanBestCost || !hasMaterialContact(p, source)) continue;
+                if (protection.inspectHarvestTarget(p, protect).protectedCell()) {
+                    blockCooldowns.recordFailure(p.immutable(), tick);
+                    continue;
+                }
+                gatherScanBestCost = cost;
+                gatherScanBest = p.immutable();
+            }
+            scannedChunks++;
+            if (System.nanoTime() >= deadlineNs) break;
+        }
+        lastScanNs += System.nanoTime() - scanStartNs;
+        return gatherScanChunks.isEmpty();
     }
 
     private boolean matchesGatherBlock(BlockPos pos, ItemRecipe.GatherSource source) {
