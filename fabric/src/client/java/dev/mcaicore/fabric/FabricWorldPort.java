@@ -3,6 +3,7 @@ package dev.mcaicore.fabric;
 import dev.mcaicore.Flight;
 
 import baritone.api.IBaritone;
+import dev.mcaicore.fabric.C3PhysicalInput.UseOwner;
 import baritone.api.utils.RotationUtils;
 import baritone.api.utils.RayTraceUtils;
 import baritone.api.pathing.goals.GoalBlock;
@@ -85,7 +86,7 @@ public final class FabricWorldPort implements GuardPort {
     private boolean retreatRecoveryPending;
     private BlockPos guardRouteDestination;
     private static final int MAX_SEEK_AIR_ATTEMPTS = 3;
-    private final C3PhysicalInput.FoodUseOverride foodUse = new C3PhysicalInput.FoodUseOverride();
+    private final C3PhysicalInput.UseOverride useInput = new C3PhysicalInput.UseOverride();
     private LocalPlayer guiFoodUser;
     private int eatTicks;
     private int lastFoodDuringEat = -1;
@@ -123,7 +124,8 @@ public final class FabricWorldPort implements GuardPort {
     private Predicate<Boolean> acquireGuardRouteScopeWithSwim = allowSwim -> acquireGuardRouteScope.getAsBoolean();
     private ClientWorldProtection protection;
     private int inWaterTicks;
-    private boolean shieldGuardActive;
+    private InteractionHand shieldHand;
+    private LocalPlayer shieldUser;
     private long shieldUntilTick;
     private long nextTacticalPlaceTick;
     private long nextCaveSealTick;
@@ -288,6 +290,9 @@ public final class FabricWorldPort implements GuardPort {
         }
         if (isPlayerDeadOrRespawned() || (isGuiOpen() && !isAutonomousScreen()) || isManualInputDown()) {
             releaseSwimUpOverride();
+            releaseShieldGuard();
+            releaseFoodUseKey();
+        } else if (isGuiOpen() || !isWindowActive() || !usingOwnedShield()) {
             releaseShieldGuard();
         }
         lastSeenPlayer = client.player;
@@ -970,7 +975,7 @@ public final class FabricWorldPort implements GuardPort {
         int budget = threats.escapeBudget();
         boolean urgent = budget != Integer.MAX_VALUE;
         boolean inWaterThreat = shouldPreferDryShoreInWater(player.isInWater(), true);
-        if (shieldGuardActive && now >= shieldUntilTick) {
+        if (useInput.owns(UseOwner.SHIELD) && now >= shieldUntilTick) {
             releaseShieldGuard();
         }
         if (guardRouteIssued) {
@@ -1259,7 +1264,7 @@ public final class FabricWorldPort implements GuardPort {
     private boolean tryPlaceGuardBlock(BlockPos target, long now) {
         if (now < nextTacticalPlaceTick || client.player == null || client.level == null
                 || client.gameMode == null || !isWindowActive() || isGuiOpen()
-                || isEatingFood() || !canPlaceGuardBlockAt(target)) return false;
+                || client.player.isUsingItem() || isEatingFood() || !canPlaceGuardBlockAt(target)) return false;
         int slot = PickupDescentPolicy.findHotbarScaffoldSlot(client);
         if (slot < 0) return false;
         BlockHitResult hit = findSupportFaceForPlace(target);
@@ -1351,6 +1356,9 @@ public final class FabricWorldPort implements GuardPort {
         if (client.player == null || client.gameMode == null || isEatingFood()
                 || !isWindowActive() || isGuiOpen()) return false;
         var player = client.player;
+        if (useInput.owns(UseOwner.FOOD)) return false;
+        if (useInput.owns(UseOwner.SHIELD)) return usingOwnedShield();
+        if (player.isUsingItem() || isGameplayKeyDown(client.options.keyUse)) return false;
         InteractionHand hand = null;
         if (player.getOffhandItem().is(Items.SHIELD)) {
             hand = InteractionHand.OFF_HAND;
@@ -1372,23 +1380,31 @@ public final class FabricWorldPort implements GuardPort {
             client.gameMode.useItem(player, hand);
             Flight.returned("FabricWorldPort.raiseShield", call);
         }
-        foodUse.hold(client.options.keyUse::setDown);
-        shieldGuardActive = true;
+        if (!player.isUsingItem() || player.getUsedItemHand() != hand || !player.getUseItem().is(Items.SHIELD))
+            return false;
+        shieldHand = hand;
+        shieldUser = player;
+        useInput.hold(UseOwner.SHIELD, client.options.keyUse::setDown);
         shieldUntilTick = now + 15;
         traceThreat("shield", threat.entityType());
         return true;
     }
 
+    private boolean usingOwnedShield() {
+        return shieldUser != null && shieldUser == client.player && shieldUser.isUsingItem()
+                && shieldUser.getUsedItemHand() == shieldHand && shieldUser.getUseItem().is(Items.SHIELD);
+    }
+
     private void releaseShieldGuard() {
-        if (!shieldGuardActive) return;
-        shieldGuardActive = false;
-        shieldUntilTick = 0;
+        if (!useInput.owns(UseOwner.SHIELD)) return;
         var use = client.options.keyUse;
         boolean humanUse = isWindowActive() && !isGuiOpen() && isGameplayKeyDown(use);
-        foodUse.release(() -> humanUse, use::setDown);
-        if (client.player != null && client.player.isUsingItem() && !humanUse && client.gameMode != null) {
-            client.gameMode.releaseUsingItem(client.player);
-        }
+        boolean cancel = usingOwnedShield() && !humanUse;
+        shieldHand = null;
+        shieldUser = null;
+        shieldUntilTick = 0;
+        useInput.release(UseOwner.SHIELD, () -> humanUse, use::setDown);
+        if (cancel && client.gameMode != null) client.gameMode.releaseUsingItem(client.player);
     }
 
     private BlockPos findHostileEscape(BlockPos player, long now, boolean requireScreened) {
@@ -1765,7 +1781,13 @@ public final class FabricWorldPort implements GuardPort {
     }
 
     private void attemptEatFromHotbar() {
-        if (client.player == null) return;
+        if (client.player == null || useInput.owns(UseOwner.SHIELD)) return;
+        if (client.player.isUsingItem() && (!useInput.owns(UseOwner.FOOD)
+                || client.player.getUsedItemHand() != InteractionHand.MAIN_HAND
+                || !client.player.getUseItem().has(DataComponents.FOOD))) {
+            releaseFoodUseKey();
+            return;
+        }
         var inventory = client.player.getInventory();
         int foodLevel = client.player.getFoodData().getFoodLevel();
         FoodPolicy.Selection selection = selectBestPlayerFood(client.player, foodLevel);
@@ -1799,6 +1821,7 @@ public final class FabricWorldPort implements GuardPort {
             Flight.returned("FabricWorldPort.handleContainerInput", call21);
             chosen = targetHotbar;
         }
+        if (!useInput.claim(UseOwner.FOOD)) return;
         long call22 = Flight.attempt("FabricWorldPort.setSelectedSlot", "slot", chosen);
         inventory.setSelectedSlot(chosen);
         Flight.returned("FabricWorldPort.setSelectedSlot", call22);
@@ -1816,7 +1839,7 @@ public final class FabricWorldPort implements GuardPort {
         }
         // Keep vanilla's binding down only after food use starts over an interactable block.
         long call24 = Flight.attempt("FabricWorldPort.hold");
-        foodUse.hold(client.options.keyUse::setDown);
+        useInput.hold(UseOwner.FOOD, client.options.keyUse::setDown);
         Flight.returned("FabricWorldPort.hold", call24);
     }
 
@@ -1831,16 +1854,19 @@ public final class FabricWorldPort implements GuardPort {
     }
 
     private void releaseFoodInput() {
+        if (!useInput.owns(UseOwner.FOOD)) return;
         var use = client.options.keyUse;
         // Remove the Guard's contribution using the current physical binding.
         boolean humanUse = isWindowActive() && !isGuiOpen() && isGameplayKeyDown(use);
         long call25 = Flight.attempt("FabricWorldPort.release");
-        foodUse.release(() -> humanUse, use::setDown);
+        useInput.release(UseOwner.FOOD, () -> humanUse, use::setDown);
         Flight.returned("FabricWorldPort.release", call25);
-        if (guiFoodUser != null && guiFoodUser == client.player && guiFoodUser.isUsingItem()
+        if (client.player != null && client.player == lastSeenPlayer && client.player.isUsingItem()
+                && client.player.getUsedItemHand() == InteractionHand.MAIN_HAND
+                && client.player.getUseItem().has(DataComponents.FOOD)
                 && !humanUse && client.gameMode != null) {
             long call26 = Flight.attempt("FabricWorldPort.releaseUsingItem");
-            client.gameMode.releaseUsingItem(guiFoodUser);
+            client.gameMode.releaseUsingItem(client.player);
             Flight.returned("FabricWorldPort.releaseUsingItem", call26);
         }
         guiFoodUser = null;

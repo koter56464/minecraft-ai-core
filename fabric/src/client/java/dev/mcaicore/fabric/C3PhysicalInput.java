@@ -41,18 +41,33 @@ final class C3PhysicalInput {
         }
     }
 
-    static final class FoodUseOverride {
+    enum UseOwner { FOOD, SHIELD }
+
+    static final class UseOverride {
+        private UseOwner owner;
         private boolean held;
 
-        void hold(Consumer<Boolean> key) {
-            key.accept(true);
-            held = true;
+        boolean owns(UseOwner requester) { return owner == requester; }
+
+        boolean claim(UseOwner requester) {
+            if (owner != null && owner != requester) return false;
+            owner = requester;
+            return true;
         }
 
-        void release(BooleanSupplier physical, Consumer<Boolean> key) {
-            if (!held) return;
+        void hold(UseOwner requester, Consumer<Boolean> key) {
+            if (!claim(requester)) return;
+            held = true;
+            key.accept(true);
+        }
+
+        boolean release(UseOwner requester, BooleanSupplier physical, Consumer<Boolean> key) {
+            if (!owns(requester)) return false;
+            owner = null;
+            boolean synthetic = held;
             held = false;
-            key.accept(physical.getAsBoolean());
+            if (synthetic) key.accept(physical.getAsBoolean());
+            return true;
         }
     }
 }
