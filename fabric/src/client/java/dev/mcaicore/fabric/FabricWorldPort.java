@@ -447,12 +447,19 @@ public final class FabricWorldPort implements GuardPort {
         // Loss of proximity is expected while escaping. Preserve only a live
         // hostile retreat. performGuardStep revalidates the anchor each tick.
         boolean sheltered = atLocalShelter();
-        boolean completingRetreat = !sheltered && guardRouteIssued && retreatRouteActive && !blastRoute
+        boolean completingRetreat = guardRouteIssued && retreatRouteActive && !blastRoute
                 && "HOSTILE_THREAT".equals(plan.reason()) && guardRouteDestination != null
-                && !reachedGuardRouteDestination() && hostileRouteBusy(threats.tick());
+                && !reachedGuardRouteDestination() && hostileRouteBusy(threats.tick())
+                && retainRetreat(guardRouteDestination, home, sheltered, threats.tick() - routeStarted);
         return new SurvivalGuard.Reading(safety, player.isOnFire(),
                 player.isEyeInFluid(FluidTags.WATER), player.getHealth(), criticalTool,
                 verdict.imminentThreat() || completingRetreat, threats.escapeBudget() != Integer.MAX_VALUE, sheltered);
+    }
+
+    static boolean retainRetreat(BlockPos destination, BlockPos home, boolean sheltered, long age) {
+        // An issued HOME retreat has an explicit arrival contract. An opportunistic
+        // escape may stop short only after sustained separation at a revalidated anchor.
+        return destination.equals(home) || !sheltered || age < 60;
     }
 
     private boolean atLocalShelter() {

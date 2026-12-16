@@ -24,6 +24,15 @@ final class FabricGuardRetreatTest {
     }
 
     @Test
+    void localShelterCannotShortCircuitAnIssuedHomeRetreat() {
+        var home = PLAYER.west(10);
+        assertTrue(FabricWorldPort.retainRetreat(home, home, true, 80));
+        assertTrue(FabricWorldPort.retainRetreat(PLAYER, home, false, 80));
+        assertTrue(FabricWorldPort.retainRetreat(PLAYER, home, true, 8));
+        assertFalse(FabricWorldPort.retainRetreat(PLAYER, home, true, 80));
+    }
+
+    @Test
     void activeRetreatCannotIssueAnAlreadyReachedGoal() {
         assertNull(FabricWorldPort.selectRetreatAnchor(PLAYER, PLAYER.offset(3, 0, 0),
                 PLAYER, true, position -> true));
