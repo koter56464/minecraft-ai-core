@@ -1222,11 +1222,16 @@ public final class FabricWorldPort implements GuardPort {
     private boolean isProtectedForGuardPlace(BlockPos pos) {
         if (pos == null || client.level == null || !isChunkLoaded(pos)
                 || !client.level.getWorldBorder().isWithinBounds(pos)) return true;
-        if (protection != null
-                && protection.inspectHarvestTarget(pos, configSupplier.get().protectStructures()).protectedCell()) {
+        if (protection == null
+                || protection.inspectHarvestTarget(pos, configSupplier.get().protectStructures()).protectedCell()) {
             return true;
         }
         return false;
+    }
+
+    static boolean permittedClick(BlockPos target, BlockPos support, java.util.function.Predicate<BlockPos> denied) {
+        return target != null && support != null && target.distManhattan(support) == 1
+                && denied != null && !denied.test(target) && !denied.test(support);
     }
 
     private boolean canPlaceGuardBlockAt(BlockPos pos) {
@@ -1241,7 +1246,7 @@ public final class FabricWorldPort implements GuardPort {
         Direction[] order = {Direction.DOWN, Direction.NORTH, Direction.SOUTH, Direction.EAST, Direction.WEST, Direction.UP};
         for (Direction side : order) {
             BlockPos neighbor = target.relative(side);
-            if (!isChunkLoaded(neighbor)) continue;
+            if (isProtectedForGuardPlace(neighbor)) continue;
             var state = client.level.getBlockState(neighbor);
             if (state.isFaceSturdy(client.level, neighbor, side.getOpposite())) {
                 Vec3 hitPos = Vec3.atCenterOf(neighbor).relative(side.getOpposite(), 0.5);
@@ -1263,11 +1268,16 @@ public final class FabricWorldPort implements GuardPort {
             client.player.getInventory().setSelectedSlot(slot);
         }
         client.player.lookAt(net.minecraft.commands.arguments.EntityAnchorArgument.Anchor.EYES, hit.getLocation());
-        long call = Flight.attempt("FabricWorldPort.guardPlaceBlock", "pos", target);
+        if (!permittedClick(target, hit.getBlockPos(), this::isProtectedForGuardPlace)) return false;
+        var expected = ((net.minecraft.world.item.BlockItem) client.player.getMainHandItem().getItem()).getBlock();
+        long call = Flight.attempt("FabricWorldPort.guardPlaceBlock", "pos", target, "support", hit.getBlockPos());
         var res = client.gameMode.useItemOn(client.player, InteractionHand.MAIN_HAND, hit);
         Flight.returned("FabricWorldPort.guardPlaceBlock", call);
         if (res.consumesAction()) {
             nextTacticalPlaceTick = now + 4;
+            // consumesAction also covers interactions with an existing block.
+            // Treat a predicted placement only as a reason to reobserve LOS next tick.
+            if (!client.level.getBlockState(target).is(expected)) return false;
             traceThreat("tactical_place", target.toShortString());
             return true;
         }
