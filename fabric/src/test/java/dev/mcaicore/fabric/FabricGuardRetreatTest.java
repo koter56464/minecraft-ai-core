@@ -13,6 +13,17 @@ final class FabricGuardRetreatTest {
     private static final BlockPos PLAYER = new BlockPos(66, 72, 644);
 
     @Test
+    void corneredBlastBarrierUsesLowRayAndSkipsDeniedOrOccupiedCells() {
+        var feet = net.minecraft.world.phys.Vec3.atBottomCenterOf(PLAYER);
+        var source = feet.add(-2.2, .1, 2.2);
+        var low = PLAYER.offset(-1, 0, 1);
+        assertEquals(low, FabricWorldPort.blastBarrier(feet, source, p -> true));
+        assertEquals(low.above(), FabricWorldPort.blastBarrier(feet, source, low.above()::equals));
+        assertNull(FabricWorldPort.blastBarrier(feet, source, p -> false));
+        assertNull(FabricWorldPort.blastBarrier(feet, feet.add(0, 3, 0), p -> true));
+    }
+
+    @Test
     void activeRetreatCannotIssueAnAlreadyReachedGoal() {
         assertNull(FabricWorldPort.selectRetreatAnchor(PLAYER, PLAYER.offset(3, 0, 0),
                 PLAYER, true, position -> true));

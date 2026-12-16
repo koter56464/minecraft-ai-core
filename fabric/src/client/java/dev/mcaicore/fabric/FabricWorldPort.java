@@ -1027,7 +1027,6 @@ public final class FabricWorldPort implements GuardPort {
         boolean urgent = budget != Integer.MAX_VALUE;
         boolean approachingBlast = threats.observations().stream().anyMatch(m -> m.creeper()
                 && m.hasLineOfSight() && m.distanceSq() <= HostileThreatPolicy.CREEPER_PROXIMITY_RADIUS_SQ);
-        if (urgent || approachingBlast) releaseShieldGuard();
         boolean inWaterThreat = shouldPreferDryShoreInWater(player.isInWater(), true);
         if (useInput.owns(UseOwner.SHIELD) && now >= shieldUntilTick) {
             releaseShieldGuard();
@@ -1198,6 +1197,41 @@ public final class FabricWorldPort implements GuardPort {
         }
     };
 
+    // Intersect the actual source-to-player ray, including stairs and diagonal corridors.
+    // Prefer a low barrier, then fill the line to the eyes on a subsequent observation.
+    static BlockPos blastBarrier(Vec3 feet, Vec3 source, Predicate<BlockPos> allowed) {
+        double horizontal = Math.hypot(source.x - feet.x, source.z - feet.z);
+        if (horizontal < 1.25) return null;
+        for (double height : new double[]{0.4, 1.55}) {
+            BlockPos last = BlockPos.containing(feet);
+            for (double d = .6; d <= Math.min(2.6, horizontal - .5); d += .25) {
+                Vec3 target = feet.add(0, height, 0).lerp(source, d / horizontal);
+                BlockPos cell = BlockPos.containing(target);
+                if (cell.equals(last)) continue;
+                last = cell;
+                if ((cell.getX() != BlockPos.containing(feet).getX()
+                        || cell.getZ() != BlockPos.containing(feet).getZ()) && allowed.test(cell)) return cell;
+            }
+        }
+        return null;
+    }
+
+    private boolean blockBlast(long now) {
+        var mob = threats.observations().stream().filter(o -> o.creeper() && (o.urgent()
+                        || o.hasLineOfSight() && o.distanceSq() <= HostileThreatPolicy.CREEPER_PROXIMITY_RADIUS_SQ))
+                .min(Comparator.comparingInt((HostileObservation o) -> o.urgent() ? o.fuseBudget() : Integer.MAX_VALUE)
+                        .thenComparingDouble(HostileObservation::distanceSq)).orElse(null);
+        if (mob == null) return false;
+        releaseEmergencyStep();
+        if (usingOwnedShield()) return true;
+        var source = new Vec3(mob.x(), mob.y() + .1, mob.z());
+        var cell = blastBarrier(client.player.position(), source, pos -> canPlaceGuardBlockAt(pos)
+                && client.level.noCollision(client.player, new AABB(pos).deflate(.01))
+                && client.level.getEntities(client.player, new AABB(pos)).isEmpty());
+        if (cell != null && tryPlaceGuardBlock(cell, now)) return true;
+        return tryRaiseShieldAgainst(mob, now);
+    }
+
     private void escapeBlast(long now, int budget) {
         var p = client.player;
         if (now >= nextLaneProbe) {
@@ -1212,6 +1246,7 @@ public final class FabricWorldPort implements GuardPort {
             emergencyLane = p.onGround() ? LocalEscape.choose(threats, localTerrain, p.getX(), p.getY(), p.getZ()) : null;
             if (emergencyLane == null) {
                 traceThreat("reject", "no_loaded_walkable_lane");
+                if (blockBlast(now)) return;
                 // A flat ray can fail on stairs. Delegate the change in height to
                 // Baritone once, without restarting a calculation each tick.
                 if (now >= nextHostileRetreatProbe) {
@@ -1223,6 +1258,7 @@ public final class FabricWorldPort implements GuardPort {
                     }
                 }
             } else {
+                releaseShieldGuard();
                 var lane = emergencyLane;
                 BlockPos end = BlockPos.containing(p.getX() + lane.dx() * lane.steps() / 2,
                         p.getY(), p.getZ() + lane.dz() * lane.steps() / 2);
