@@ -130,6 +130,9 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
     private int failedFrontiers;
     private long blockedSince = -1;
     private BlockPos progressHint;
+    private OreApproach ranking;
+    private List<BlockPos> rankedHints;
+
     private final ExecutionContract.LyapunovProgressMonitor excavationProgress =
             new ExecutionContract.LyapunovProgressMonitor(0.5, 6, MAX_EXCAVATION_SAFETY_CEILING);
     private boolean stoneQuarryMode;
@@ -386,6 +389,8 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
                 failedFrontiers = 0;
                 progressHint = null;
                 lastReceiptTick = tick;
+                rankedHints = null;
+                ranking = null;
                 confirmedOrigin = pickup.origin();
                 unproductiveFrontiers = 0;
                 failedLocalRoutes = 0;
@@ -1163,6 +1168,8 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         this.oreChunks.clear();
         this.oreCandidates.clear();
         this.veinHints.clear();
+        ranking = null;
+        rankedHints = null;
         deferred.clear();
         blockedSince = -1;
         progressHint = null;
@@ -1713,6 +1720,9 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
                                 && totalUsablePickaxeCuts() < reservedTierCuts + 8) {
                             return StepTickResult.replan("APPROACH_TOOL_DEPLETED");
                         }
+                        if (ore && !veinHints.isEmpty() && (progressHint != null
+                                || OreApproach.preferCut(client.player.blockPosition(), oreCandidates, failedLocalRoutes))
+                                && startExcavation(step.gatherSource(), tick, null)) return StepTickResult.RUNNING;
                         if (failedLocalRoutes >= MAX_FAILED_APPROACHES && !oreCandidates.isEmpty()) {
                             // Partial paths and a move to dry land are not a successful approach.
                             // Keep the safe excavation strategy until a live hit, a changed
@@ -2287,7 +2297,8 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         if (excavationLegs >= MAX_EXCAVATION_SAFETY_CEILING || tokenSupplier.get() == null) return false;
         BlockPos player = client.player.blockPosition();
         BlockPos home = world.recordedHome();
-        if (source != null) {
+        boolean oreCut = source != null && pickupTarget == null && isOre(source);
+        if (source != null && !oreCut && pickupTarget == null) {
             veinHints.removeIf(pos -> drops.nearUnsafeDrop(pos) || !isLoaded(pos) || !matchesGatherBlock(pos, source)
                     || !ExecutionBounds.contains(home, pos));
         }
@@ -2297,7 +2308,17 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
             return false;
         }
         BlockPos returnAnchor = world.recordedHome();
+        if (oreCut && rankedHints == null) {
+            if (ranking == null) ranking = new OreApproach(player, veinHints, reservedTierCuts);
+            if (!ranking.advance(p -> ExecutionBounds.contains(home, p) && !deferred.containsKey(p)
+                    && !blockCooldowns.isOnCooldown(p, tick), System.nanoTime() + 300_000L)) return true;
+            rankedHints = ranking.ranked();
+            ranking = null;
+        }
         var hints = pickupTarget != null ? List.of(pickupTarget)
+                : oreCut ? rankedHints.stream().filter(p -> !deferred.containsKey(p)
+                        && !blockCooldowns.isOnCooldown(p, tick) && !drops.nearUnsafeDrop(p)
+                        && isLoaded(p) && matchesGatherBlock(p, source) && permittedResource(p)).limit(4).toList()
                 : veinHints.stream().filter(p -> !deferred.containsKey(p) && !blockCooldowns.isOnCooldown(p,tick))
                     .sorted(Comparator.comparingDouble(p -> combinedTargetScore(Math.sqrt(player.distSqr(p)), p, returnAnchor)))
                     .limit(12).filter(p -> {
@@ -2305,7 +2326,10 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
                         defer(p,tick,true);
                         return false;
                     }).toList();
-        if (hints.isEmpty()) return false;
+        if (hints.isEmpty()) {
+            if (oreCut) rankedHints = null;
+            return false;
+        }
         if (!client.player.onGround() || client.player.isInWater() || !standable(toPoint(player))) {
             return pickupTarget == null && approachDryExcavationStart(player, tick);
         }
@@ -2318,18 +2342,15 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
             if (verdict == ExecutionContract.LyapunovProgressMonitor.Verdict.STALLED_NO_PROGRESS) {
                 defer(focus, tick, false);
                 progressHint = null;
-                excavationVisited.clear();
                 excavationProgress.reset();
-                // Switch immediately to a spatially distinct remaining vein hint instead of
-                // collapsing the entire step into NO_ACCESSIBLE_SOURCE while thousands of hints remain.
+                // Keep failed landings excluded. Re-rank from here, avoiding the same small pocket.
+                if (oreCut) {
+                    for (BlockPos p : rankedHints) if (p.distSqr(focus) <= 16) blockCooldowns.recordFailure(p, tick);
+                    rankedHints = null;
+                    return true;
+                }
                 BlockPos stalledFocus = focus;
-                List<BlockPos> fallbackHints = hints;
-                BlockPos nextFocus = veinHints.stream()
-                        .filter(h -> !h.equals(stalledFocus) && h.distSqr(stalledFocus) > 16
-                                && !deferred.containsKey(h) && !blockCooldowns.isOnCooldown(h, tick)
-                                && permittedResource(h))
-                        .min(Comparator.comparingDouble(player::distSqr))
-                        .orElseGet(() -> fallbackHints.stream().filter(h -> !h.equals(stalledFocus)).findFirst().orElse(null));
+                BlockPos nextFocus = hints.stream().filter(h -> !h.equals(stalledFocus)).findFirst().orElse(null);
                 if (nextFocus == null) {
                     recordPrimaryStepFailure("EXCAVATION_STALLED");
                     return false;
@@ -2378,6 +2399,13 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
                 if (pickupTarget == null) {
                     int cuts = 0;
                     for (BlockPos cell : cells) if (!clear(toPoint(cell))) cuts++;
+                    if (oreCut) {
+                        var focus = hints.getFirst();
+                        score = OreApproach.landingCost(player, landing, focus, excavationTrail.peekLast());
+                        // Prefer intact rock to breaking through into a dark open chamber.
+                        if (player.distSqr(focus) > 36 && landing.getY() < player.getY()
+                                && !client.level.canSeeSky(player) && opensCavity(landing, side)) score += 4;
+                    }
                     score += staircaseTieBreak(landing, hints.getFirst(), cuts);
                 }
                 if (score >= best) continue;
@@ -2619,6 +2647,16 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
                 oreCandidates.add(pos);
             }
         }
+    }
+
+    private boolean opensCavity(BlockPos landing, Direction facing) {
+        for (Direction side : Direction.Plane.HORIZONTAL) {
+            if (side == facing.getOpposite()) continue;
+            var adjacent = landing.relative(side);
+            if (isLoaded(adjacent) && client.level.getBlockState(adjacent).isAir()
+                    && client.level.getBlockState(adjacent.above()).isAir()) return true;
+        }
+        return false;
     }
 
     private boolean excavationCellSafe(BlockPos pos) {
@@ -2917,6 +2955,8 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
 
     private boolean scanOreChunks(ItemRecipe.GatherSource source, long tick) {
         if (oreFilter == null) {
+            ranking = null;
+            rankedHints = null;
             // Keep evidence across slices of this scan only.
             rejectedBoundary = null;
             if (tick - stepStarted < 20 && !isLoaded(originAnchor)) return false;
@@ -3879,8 +3919,9 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
                     if (rank < source.requiredPickaxeTier().rank()) continue;
                     if (digging && rank >= gatherSource.requiredPickaxeTier().rank()
                             && usableCuts(st) <= reservedTierCuts) continue;
-                    if (digging && rank < gatherSource.requiredPickaxeTier().rank()
-                            && rank >= ItemRecipe.ToolTier.STONE.rank()) rank += ItemRecipe.ToolTier.DIAMOND.rank();
+                    // Use the fastest spare cuts first. Keep a contingency for final ore and egress.
+                    if (digging && rank >= gatherSource.requiredPickaxeTier().rank()
+                            && usableCuts(st) <= reservedTierCuts + 12) rank = source.requiredPickaxeTier().rank();
                     if (rank > bestRank || (rank == bestRank && s == inv.getSelectedSlot())) {
                         bestRank = rank;
                         bestHotbar = s;
