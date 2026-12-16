@@ -274,6 +274,10 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
     }
     private int explorationAttempts;
     private long homeStarted = -1;
+    private BlockPos leafCut;
+    private long leafStarted;
+    private int leafCuts;
+    private final Set<BlockPos> triedLeaves = new HashSet<>();
     private BlockPos excavationLanding;
     private BlockPos excavationDeparture;
     private BlockPos excavationBlock;
@@ -554,6 +558,11 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
                     ? StepTickResult.COMPLETED : StepTickResult.failed("RECORDED_HOME_UNSAFE");
         }
         if (tokenSupplier.get() == null) return StepTickResult.failed("NO_ACTIVE_TOKEN");
+        if (leafCut != null) {
+            if (tick - leafStarted < 24 && cutCanopyStep(player, leafCut)) return StepTickResult.RUNNING;
+            stopBreaking();
+            leafCut = null;
+        }
         if (homeTravelAllowed(player) && world.recordMissionHome(player)) {
             if (nativeNav.isActive()) nativeNav.cancelHard("HOME_RECORDED");
             homeDestination = null;
@@ -583,6 +592,18 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         }
         Flight.event("HomeSearch", "goal.home", "survey", surveyingHome, "visited", surveyedStances,
                 "rejected", rejectedHomeCells.size(), "found", candidate != null);
+        if (candidate == null && leafCuts < 6 && client.player.onGround() && isLoaded(player)
+                && client.level.getBlockState(player.below()).is(BlockTags.LEAVES)) {
+            for (var dir : Direction.Plane.HORIZONTAL) {
+                var cell = player.relative(dir).below();
+                if (triedLeaves.contains(cell) || !cutCanopyStep(player, cell)) continue;
+                triedLeaves.add(cell);
+                leafCuts++;
+                leafStarted = tick;
+                leafCut = cell;
+                return StepTickResult.RUNNING;
+            }
+        }
         if (candidate == null) {
             log.info("MCAICORE initial_home_none start={} feet={} floor={} onGround={}",
                     player.toShortString(),
@@ -600,6 +621,53 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
             homeDestination = null;
         }
         return StepTickResult.RUNNING;
+    }
+
+    static boolean canopyLanding(BlockPos feet, BlockPos cut, java.util.function.Predicate<BlockPos> clear,
+                                 java.util.function.Predicate<BlockPos> floor) {
+        if (feet.below().distManhattan(cut) != 1 || cut.getY() != feet.getY() - 1
+                || !clear.test(cut.above()) || !clear.test(cut.above(2))) return false;
+        for (int drop = 1; drop <= BaritoneSettingsScope.MAX_FALL_HEIGHT_NO_WATER_LIMIT; drop++) {
+            BlockPos below = cut.below(drop);
+            if (floor.test(below)) return true;
+            if (!clear.test(below)) break;
+        }
+        return false;
+    }
+
+    // Only prune a natural adjacent leaf with an observed landing. Never cut the
+    // support under the player. The next search must still prove a real HOME.
+    private boolean cutCanopyStep(BlockPos player, BlockPos cell) {
+        var owner = tokenSupplier.get();
+        if (owner == null || owner.taskId() == null || !client.player.onGround() || world.isGuiOpen()
+                || !client.isWindowActive() || world.isManualInputDown() || nativeNav.isActive()
+                || !homeTravelAllowed(cell) || !world.miningAllowed(cell)
+                || client.player.getBoundingBox().move(0, -.05, 0).intersects(new net.minecraft.world.phys.AABB(cell))
+                || !client.player.getMainHandItem().isEmpty()) return false;
+        var state = client.level.getBlockState(cell);
+        if (!state.is(BlockTags.LEAVES) || state.getValueOrElse(net.minecraft.world.level.block.LeavesBlock.PERSISTENT, true)
+                || !state.getFluidState().isEmpty()
+                || !canopyLanding(player, cell, p -> homeTravelAllowed(p) && homeTransitClear(p),
+                p -> homeTravelAllowed(p) && client.level.getBlockState(p).isCollisionShapeFullBlock(client.level, p)
+                        && !PickupTerrain.hazard(client.level.getBlockState(p)) && client.level.getFluidState(p).isEmpty())
+                || protection.inspectHarvestTarget(cell, true).protectedCell()) return false;
+        for (var side : Direction.values()) {
+            var adjacent = cell.relative(side);
+            if (!isLoaded(adjacent) || !client.level.getFluidState(adjacent).isEmpty()) return false;
+        }
+        var hit = world.miningHit(cell);
+        if (hit == null || !owner.equals(tokenSupplier.get())) return false;
+        long aim = Flight.attempt("UniversalGoalExecution.lookAt");
+        lookAt(hit.getLocation());
+        Flight.returned("UniversalGoalExecution.lookAt", aim);
+        String action = breaking ? "UniversalGoalExecution.onPlayerDamageBlock" : "UniversalGoalExecution.clickBlock";
+        long call = Flight.attempt(action, "block", cell, "face", hit.getDirection());
+        var controller = baritone.getPlayerContext().playerController();
+        if (breaking) controller.onPlayerDamageBlock(cell, hit.getDirection());
+        else controller.clickBlock(cell, hit.getDirection());
+        breaking = true;
+        Flight.returned(action, call);
+        return true;
     }
 
     // A survey has no HOME semantics. Only move toward new evidence at the
@@ -1367,6 +1435,9 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
             returnAscentSteps = 0;
             returnAscentStartY = Integer.MIN_VALUE;
             homeStarted = -1;
+            leafCut = null;
+            leafCuts = 0;
+            triedLeaves.clear();
             stabilizationOrigin = null;
             surveyingHome = false;
         }
