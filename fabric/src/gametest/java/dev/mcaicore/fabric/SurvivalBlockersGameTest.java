@@ -32,14 +32,19 @@ public final class SurvivalBlockersGameTest implements FabricClientGameTest {
                     throw new AssertionError("Critical axe accepted");
             });
             GameplayTestSupport.command(ctx, "mcaicore goal oak_log 2 12");
-            ctx.waitFor(c -> c.player.getInventory().countItem(Items.OAK_LOG) == 1, 260);
+            // The server can merge both drops into one credited stack. There is then
+            // no tick with exactly one log and the second break has already happened.
+            ctx.waitFor(c -> c.player.getInventory().countItem(Items.OAK_LOG) >= 1, 260);
             int first = ctx.computeOnClient(c -> c.player.tickCount);
             ctx.waitFor(c -> c.gameMode.isDestroying() || c.player.getInventory().countItem(Items.OAK_LOG) == 2, 34);
             int delay = ctx.computeOnClient(c -> c.player.tickCount) - first;
             ctx.waitFor(c -> !core.universalGoal().active(), 400);
             if (core.universalGoal().state().phase() != UniversalGoalMission.Phase.SUCCEEDED
-                    || !server.computeOnServer(s -> s.getPlayerList().getPlayers().getFirst()
-                    .getInventory().getItem(0).getDamageValue() == 248)) throw new AssertionError("Tool loop or damage");
+                    || core.taskSnapshot().lastTaskConfirmedDelta() != 2
+                    || !server.computeOnServer(s -> {
+                        var inv = s.getPlayerList().getPlayers().getFirst().getInventory();
+                        return inv.countItem(Items.OAK_LOG) == 2 && inv.getItem(0).getDamageValue() == 248;
+                    })) throw new AssertionError("Tool damage or missing verified logs");
             LoggerFactory.getLogger(getClass()).info("CRITICAL_TOOL_AND_PICKUP_PASS nextBreakDelay={}", delay);
             ctx.waitTicks(45);
             server.runCommand("clear @p");
