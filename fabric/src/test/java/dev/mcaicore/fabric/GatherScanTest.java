@@ -10,7 +10,7 @@ final class GatherScanTest {
         for (int i = 0; i < 15 * 256; i++) {
             var p = UniversalGoalExecution.scanCell(chunk, -4, i);
             assertTrue(p.getY() >= -10 && p.getY() <= 4);
-            assertEquals(chunk, new net.minecraft.world.level.ChunkPos(p));
+            assertEquals(chunk, new net.minecraft.world.level.ChunkPos(p.getX() >> 4, p.getZ() >> 4));
             assertTrue(seen.add(p));
         }
     }
