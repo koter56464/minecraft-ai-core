@@ -168,6 +168,19 @@ final class StageC2SurvivalGuardTest {
     }
 
     @Test
+    void shelterAllowsEarlyMealBeforeCriticalRetreatButNotInOpenTerrain() {
+        var sim = new Sim();
+        sim.health = 8;
+        sim.food = 15;
+        sim.anchor = sim.hasFood = true;
+        assertEquals(GuardPlan.Action.NONE, sim.tick().plan().action());
+        sim.sheltered = true;
+        assertEquals(GuardPlan.Action.EAT_FOOD, sim.tick().plan().action());
+        sim.enemy = true;
+        assertEquals("HOSTILE_THREAT", sim.tick().plan().reason());
+    }
+
+    @Test
     void lowHealthMealAtLocalShelterIsRevokedImmediatelyOnDanger() {
         var sim = new Sim();
         sim.health = 4;

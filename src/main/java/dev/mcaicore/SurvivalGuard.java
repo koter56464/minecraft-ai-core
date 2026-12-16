@@ -94,7 +94,8 @@ public final class SurvivalGuard {
                     "airLatch", seekAirLatch, "anchor", s.safeAnchorKnown(), "health", reading.health(),
                     "food", s.food(), "hasFood", s.hasFood(), "criticalTool", reading.criticalMiningTool(),
                     "blast", reading.imminentBlast(), "hostile", reading.imminentHostileThreat(),
-                    "home", s.homeKnown(), "atHome", s.atHome(), "returnRequested", s.returnHomeRequested());
+                    "home", s.homeKnown(), "atHome", s.atHome(), "returnRequested", s.returnHomeRequested(),
+                    "localShelter", canRestHere(reading));
             Flight.linked("DecisionPlanned", "guard.evaluate", sensed, "enabled", policy.enabled(),
                     "retreat", policy.hostileThreatRetreat(), "eat", policy.autoEatEnabled(),
                     "lowHealth", policy.lowHealthRetreatThreshold(), "lowAir", policy.lowAirThreshold(),
@@ -189,6 +190,12 @@ public final class SurvivalGuard {
         }
     }
 
+    private static boolean canRestHere(Reading reading) {
+        return !reading.imminentBlast() && !reading.imminentHostileThreat()
+                && !reading.submerged() && !reading.safety().lavaNearby()
+                && (reading.safety().atHome() || (reading.safety().safeAnchorKnown() && reading.localShelter()));
+    }
+
     private GuardPlan evaluate(Reading reading, Policy policy) {
         SafetyReading safety = reading.safety();
         if (safety.inLava() || reading.burning()) {
@@ -207,14 +214,14 @@ public final class SurvivalGuard {
                         ? GuardPlan.Action.RETREAT
                         : GuardPlan.Action.HALT_AND_ALERT, "HOSTILE_THREAT");
             }
+            // Recover while sheltered before the next hit forces emergency retreat.
+            if (reading.health() <= policy.lowHealthRetreatThreshold() + 4
+                    && canRestHere(reading) && policy.autoEatEnabled()
+                    && safety.food() < 18 && safety.hasFood()) {
+                lowHealthForagingPermitted = false;
+                return active(GuardPlan.Action.EAT_FOOD, "LOW_FOOD");
+            }
             if (reading.health() <= policy.lowHealthRetreatThreshold()) {
-                // A revalidated dry anchor can support a meal. Only HOME can grant a foraging latch.
-                if ((safety.atHome() || (reading.localShelter() && safety.safeAnchorKnown()
-                        && !reading.submerged() && !safety.lavaNearby()))
-                        && policy.autoEatEnabled() && safety.food() < 18 && safety.hasFood()) {
-                    lowHealthForagingPermitted = false;
-                    return active(GuardPlan.Action.EAT_FOOD, "LOW_FOOD");
-                }
                 if (safety.atHome()) {
                     if (policy.allowProactiveFoodAcquisition() && safety.food() < 18
                             && !safety.hasFood() && safety.food() > 6) {

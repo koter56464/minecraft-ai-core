@@ -10,6 +10,16 @@ import verify
 
 
 class ReplayTests(unittest.TestCase):
+    def test_shelter_meal_requires_current_evidence(self):
+        s=dict(lava=False,fire=False,airLatch=False,anchor=True,blast=False,hostile=False,
+               health=8,food=15,hasFood=True,returnRequested=False)
+        policy=dict(enabled=True,retreat=True,lowHealth=6,eat=True,lowFood=12,protectTool=False,proactive=True)
+        self.assertEqual("NONE", r.guard(policy,s))
+        s["localShelter"]=True
+        self.assertEqual("EAT_FOOD", r.guard(policy,s))
+        s["hostile"]=True
+        self.assertEqual("RETREAT", r.guard(policy,s))
+
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)

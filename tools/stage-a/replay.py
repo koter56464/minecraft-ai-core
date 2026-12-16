@@ -81,6 +81,10 @@ def guard(p, s):
     if p["enabled"]:
         if p["retreat"] and s["blast"]:
             return "RETREAT"
+        if (s.get("localShelter", False) and p["eat"] and s["hasFood"]
+                and s["food"] < 18 and s["health"] <= p["lowHealth"] + 4
+                and not s["hostile"] and not s["blast"]):
+            return "EAT_FOOD"
         if (s["health"] <= p["lowHealth"] or
                 (not p["proactive"] and s["food"] <= 6 and not s["hasFood"]) or
                 (p["retreat"] and s["hostile"])):
@@ -382,7 +386,7 @@ authorization result attribution executor basis origin authorship task token seq
 previousEpoch stopped from to destination purpose follow limit leg goals unloaded bounds considered valid protected pathing
 calculating sameGoal goalActive targetSatisfied quiet within stable fallback confirmed status matches observed links previous
 protocolSequence position phase credit required remaining sinceProgress hit breaking stage attempt touch candidate logs score found
-confirmation sourceCategory connected lava submerged maxAir airLatch anchor hasFood criticalTool blast hostile home atHome
+confirmation sourceCategory connected lava submerged maxAir airLatch anchor hasFood criticalTool blast hostile home atHome localShelter
 returnRequested enabled retreat eat lowHealth lowAir lowFood protectTool proactive safeTicks hasClean danger eating
 minReserve targetReserve threshold latched cooldown potential step initial resolved steps paused hold leaseTicks state
 button operation prepared hard credited count through fps snapshotNs hooksNs queueHigh trigger revalidated known stale
