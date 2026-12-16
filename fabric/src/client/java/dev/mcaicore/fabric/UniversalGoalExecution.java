@@ -133,6 +133,11 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
     private final ExecutionContract.LyapunovProgressMonitor excavationProgress =
             new ExecutionContract.LyapunovProgressMonitor(0.5, 6, MAX_EXCAVATION_SAFETY_CEILING);
     private boolean stoneQuarryMode;
+    private int lastQuarryPickupLeg;
+
+    static boolean quarryStalled(int legs, int lastPickupLeg) {
+        return legs - lastPickupLeg >= 12;
+    }
     private int quarryScanCursor;
     private BlockPos quarryScanOrigin;
     private final ArrayDeque<ChunkPos> gatherScanChunks = new ArrayDeque<>();
@@ -375,6 +380,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
                         "basis", "TAKE_AND_BLOCK_ABSENT", "attribution", "INDETERMINATE");
                 Flight.linked("Reconciled", "goal.pickup", inference, "authorship", "UNKNOWN");
                 pickedUp += pickup.amount();
+                lastQuarryPickupLeg = excavationLegs;
                 blockedSince = -1;
                 failedFrontiers = 0;
                 progressHint = null;
@@ -1136,7 +1142,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         this.excavationVisited.clear();
         this.excavationTrail.clear();
         this.triedExcavationStarts.clear();
-        this.excavationLegs = 0;
+        this.excavationLegs = lastQuarryPickupLeg = 0;
         this.oreApproaches = List.of();
         this.exploredChunks.clear();
         this.explorationAttempts = 0;
@@ -1608,6 +1614,18 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
                             return exploreGatherFrontier(tick);
                         }
                     } else {
+                        // Continue the bounded local cut before restarting a full chunk scan.
+                        // A change of focus is not a resource receipt.
+                        if (stoneQuarryMode && quarryStalled(excavationLegs, lastQuarryPickupLeg)) {
+                            for (BlockPos hint : veinHints) blockCooldowns.recordFailure(hint, tick);
+                            veinHints.clear();
+                            stoneQuarryMode = false;
+                            progressHint = null;
+                            excavationProgress.reset();
+                            return exploreGatherFrontier(tick);
+                        }
+                        if (stoneQuarryMode && !veinHints.isEmpty() && !gatherScanInProgress
+                                && startExcavation(step.gatherSource(), tick, null)) return StepTickResult.RUNNING;
                         if (!tickFindBestGatherBlock(step.gatherSource(),
                                 failedGatherApproaches >= MAX_FAILED_APPROACHES, tick)) {
                             return StepTickResult.RUNNING;
@@ -1618,7 +1636,8 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
                         // if no safe flat exposed stone exists within 20 blocks, open a clean 2-4 step
                         // local overburden staircase quarry right near HOME.
                         if (RecipeCatalog.COBBLESTONE.equals(step.outputItem()) && world.recordedHome() != null
-                                && !stoneQuarryMode && (targetBlock == null
+                                && !stoneQuarryMode && !quarryStalled(excavationLegs, lastQuarryPickupLeg)
+                                && (targetBlock == null
                                     || horizontalDistanceSq(client.player.blockPosition(), targetBlock) > 20L * 20L)) {
                             double nearestDistSq = targetBlock == null ? Double.POSITIVE_INFINITY
                                     : horizontalDistanceSq(client.player.blockPosition(), targetBlock);
@@ -1635,9 +1654,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
                                     if (startExcavation(step.gatherSource(), tick, null)) return StepTickResult.RUNNING;
                                 }
                             }
-                        } else if (stoneQuarryMode && targetBlock == null && !veinHints.isEmpty()
-                                && startExcavation(step.gatherSource(), tick, null)) {
-                            return StepTickResult.RUNNING;
+
                         }
                     }
                     if (targetBlock == null) {
@@ -2207,9 +2224,11 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
                 if (!ExecutionBounds.contains(home, landing)
                         || (pickupTarget == null && !withinOutboundExcavationMargin(home, player, landing))
                         || !withinStepOrHomeBound(home, originAnchor, landing, searchRadius)
-                        || (pickupTarget == null ? excavationVisited.contains(landing)
+                        || (pickupTarget == null ? excavationVisited.contains(landing) || blockCooldowns.isOnCooldown(landing, tick)
                             : digDistance(landing, pickupTarget) >= digDistance(player, pickupTarget))
-                        || (source != null && isLoaded(landing.below()) && matchesGatherBlock(landing.below(), source))
+                        // A stone stratum is a valid floor. Keep the floor intact via travelledFloors.
+                        || (source != null && !stoneQuarryMode && isLoaded(landing.below())
+                            && matchesGatherBlock(landing.below(), source))
                         || world.validateHomeGround(landing, true) != null) continue;
                 var cells = new ArrayList<BlockPos>();
                 for (int y = Math.max(player.getY(), landing.getY()) + 1; y >= landing.getY(); y--) {
@@ -2331,6 +2350,13 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
             if (result == NativeBaritoneNavigator.Result.MOVING) return StepTickResult.RUNNING;
             if (result == NativeBaritoneNavigator.Result.REACHED && excavationDeparture != null) {
                 excavationTrail.addLast(excavationDeparture);
+            }
+            if (result == NativeBaritoneNavigator.Result.FAILED) {
+                blockCooldowns.recordFailure(excavationLanding, tick);
+                if (progressHint != null) {
+                    defer(progressHint, tick, false);
+                    progressHint = null;
+                }
             }
             finishExcavationLeg(source);
             return StepTickResult.RUNNING;
@@ -2624,7 +2650,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
                 if ((quarryScanCursor & 31) == 0 && System.nanoTime() >= deadlineNs) break;
                 continue;
             }
-            if (!world.miningAllowed(pos) || protection.previewHarvestTarget(pos, protect).protectedCell()) {
+            if (blockCooldowns.isOnCooldown(pos, currentTick) || !world.miningAllowed(pos) || protection.previewHarvestTarget(pos, protect).protectedCell()) {
                 if (System.nanoTime() >= deadlineNs) break;
                 continue;
             }

@@ -100,6 +100,7 @@ public final class FabricWorldPort implements GuardPort {
     private LocalEscape.Lane emergencyLane;
     private long nextLaneProbe;
     private long routeStarted;
+    private final MovementWindow retreatMovement = new MovementWindow();
     private boolean emergencyForward;
     private boolean blastRoute;
     private double hostileRouteBestDistSq = Double.MAX_VALUE;
@@ -590,6 +591,7 @@ public final class FabricWorldPort implements GuardPort {
         }
         onGuardReleased.run();
         guardRouteIssued = false;
+        retreatMovement.clear();
         retreatRouteActive = false;
         rescueRouteActive = false;
         retreatRecoveryPending = false;
@@ -983,7 +985,8 @@ public final class FabricWorldPort implements GuardPort {
                     || (inWaterThreat && guardRouteDestination != null
                     && (!client.level.getFluidState(guardRouteDestination).isEmpty()
                         || player.blockPosition().distSqr(guardRouteDestination) > 20.0 * 20.0));
-            boolean waterStuckNow = inWaterThreat && isWaterStuck(inWaterTicks) && now - routeStarted >= 35;
+            boolean looping = retreatMovement.loop(now, player.getX(), player.getY(), player.getZ());
+            boolean waterStuckNow = looping || (inWaterThreat && isWaterStuck(inWaterTicks) && now - routeStarted >= 35);
             boolean late = urgent && (!blastRoute || budget == 0
                     || (!baritone.getPathingBehavior().isPathing() && now - routeStarted >= 3));
             double curDistSq = guardRouteDestination != null
@@ -1022,7 +1025,8 @@ public final class FabricWorldPort implements GuardPort {
             hostileRouteLastProgressTick = Long.MIN_VALUE;
             hostileRouteStartHealth = Float.MAX_VALUE;
             if (waterStuckNow) {
-                tryPlaceWaterEscapeBlock(now);
+                nextHostileRetreatProbe = now;
+                if (inWaterThreat) tryPlaceWaterEscapeBlock(now);
             }
         }
         if (threats.crowded()) {
@@ -1196,9 +1200,9 @@ public final class FabricWorldPort implements GuardPort {
 
     private BlockPos findNearestDryShore(BlockPos player, long now) {
         var candidates = new ArrayList<BlockPos>();
-        for (int r = 2; r <= 14; r += 2) {
-            for (int dx = -r; dx <= r; dx += 2) {
-                for (int dz = -r; dz <= r; dz += 2) {
+        for (int r = 1; r <= 14; r++) {
+            for (int dx = -r; dx <= r; dx++) {
+                for (int dz = -r; dz <= r; dz++) {
                     if (Math.abs(dx) != r && Math.abs(dz) != r) continue;
                     for (int dy = -1; dy <= 2; dy++) {
                         BlockPos cell = player.offset(dx, dy, dz);
@@ -1219,9 +1223,9 @@ public final class FabricWorldPort implements GuardPort {
                 .thenComparingInt(p -> p.getY() - player.getY() <= 1 ? 0 : 1)
                 .thenComparingDouble(player::distSqr));
         for (BlockPos c : candidates) {
-            if (isHomeCandidate(c)) return c;
+            if (safeFromThreats(c) && isHomeCandidate(c)) return c;
         }
-        return candidates.getFirst();
+        return null;
     }
 
     private boolean isProtectedForGuardPlace(BlockPos pos) {

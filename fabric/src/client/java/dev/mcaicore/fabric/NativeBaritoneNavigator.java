@@ -94,6 +94,9 @@ final class NativeBaritoneNavigator {
 
     private long nextLegId = 1;
     private LegIdentity activeLeg;
+    private final MovementWindow movement = new MovementWindow();
+    private final java.util.Map<Point, Long> loopTargets = new java.util.HashMap<>();
+    private long movementEpoch = Long.MIN_VALUE;
     private List<Point> activeGoalPoints = List.of();
     private Predicate<Point> activeTarget;
     private InputOwner inputOwner = InputOwner.NONE;
@@ -291,12 +294,19 @@ final class NativeBaritoneNavigator {
             return rejectStart(lastFailure);
         }
 
+        if (movementEpoch != tok.controlEpoch()) {
+            movement.clear();
+            loopTargets.clear();
+            movementEpoch = tok.controlEpoch();
+        }
+        loopTargets.values().removeIf(until -> tick >= until);
         List<Goal> validGoals = new ArrayList<>();
         List<Point> validPoints = new ArrayList<>();
         boolean sawProtected = false;
         boolean sawOutOfBounds = false;
         boolean sawUnloaded = false;
         for (Point p : candidateGoals) {
+            if (loopTargets.containsKey(p)) continue;
             BlockPos bp = toBlockPos(p);
             if (!world.isChunkLoaded(bp)) { sawUnloaded = true; rejectedUnloaded++; continue; }
             if (!world.isWithinTravelBounds(bp)) { sawOutOfBounds = true; rejectedBounds++; continue; }
@@ -628,6 +638,7 @@ final class NativeBaritoneNavigator {
             // A native descent or step-down can finish in midair over/near its endpoint.
             // Wait for the landing and let Baritone correct a one-cell overshoot once.
             if (!landingCorrectionUsed && (landingWaitStart >= 0
+                    || (activeLeg.purpose().equals("GOAL_EXCAVATION_STEP") && nearestGoalDistance(player) <= 1.75)
                     || (!player.onGround() && (targetSatisfied || nearestGoalDistance(player) <= 2.5)))) {
                 if (landingWaitStart < 0) landingWaitStart = tick;
                 if (tick - landingWaitStart < SETTLE_TIMEOUT_TICKS) {
@@ -676,6 +687,19 @@ final class NativeBaritoneNavigator {
             return Result.MOVING;
         }
         calcWaitStartTick = Long.MIN_VALUE;
+
+        if (!continuousFollow && !activeGoalPoints.isEmpty()
+                && movement.loop(tick, player.x(), player.y(), player.z())) {
+            // Use the actual endpoint for composites. Do not poison other alternatives.
+            var path = current == null ? null : current.getPath();
+            BlockPos end = path == null || path.positions().isEmpty() ? playerBlock : path.positions().getLast();
+            Point stuck = activeGoalPoints.stream().min(java.util.Comparator.comparingDouble(
+                    p -> toBlockPos(p).distSqr(end))).orElseThrow();
+            loopTargets.put(stuck, tick + 300);
+            log.info("MCAICORE route_loop purpose={} blocked={} water={} until={}",
+                    activeLeg.purpose(), stuck, world.isPlayerInWater(), tick + 300);
+            return failSafe("STALLED");
+        }
 
         // Track movement progress while pathing using Euclidean distance to nearest goal cell
         // (avoids static BaritoneAPI/Minecraft registry initialization during heuristic queries).
