@@ -1435,17 +1435,17 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
             }
             activeDescentPlan = null;
         }
-        // A live face can come into view after dispatch (chunk/LOS change). Do not wait for
-        // a distant frontier or another ore batch. Never preempt a pickup, descent or active cut.
-        if (!breaking && isOre(step.gatherSource()) && (explorationLegActive || !oreApproaches.isEmpty()
-                || excavationLanding != null) && activeDescentPlan == null && routedDrop == null
+        // A ray seen from the departure edge can disappear as the player settles.
+        // Finish the local excavation step and record the return trail before mining.
+        if (!breaking && isOre(step.gatherSource())
+                && canInterruptForOre(explorationLegActive, !oreApproaches.isEmpty(), excavationLanding)
+                && activeDescentPlan == null && routedDrop == null
                 && !drops.reservedForPickup(excavationLanding)
                 && client.player.onGround() && tick % 3 == 0 && stepOwner != null && stepOwner.equals(tokenSupplier.get())) {
             BlockPos face = preplanNextInReachBlock(step.gatherSource(), null, tick);
             if (face != null && !oreApproaches.contains(face) && world.miningAllowed(face)
                     && !exposedDropEdge(face) && !drops.replacementsExhausted()) {
                 if (nativeNav.isActive()) nativeNav.cancelSafe("VISIBLE_ORE");
-                if (excavationLanding != null) finishExcavationLeg(step.gatherSource());
                 explorationLegActive = false;
                 oreCandidates.addAll(oreApproaches);
                 oreApproaches = List.of();
@@ -2479,6 +2479,10 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         if (!nativeNav.startLeg("GOAL_EXCAVATION_STEP", List.of(goal), goal::equals,
                 tick, C4SegmentedRoute.PLANNING_TIMEOUT)) finishExcavationLeg(source);
         return StepTickResult.RUNNING;
+    }
+
+    static boolean canInterruptForOre(boolean frontier, boolean approach, BlockPos landing) {
+        return landing == null && (frontier || approach);
     }
 
     private void finishExcavationLeg(ItemRecipe.GatherSource source) {

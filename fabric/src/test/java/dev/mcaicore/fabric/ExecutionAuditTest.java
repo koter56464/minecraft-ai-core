@@ -5,6 +5,14 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 final class ExecutionAuditTest {
+    @Test void visibleOreCannotCancelAnExcavationStepBeforeLanding() {
+        assertFalse(UniversalGoalExecution.canInterruptForOre(false, false, BlockPos.ZERO));
+        assertFalse(UniversalGoalExecution.canInterruptForOre(true, true, BlockPos.ZERO));
+        assertFalse(UniversalGoalExecution.canInterruptForOre(false, false, null));
+        assertTrue(UniversalGoalExecution.canInterruptForOre(false, true, null));
+        assertTrue(UniversalGoalExecution.canInterruptForOre(true, false, null));
+    }
+
     @Test void nearestStanceRequiresHeadroomAndRespectsDryGraphAndLimits() {
         var start = BlockPos.ZERO;
         var step = start.east().above();
