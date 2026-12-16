@@ -5,6 +5,20 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 final class ExecutionAuditTest {
+    @Test void midWaterFailureUsesOnlyRevalidatedUntriedDryFootprints() {
+        var here = BlockPos.ZERO;
+        var stale = here.west(6);
+        var shore = here.west(14);
+        var other = here.east(20);
+        var trail = java.util.List.of(other, here, stale, shore);
+        var tried = new java.util.HashSet<BlockPos>();
+        assertEquals(shore, UniversalGoalExecution.nearestDryFooting(here, trail, tried, p -> !p.equals(stale)));
+        tried.add(shore);
+        assertEquals(other, UniversalGoalExecution.nearestDryFooting(here, trail, tried, p -> !p.equals(stale)));
+        tried.add(other);
+        assertNull(UniversalGoalExecution.nearestDryFooting(here, trail, tried, p -> !p.equals(stale)));
+    }
+
     @Test void visibleOreCannotCancelAnExcavationStepBeforeLanding() {
         assertFalse(UniversalGoalExecution.canInterruptForOre(false, false, BlockPos.ZERO));
         assertFalse(UniversalGoalExecution.canInterruptForOre(true, true, BlockPos.ZERO));

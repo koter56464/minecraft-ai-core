@@ -2343,6 +2343,12 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         return true;
     }
 
+    static BlockPos nearestDryFooting(BlockPos player, java.util.Collection<BlockPos> footprints,
+                                      Set<BlockPos> tried, java.util.function.Predicate<BlockPos> allowed) {
+        return footprints.stream().filter(p -> !player.equals(p) && !tried.contains(p))
+                .filter(allowed).min(Comparator.comparingDouble(player::distSqr)).orElse(null);
+    }
+
     private boolean approachDryExcavationStart(BlockPos player, long tick) {
         var goals = new ArrayList<Point>();
         for (int dy = -3; dy <= 4; dy++) {
@@ -2351,14 +2357,35 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
                     if (dx * dx + dz * dz > 25) continue;
                     BlockPos cell = player.offset(dx, dy, dz);
                     if (cell.equals(player) || triedExcavationStarts.contains(cell)
-                            || !standable(toPoint(cell)) || world.validateHomeGround(cell, true) != null) continue;
+                            || !standable(toPoint(cell)) || world.validateHomeGround(cell, true) != null
+                            || !withinStepOrHomeBound(world.recordedHome(), originAnchor, cell, searchRadius)
+                            || !homeTravelAllowed(cell) || blockCooldowns.isOnCooldown(cell, tick)
+                            || !PickupTerrain.walkable(client, toPoint(cell))) continue;
                     goals.add(toPoint(cell));
                 }
             }
         }
+        if (triedExcavationStarts.size() >= 18) return false;
+        // A failed ore approach can end in open water beyond the small local probe.
+        // Reuse a real dry footprint instead of spending the next frontier on the same lake.
+        if (goals.isEmpty()) {
+            var known = new java.util.LinkedHashSet<BlockPos>();
+            if (lastStepFooting != null) known.add(lastStepFooting);
+            for (var wp : loopTrail.snapshot().reversed()) {
+                known.add(fromWaypoint(wp));
+                if (known.size() >= 12) break;
+            }
+            if (world.recordedHome() != null) known.add(world.recordedHome());
+            BlockPos shore = nearestDryFooting(player, known, triedExcavationStarts, cell ->
+                    withinStepOrHomeBound(world.recordedHome(), originAnchor, cell, searchRadius)
+                    && homeTravelAllowed(cell) && !blockCooldowns.isOnCooldown(cell, tick)
+                    && world.validateHomeGround(cell, true) == null && standable(toPoint(cell))
+                    && PickupTerrain.walkable(client, toPoint(cell)));
+            if (shore != null) goals.add(toPoint(shore));
+        }
         var nearest = goals.stream().sorted(Comparator.comparingDouble(p -> blockPos(p).distSqr(player)))
                 .limit(6).toList();
-        if (nearest.isEmpty() || triedExcavationStarts.size() >= 18) return false;
+        if (nearest.isEmpty()) return false;
         nearest.forEach(point -> triedExcavationStarts.add(blockPos(point)));
         if (!nativeNav.startLeg("GOAL_FIND_DRY_EXCAVATION_SITE", nearest, nearest::contains,
                 tick, C4SegmentedRoute.PLANNING_TIMEOUT)) return false;
