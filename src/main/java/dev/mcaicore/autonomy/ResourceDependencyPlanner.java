@@ -20,6 +20,15 @@ import java.util.function.Predicate;
  * Pure Java 21, deterministic, cycle-safe, and bounded.
  */
 public final class ResourceDependencyPlanner {
+    /** Optional immutable distance snapshot. Exact item requirements still go through acquire. */
+    public record ObservedLogs(Map<String, Double> distances) implements Predicate<GatherSource> {
+        public ObservedLogs { distances = Map.copyOf(distances); }
+
+        @Override public boolean test(GatherSource source) {
+            return !source.isTreeLog() || distances.containsKey(source.itemId());
+        }
+    }
+
     public static final int MAX_DEPTH = 12;
     public static final int MAX_STEPS = 64;
     public static final int MAX_TARGET_COUNT = 64;
@@ -153,6 +162,7 @@ public final class ResourceDependencyPlanner {
                 ItemRecipe best = null;
                 Context bestResult = null;
                 int bestCost = Integer.MAX_VALUE;
+                double bestDistance = Double.POSITIVE_INFINITY;
                 String lastErr = null;
 
                 for (ItemRecipe recipe : candidates) {
@@ -161,13 +171,18 @@ public final class ResourceDependencyPlanner {
                     if (err == null) {
                         int cost = branch.steps.size() - ctx.steps.size();
                         int gatherWeight = 0;
+                        double distance = 0;
                         for (int i = ctx.steps.size(); i < branch.steps.size(); i++) {
                             if (branch.steps.get(i).kind() == StepKind.GATHER_BLOCK) {
-                                gatherWeight += branch.steps.get(i).targetAmount() * 3;
+                                var gather = branch.steps.get(i);
+                                gatherWeight += gather.targetAmount() * 3;
+                                if (ctx.available instanceof ObservedLogs logs && gather.gatherSource().isTreeLog())
+                                    distance += logs.distances().get(gather.outputItem());
                             }
                         }
                         int score = cost * 10 + gatherWeight;
-                        if (score < bestCost) {
+                        if (score < bestCost || (score == bestCost && distance < bestDistance)) {
+                            bestDistance = distance;
                             bestCost = score;
                             best = recipe;
                             bestResult = branch;

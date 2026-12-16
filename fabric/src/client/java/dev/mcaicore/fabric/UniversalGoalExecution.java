@@ -1062,7 +1062,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
     @Override public Predicate<ItemRecipe.GatherSource> availableSources(int radius) {
         if (client.level == null || client.player == null) return source -> true;
         var pos = client.player.blockPosition();
-        Set<String> visibleLogs = new HashSet<>();
+        Map<String, List<BlockPos>> visibleLogs = new HashMap<>();
         for (int x = SectionPos.blockToSectionCoord(pos.getX() - radius);
              x <= SectionPos.blockToSectionCoord(pos.getX() + radius); x++) {
             for (int z = SectionPos.blockToSectionCoord(pos.getZ() - radius);
@@ -1071,12 +1071,42 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
                 if (chunk == null) continue;
                 chunk.findBlocks(state -> state.is(BlockTags.LOGS), (block, state) -> {
                     if (Math.hypot((double) block.getX() - pos.getX(), (double) block.getZ() - pos.getZ()) <= radius) {
-                        visibleLogs.add(BuiltInRegistries.BLOCK.getKey(state.getBlock()).toString());
+                        String id = BuiltInRegistries.BLOCK.getKey(state.getBlock()).toString();
+                        visibleLogs.computeIfAbsent(id, k -> new ArrayList<>()).add(block.immutable());
                     }
                 });
             }
         }
-        return source -> !source.isTreeLog() || source.blockIds().stream().anyMatch(visibleLogs::contains);
+        Map<String, Double> distances = new HashMap<>();
+        for (var entry : visibleLogs.entrySet()) {
+            var logs = entry.getValue();
+            logs.sort(Comparator.comparingDouble(pos::distSqr));
+            for (BlockPos log : logs) {
+                if (!permittedResource(log)) continue;
+                if (world.miningHit(log) == null && !hasLogApproach(pos, log)) continue;
+                distances.put(entry.getKey(), Math.sqrt(pos.distSqr(log)));
+                break;
+            }
+        }
+        return new dev.mcaicore.autonomy.ResourceDependencyPlanner.ObservedLogs(distances);
+    }
+
+    private boolean hasLogApproach(BlockPos from, BlockPos log) {
+        var stances = new ArrayList<Point>();
+        for (Direction side : Direction.Plane.HORIZONTAL) {
+            for (int dy = 1; dy >= -3; dy--) {
+                BlockPos cell = log.relative(side).offset(0, dy, 0);
+                if (!isLoaded(cell) || !standable(toPoint(cell)) || protection.isProtectedForTravel(cell)
+                        || raycastBlock(log, eyeAt(toPoint(cell)), .25) == null) continue;
+                stances.add(toPoint(cell));
+                break;
+            }
+        }
+        if (stances.isEmpty()) return false;
+        var verdict = LocalReachabilityFilter.classify(client, from, stances, client.player.isInWater(),
+                p -> ExecutionBounds.contains(world.recordedHome(), p), protection::isProtectedForTravel);
+        return verdict == LocalReachabilityFilter.Verdict.CERTIFIED_LOCAL_REACHABLE
+                || verdict == LocalReachabilityFilter.Verdict.OPEN_DELEGATE_BARITONE;
     }
 
     @Override
