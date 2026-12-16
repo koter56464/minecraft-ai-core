@@ -6,10 +6,8 @@ import static dev.mcaicore.fabric.PickupTerrain.toPoint;
 
 import dev.mcaicore.Flight;
 
-import baritone.api.BaritoneAPI;
 import baritone.api.IBaritone;
 import baritone.api.utils.input.Input;
-import baritone.api.utils.BlockOptionalMetaLookup;
 import baritone.api.utils.RayTraceUtils;
 import baritone.api.utils.RotationUtils;
 import dev.mcaicore.C4SegmentedRoute;
@@ -126,7 +124,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
     private final Set<BlockPos> excavationVisited = new HashSet<>();
     private final ArrayDeque<BlockPos> excavationTrail = new ArrayDeque<>();
     private final Set<BlockPos> triedExcavationStarts = new HashSet<>();
-    private BlockOptionalMetaLookup oreFilter;
+    private Set<net.minecraft.world.level.block.Block> oreFilter;
     private List<BlockPos> oreApproaches = List.of();
     private int approachSettleRetries;
     private int failedFrontiers;
@@ -138,7 +136,8 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
     private int quarryScanCursor;
     private BlockPos quarryScanOrigin;
     private final ArrayDeque<ChunkPos> gatherScanChunks = new ArrayDeque<>();
-    private BlockOptionalMetaLookup gatherScanLookup;
+    private Set<net.minecraft.world.level.block.Block> gatherScanLookup;
+    private int gatherCursor;
     private BlockPos gatherScanOrigin;
     private int gatherScanRadius;
     private boolean gatherScanRequireReach;
@@ -2730,7 +2729,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
             // Keep evidence across slices of this scan only.
             rejectedBoundary = null;
             if (tick - stepStarted < 20 && !isLoaded(originAnchor)) return false;
-            oreFilter = new BlockOptionalMetaLookup(source.blockIds().stream()
+            oreFilter = Set.copyOf(source.blockIds().stream()
                     .map(FabricBlockValidationPort::findBlock).filter(Objects::nonNull).toList());
             for (int x = SectionPos.blockToSectionCoord(originAnchor.getX() - searchRadius);
                  x <= SectionPos.blockToSectionCoord(originAnchor.getX() + searchRadius); x++) {
@@ -2747,14 +2746,16 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         long scanStartNs = System.nanoTime();
         long deadlineNs = scanStartNs + CHUNK_SCAN_BUDGET_NS;
         int scanned = 0;
-        var scanner = BaritoneAPI.getProvider().getWorldScanner();
         while (!oreChunks.isEmpty() && scanned < MAX_CHUNKS_PER_TICK) {
-            var positions = scanner.scanChunk(baritone.getPlayerContext(), oreFilter, oreChunks.removeFirst(), -1, -1);
-            for (BlockPos pos : positions) {
-                if (!withinHorizontalRadius(pos, searchRadius)) continue;
-                if (isOre(source)) veinHints.add(pos.immutable());
+            ChunkPos cp = oreChunks.removeFirst();
+            var chunk = client.level.getChunkSource().getChunkNow(cp.x(), cp.z());
+            if (chunk == null) continue;
+            boolean ore = isOre(source);
+            chunk.findBlocks(state -> oreFilter.contains(state.getBlock()), (pos, state) -> {
+                if (!withinHorizontalRadius(pos, searchRadius)) return;
+                if (ore) veinHints.add(pos.immutable());
                 if (hasDryExposure(pos)) oreCandidates.add(pos.immutable());
-            }
+            });
             scanned++;
             if (System.nanoTime() >= deadlineNs) break;
         }
@@ -3036,8 +3037,14 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         return horizontalDistanceSq(pos, origin) <= (long) radius * radius;
     }
 
+    static BlockPos scanCell(ChunkPos chunk, int y, int index) {
+        return new BlockPos((chunk.x() << 4) + (index & 15), y - 6 + (index >> 8),
+                (chunk.z() << 4) + ((index >> 4) & 15));
+    }
+
     private void resetGatherBlockScan() {
         gatherScanChunks.clear();
+        gatherCursor = 0;
         gatherScanLookup = null;
         gatherScanOrigin = null;
         gatherScanBest = null;
@@ -3062,7 +3069,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
             gatherScanRadius = r;
             gatherScanRequireReach = requireReach;
             rejectedBoundary = null;
-            gatherScanLookup = new BlockOptionalMetaLookup(source.blockIds().stream()
+            gatherScanLookup = Set.copyOf(source.blockIds().stream()
                     .map(FabricBlockValidationPort::findBlock).filter(Objects::nonNull).toList());
             int pcx = gatherScanOrigin.getX() >> 4;
             int pcz = gatherScanOrigin.getZ() >> 4;
@@ -3078,23 +3085,36 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         }
         BlockPos origin = gatherScanOrigin;
         boolean protect = configSupplier.get().protectStructures();
-        var scanner = BaritoneAPI.getProvider().getWorldScanner();
         long scanStartNs = System.nanoTime();
         long deadlineNs = scanStartNs + CHUNK_SCAN_BUDGET_NS;
         int scannedChunks = 0;
         while (!gatherScanChunks.isEmpty() && scannedChunks < MAX_CHUNKS_PER_TICK) {
-            ChunkPos cp = gatherScanChunks.removeFirst();
-            if (!client.level.getChunkSource().hasChunk(cp.x(), cp.z())) continue;
+            ChunkPos cp = gatherScanChunks.getFirst();
+            var chunk = client.level.getChunkSource().getChunkNow(cp.x(), cp.z());
+            if (chunk == null) {
+                gatherScanChunks.removeFirst();
+                gatherCursor = 0;
+                continue;
+            }
             // Early ring prune: if we already have a great nearby candidate, skip far-ring chunks.
             if (gatherScanBest != null && gatherScanBestCost < Double.POSITIVE_INFINITY) {
                 int minDx = Math.max(0, Math.max((cp.x() << 4) - origin.getX(), origin.getX() - ((cp.x() << 4) + 15)));
                 int minDz = Math.max(0, Math.max((cp.z() << 4) - origin.getZ(), origin.getZ() - ((cp.z() << 4) + 15)));
                 if (Math.hypot(minDx, minDz) > gatherScanBestCost + 8.0) {
-                    gatherScanChunks.clear();
-                    break;
+                    gatherScanChunks.removeFirst();
+                    gatherCursor = 0;
+                    continue;
                 }
             }
-            for (BlockPos p : scanner.scanChunk(baritone.getPlayerContext(), gatherScanLookup, cp, -1, -1)) {
+            // Dense stone queries must not enumerate the entire vertical chunk or
+            // initialize Baritone's loot-table-backed item lookup on the client tick.
+            while (gatherCursor < 15 * 256) {
+                if ((gatherCursor & 31) == 0 && System.nanoTime() >= deadlineNs) {
+                    lastScanNs += System.nanoTime() - scanStartNs;
+                    return false;
+                }
+                BlockPos p = scanCell(cp, origin.getY(), gatherCursor++);
+                if (!gatherScanLookup.contains(chunk.getBlockState(p).getBlock())) continue;
                 int dx = p.getX() - origin.getX(), dy = p.getY() - origin.getY(), dz = p.getZ() - origin.getZ();
                 if (dy < -6 || dy > 8 || dx * dx + dz * dz > r * r) continue;
                 // Cheap geometric lower-bound skip before raycasting or protection queries.
@@ -3114,6 +3134,8 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
                 gatherScanBestCost = cost;
                 gatherScanBest = p.immutable();
             }
+            gatherScanChunks.removeFirst();
+            gatherCursor = 0;
             scannedChunks++;
             if (System.nanoTime() >= deadlineNs) break;
         }
