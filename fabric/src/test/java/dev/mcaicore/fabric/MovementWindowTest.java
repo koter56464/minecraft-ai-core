@@ -4,6 +4,17 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 final class MovementWindowTest {
+    @Test void stationaryWaterAcrossCalculationFailuresDivertsBeforeLongSwimDeadline() {
+        var water = new WaterTransit();
+        for (int i = 0; i < 45; i++) {
+            water.sample(i, true, .1 * (i % 3), 0, 0);
+            assertFalse(water.needsShore(i));
+        }
+        water.sample(45, true, .1, 0, 0);
+        assertTrue(water.needsShore(45));
+        assertFalse(water.needsShore(46));
+    }
+
     @Test void wetSamplesSurviveLongBreaksBetweenRequestsAndLatchUntilConsumed() {
         var water = new WaterTransit();
         for (int i = 0; i <= 154; i++) {

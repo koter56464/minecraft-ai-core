@@ -1669,11 +1669,16 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
             activeDescentPlan = null;
         }
         // Preserve pickup, receipt and committed-cut ownership. Abort only free transit.
-        if (!breaking && targetBlock == null && activeDescentPlan == null && routedDrop == null
-                && drops.pendingDrops.isEmpty() && excavationLanding == null && hurdlePlan == null
+        boolean blockApproach = nativeNav.isActive() && "GOAL_APPROACH".equals(nativeNav.activeLeg().purpose());
+        if (!breaking && (targetBlock == null || blockApproach) && activeDescentPlan == null && routedDrop == null
+                && drops.pendingDrops.isEmpty() && pendingGatherPickups.isEmpty() && excavationLanding == null && hurdlePlan == null
                 && reclaimTableTarget == null && client.player.isInWater()
-                && (!nativeNav.isActive() || explorationLegActive || !oreApproaches.isEmpty())
+                && (!nativeNav.isActive() || blockApproach || explorationLegActive || !oreApproaches.isEmpty())
                 && nativeNav.requestShore(tick)) {
+            if (targetBlock != null) {
+                blockCooldowns.recordFailure(targetBlock, tick);
+                targetBlock = null;
+            }
             if (nativeNav.isActive()) nativeNav.cancelSafe("WATER_EXIT");
             explorationLegActive = false;
             for (BlockPos approach : oreApproaches) defer(approach, tick, false);

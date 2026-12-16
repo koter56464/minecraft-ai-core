@@ -7,6 +7,8 @@ final class WaterTransit {
     private long last = -1;
     private long retry;
     private boolean loop;
+    private double anchorX, anchorY, anchorZ;
+    private long anchored;
 
     void clear() {
         entered = last = -1;
@@ -19,6 +21,13 @@ final class WaterTransit {
         if (!wet || tick < last || tick - last > 1) clear();
         if (!wet || last == tick) return;
         last = tick;
+        double dx = x - anchorX, dy = y - anchorY, dz = z - anchorZ;
+        if (entered < 0 || dx * dx + dy * dy + dz * dz >= 1) {
+            anchorX = x;
+            anchorY = y;
+            anchorZ = z;
+            anchored = tick;
+        }
         if (entered < 0) entered = tick;
         loop |= path.loop(tick, x, y, z);
     }
@@ -26,7 +35,7 @@ final class WaterTransit {
     boolean looped() { return loop; }
 
     boolean needsShore(long tick) {
-        if (entered < 0 || tick < retry || (!loop && tick - entered < 140)) return false;
+        if (entered < 0 || tick < retry || (!loop && tick - entered < 140 && tick - anchored < 45)) return false;
         retry = tick + 60;
         return true;
     }
