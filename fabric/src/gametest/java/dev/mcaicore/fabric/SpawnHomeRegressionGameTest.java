@@ -28,7 +28,9 @@ public final class SpawnHomeRegressionGameTest implements FabricClientGameTest {
             ctx.runOnClient(c -> {
                 if (!c.level.getBlockState(start.below()).is(net.minecraft.tags.BlockTags.LEAVES)
                         || !c.player.getInventory().isEmpty() || core.recordedMissionHome() != null)
-                    throw new AssertionError("Expected unassigned canopy spawn with empty inventory");
+                    throw new AssertionError("Expected unassigned canopy spawn with empty inventory: floor="
+                            + c.level.getBlockState(start.below()) + " empty=" + c.player.getInventory().isEmpty()
+                            + " home=" + core.recordedMissionHome());
             });
             GameplayTestSupport.command(ctx,"mcaicore goal oak_log 1 32");
             ctx.waitTicks(8);
