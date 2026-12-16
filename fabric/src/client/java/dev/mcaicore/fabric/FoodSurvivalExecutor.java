@@ -778,7 +778,13 @@ final class FoodSurvivalExecutor {
     }
 
     private int supplyRadius() {
-        return localSupplyOnly ? Math.min(48, 4 * supplyMargin()) : SEARCH_RADIUS;
+        return localSupplyOnly ? localSupplyRadius(supplyMargin()) : SEARCH_RADIUS;
+    }
+
+    // Only the entity broad phase. Every actual trip still requires affordableSupply,
+    // a loaded target, protection checks, cooldown and the ordinary execution bounds.
+    static int localSupplyRadius(int margin) {
+        return 8 * Math.clamp(margin, 0, 6);
     }
 
     private int supplyMargin() {

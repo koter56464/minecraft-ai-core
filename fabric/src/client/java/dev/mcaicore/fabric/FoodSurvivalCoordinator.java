@@ -55,6 +55,10 @@ final class FoodSurvivalCoordinator {
     private final Supplier<AiCoreConfig> configSupplier;
     private final BooleanSupplier canInterruptActiveMission;
     private final Runnable onTaskAccepted;
+    // A small partial pickup can disappear at the very next hunger interruption.
+    // Recheck local offers on the ordinary travel cadence before the reserve reaches zero.
+    static boolean lowTravelReserve(int cleanScore) { return cleanScore < 4; }
+
     private int travelReserve;
     private long nextTravelSupplyCheck;
     private final IntSupplier minReserveSupplier;
@@ -211,7 +215,7 @@ final class FoodSurvivalCoordinator {
         if (requested == 0 && universalGoal != null) {
             if (travelReserve > 0) requested = travelReserve;
             else if (clientTick >= nextTravelSupplyCheck && universalGoal.onSurfaceSearch()
-                    && port.cleanFoodScore() == 0) {
+                    && lowTravelReserve(port.cleanFoodScore())) {
                 nextTravelSupplyCheck = clientTick + 120;
                 requested = 14;
             }
