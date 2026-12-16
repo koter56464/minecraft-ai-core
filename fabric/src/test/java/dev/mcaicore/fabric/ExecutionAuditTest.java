@@ -136,11 +136,11 @@ final class ExecutionAuditTest {
     }
 
     @Test void distantHomeUnderVisibleCloseThreatPrefersScreenedCoverFirst() {
-        // 71 blocks away from HOME with visible skeleton at 6 blocks (4242424242 failure case) -> seek cover first.
-        assertTrue(FabricWorldPort.preferScreenedCoverOverDistantHome(71.0 * 71.0, true, false));
-        assertTrue(FabricWorldPort.preferScreenedCoverOverDistantHome(71.0 * 71.0, false, true));
-        // Nearby HOME (<= 24 blocks) or no visible close threat / damage keeps HOME as primary retreat anchor.
-        assertFalse(FabricWorldPort.preferScreenedCoverOverDistantHome(12.0 * 12.0, true, true));
-        assertFalse(FabricWorldPort.preferScreenedCoverOverDistantHome(71.0 * 71.0, false, false));
+        // 71 blocks underground below HOME with visible skeleton at 6 blocks (4242424242 failure case) -> seek cover first.
+        assertTrue(FabricWorldPort.preferScreenedCoverOverDistantHome(71.0 * 71.0, 71, true, false));
+        assertTrue(FabricWorldPort.preferScreenedCoverOverDistantHome(20.0 * 20.0, 18, false, true));
+        // Nearby same-level HOME (<= 36 blocks, dy < 12) keeps HOME as primary retreat anchor (GuardMiningRecovery contract).
+        assertFalse(FabricWorldPort.preferScreenedCoverOverDistantHome(24.0 * 24.0, 0, true, true));
+        assertFalse(FabricWorldPort.preferScreenedCoverOverDistantHome(71.0 * 71.0, 71, false, false));
     }
 }

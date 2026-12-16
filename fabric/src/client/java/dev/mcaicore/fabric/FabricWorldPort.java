@@ -797,8 +797,9 @@ public final class FabricWorldPort implements GuardPort {
         if (!hasHostileThreat()) failedHostileRetreats.clear();
     }
 
-    static boolean preferScreenedCoverOverDistantHome(double homeDistSq, boolean hasVisibleCloseThreat, boolean takingDamage) {
-        return homeDistSq > 24.0 * 24.0 && (hasVisibleCloseThreat || takingDamage);
+    static boolean preferScreenedCoverOverDistantHome(double homeDistSq, int verticalGapToHome,
+                                                    boolean hasVisibleCloseThreat, boolean takingDamage) {
+        return (homeDistSq > 36.0 * 36.0 || verticalGapToHome >= 12) && (hasVisibleCloseThreat || takingDamage);
     }
 
     private boolean hasVisibleCloseThreat() {
@@ -872,11 +873,13 @@ public final class FabricWorldPort implements GuardPort {
             }
             boolean stalled = !urgent && hostileRouteLastProgressTick != Long.MIN_VALUE
                     && now - hostileRouteLastProgressTick >= 40;
-            boolean takingExposedDamage = !urgent && hostileRouteStartHealth < Float.MAX_VALUE
+            boolean takingExposedDamage = !urgent && now - routeStarted >= 15
+                    && hostileRouteStartHealth < Float.MAX_VALUE
                     && player.getHealth() < hostileRouteStartHealth - 0.5f
                     && hasVisibleCloseThreat()
                     && guardRouteDestination != null
-                    && player.blockPosition().distSqr(guardRouteDestination) > 16.0 * 16.0;
+                    && (player.blockPosition().distSqr(guardRouteDestination) > 36.0 * 36.0
+                        || Math.abs(guardRouteDestination.getY() - player.blockPosition().getY()) >= 12);
             if (!unsafe && !late && !stalled && !takingExposedDamage && hostileRouteBusy(now)) return;
             recordFailedHostileRetreat(guardRouteDestination, now, unsafe ? 40L : 120L);
             traceThreat("route", unsafe ? "threat_changed" : late ? "deadline"
@@ -908,7 +911,8 @@ public final class FabricWorldPort implements GuardPort {
             nextHostileRetreatProbe = now + 20;
             logObservations();
             double homeDistSq = home != null ? player.blockPosition().distSqr(home) : Double.MAX_VALUE;
-            boolean preferCover = preferScreenedCoverOverDistantHome(homeDistSq, hasVisibleCloseThreat(), false);
+            int verticalGap = home != null ? Math.abs(home.getY() - player.blockPosition().getY()) : Integer.MAX_VALUE;
+            boolean preferCover = preferScreenedCoverOverDistantHome(homeDistSq, verticalGap, hasVisibleCloseThreat(), false);
             BlockPos escape = preferCover ? findHostileEscape(player.blockPosition(), now, true) : null;
             if (escape == null) {
                 escape = selectRetreatAnchor(player.blockPosition(), home, safeAnchor, true,
