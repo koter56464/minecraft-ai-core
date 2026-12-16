@@ -1,134 +1,92 @@
-# HANDOVER.md — Authoritative Handoff Package for Astra / Codex
+# HANDOVER.md — Minecraft AI Core (`research/fundamental-core-architecture`)
 
-> **CRITICAL DIRECTIVE FOR NEXT AGENT (ASTRA / CODEX):**  
-> Continue all core reliability and natural Survival work from **this exact branch and worktree**. Do **NOT** revert to `maintenance/core-reliability` (`b50c24a`), `main`, `develop`, or any pre-reconstruction JAR.
-
----
-
-## 1. Authoritative Branch, Worktree & Provenance
-
-- **Active Experimental Branch:** `research/fundamental-core-architecture`
-- **Active Worktree Path:** `C:\Users\user\.gemini\antigravity\scratch\minecraft-ai-core-fundamental`
-- **Verified Code HEAD (all tests & JAR built from):** `3561ae6e3b9fb84a8737981d3fd840414683e2f0` *(this documentation commit sits directly on top of `3561ae6`, touching only Markdown documentation files — zero bytecode changes)*
-- **Base Control HEAD & Provenance:**
-  - Control baseline: `maintenance/core-reliability` @ `b50c24af5888b72cd318c3f740619927384e48d2` (untouched in `C:\Users\user\.codex\worktrees\core-reliability\minecraft-ai-core`)
-  - Integrated observer branch: `dev/controller-observer` @ `ee36f13` (merged in `31d7ce8a53cf710d663fe4d692fbe4e78c056383`; verified zero production diff vs `reliability/mcaicore-0.4.0-dev.jar`)
-- **Tested Production JAR Path:** `C:\Users\user\.gemini\antigravity\scratch\minecraft-ai-core-fundamental\fabric\build\libs\mcaicore-0.4.0-dev.jar`
-- **Tested Production JAR SHA-256:** `99E51DD717FC191C7A1542CC5743C30BBFF2D5AF979FC6661C7DF1BE18F50E77`
-- **Working Directory State:** Clean (`git status` clean after committing these 13 docs; `main`, `develop`, `maintenance/core-reliability`, and user Modrinth JARs completely untouched; zero stray Java/Gradle processes).
-
-### Commit Chain on `research/fundamental-core-architecture`
-1. `31d7ce8` — `chore(sync): integrate dev/controller-observer (ee36f13) into b50c24a baseline`
-2. `456736f` — `feat(stage-b): add execution contracts, loop-erased trail, logistics policy, crater bounds fix, and comparative experiments`
-3. `403ffe2` — `feat(stage-c): reconstruct execution core, guard regen/threat priority, workstation portability, local stone quarry, reachability filter, origin-catch pickup, and stage-d contract tests`
-4. `2c55086` — `fix(pickup): open 1-high recess when pickup goals degenerate to playerCell`
-5. `9e6cdb9` — `fix(stage-f): pocket escape, vein focus switching, transient table retries, snowy ridge HOME transit, and unseen natural missions`
-6. `5be158a` — `fix(stage-f): guard pocket escape by pickaxe and trapped/underground check; fix null source log`
-7. `0da0c1f` — `fix(stage-f): guard low-health foraging hysteresis, link excavation drops to provenance, unify pocket escape`
-8. `63b2d02` — `fix(pickup): filter playerCell in table reclaim and handle degenerate playerCell drop pickup`
-9. `e07fed6` — `docs(handover): add complete 13-document architecture research and validation suite`
-10. `3561ae6` — `feat(stage-f+): pre-reserve surface sticks before smelting, prefer lower trunk cuts, fix FOREIGN_GOAL_DETECTED arrival race, and equip fallback melee weapons`
-11. *(HEAD)* — `docs(handover): update handover, benchmarks, and regression report for 3561ae6`
-
-### Remaining Experimental / Reference Branches (Read-Only Reference)
-- `maintenance/core-reliability` (`b50c24a`) — untouched control baseline
-- `integration/shadow-playtest` (`5547c26`) — M2/M3 shadow playtest (regression root causes fixed independently in `PostBlastCraterWorld` & `ShadowTerrain`)
-- `research/applied-science` (`d70d993`) — M3 research source
-- `dev/controller-observer` (`ee36f13`) — already merged into `31d7ce8`
-- `main` (`57da5a5`) / `develop` — untouched release/dev branches
+> **Date:** 2026-12-16
+> **Status:** Experimental reconstruction iteration complete (ready for independent Codex validation, including blind seeds). **`RELEASE_ACCEPTANCE` is NOT claimed.**
 
 ---
 
-## 2. Architectural Choice & Rejected Alternatives
+## 1. Exact Version & Artifact Provenance
 
-- **Chosen Architecture (Option A3 — Hybrid Contract-Driven Modular Reconstruction):** Kept the verified control/provenance/planning kernel (`ControlManager`, `CoreEngine`, `ExecutionEpoch`, `InventoryProvenanceGate`, `ResourceDependencyPlanner`, pinned Baritone movement) and reconstructed the unstable execution, survival, logistics, and diagnostic layers around formal contracts (`ExecutionContract`, `LoopErasedTrail`, `ExpeditionLogisticsPolicy`, `WorkstationManager`, `LocalReachabilityFilter`, hysteretic `SurvivalGuard`, exact-kinematics pickup).
-- **Rejected Alternatives:**
-  - *Option A1 (Parameter / retry inflation):* Increased wasted dead-end excavation steps 38x (`190` vs `5`) and failed to solve deadlocks or Baritone no-ops.
-  - *Option A2 (Full clean-slate BT/GOAP + custom physics pathfinder rewrite):* High risk to Section 9 invariants and 446 existing contract tests when Stage A proved the control/provenance kernel was not the root cause.
-
----
-
-## 3. New & Reconstructed Component Contracts
-
-See [EXECUTION_CONTRACTS.md](EXECUTION_CONTRACTS.md) and [ARCHITECTURE_DECISIONS.md](ARCHITECTURE_DECISIONS.md):
-- **`ExecutionContract`**: `LyapunovProgressMonitor`, `FailureCausalChain`, `SuspensionRecoveryClock`.
-- **`LoopErasedTrail`**: 4 m loop-erasing return-trail compression feeding `FabricWorldPort` & `MiningBudget`.
-- **`SurvivalGuard`**: `HOSTILE_THREAT > LOW_HEALTH`, safe-`HOME` eating to `food >= 18`, and `lowHealthForagingPermitted` hysteresis latch breaking the 37-cycle `Guard <-> Food` livelock.
-- **`WorkstationManager` + `ExpeditionLogisticsPolicy`**: `botPlacedTables` reclamation before deep ore descent, fixed `WorldKnowledgeStore` lookup beyond 4.5 m, 3-attempt transient `DRIFTED_DURING_SETTLE` tolerance, underground pocket-escape ascent, and local overburden cobblestone quarry near `HOME`.
-- **`LocalReachabilityFilter`**: Bounded zero-chunk-load 3D BFS rejecting **only** `PROVEN_SEALED_TARGET_POCKET` (never `PROVEN_TRAPPED_PLAYER_POCKET`).
-- **`PickupTerrain.shouldOpenRecessContact` + `originCatchPos`**: Eliminates Baritone `GoalBlock(playerCell)` no-ops across 1-high ore recesses, diamond veins, and reclaimed crafting tables; catches single ledge ore drops within vanilla's 10-tick pickup delay.
-- **`tickExcavation` provenance link**: Links target-matching `stone`/ore breaks to `GatherDrops` so `stoneQuarryMode` preserves strict `InventoryProvenanceGate` attribution.
-- **M2/M3 performance fixes**: `PostBlastCraterWorld` crater-bounds-first (`-98.19%` `isBlastResistant` calls, `p99 = 0.701 ms`) and `ShadowTerrain` packed-`BlockPos` protection cache.
+- **Active Branch:** `research/fundamental-core-architecture`
+- **Worktree Path:** `C:\Users\user\.gemini\antigravity\scratch\minecraft-ai-core-fundamental`
+- **Verified Code Commit (Full SHA):** `651c55af71f33a46d26efe45d2a3646dbfc9459b` (`651c55a`)
+- **Base Commit Prior to This Iteration:** `e50e592c493350f312285a16e13b8a0edc5aa7e4` (`e50e592`)
+- **Codex Audit Reference Ported From:** `research/execution-audit` (`c9a1c7f896215c851285caddb632d747950d5313`, client build `5fc079373e9f0c517c780c498269e6af5d4d2723`) — **read-only, untouched.**
+- **Packaged JAR:** `fabric/build/libs/mcaicore-0.4.0-dev.jar`
+- **JAR SHA-256:** `1888CD35C523EDFD61E7B3A75596EBAEA8E70CD38E779A67D6DE86B711280B23`
+- **Untouched Surfaces:** `main`, `develop`, Codex audit worktree (`C:\Users\user\.codex\worktrees\execution-audit\minecraft-ai-core`), and the user's normal Minecraft profile were **not modified**.
 
 ---
 
-## 4. Confirmed Fixes, Unconfirmed Hypotheses & Known Defects
+## 2. Integrated Changes (Atomic Commit Chain `e50e592..651c55a`)
 
-- **Confirmed Fixes:** RC-01 through RC-13, RC-16, RC-18 (see [ROOT_CAUSE_REGISTRY.md](ROOT_CAUSE_REGISTRY.md)).
-- **Partially Fixed / Boundary Conditions:** RC-14 (snowy ridges fixed; isolated >3-block canopies remain a zero-fall-damage policy boundary), RC-15 (`FoodSurvivalCoordinator` improved; cumulative `MAX_SUSPENDED_TICKS = 2400` remains frozen by `GoalProofContractTest`).
-- **Unconfirmed / Open Items:**
-  - Multi-seed statistical pass rate ($N \ge 20$ unseen seeds) for `RELEASE_ACCEPTANCE` is **not yet measured**; **do not claim `RELEASE_ACCEPTANCE` yet**.
-  - `FOREIGN_GOAL_DETECTED` rare arrival race in `NativeBaritoneNavigator` (`stage-f-batch2b/worker-2`) needs targeted audit.
-- **Known Open Defects:** Full list in [KNOWN_LIMITATIONS.md](KNOWN_LIMITATIONS.md) (top 3: planner pre-reserving sticks/logs before underground descent, cumulative 2400-tick suspension budget across multi-night missions, and multi-mob night combat/shelter at `HOME`).
+### Stage 1 — Ported Verified Audit Fixes & Telemetry (19 commits; `3f3af35` / `5a5509d` intentionally excluded)
+- **Telemetry & Analyzers:** `0119b48` (`53a1593`), `a58a859` (`a370108`), `ebbc661` (`49d7c15`), `6eb73fc` (`bb6d4ce`), `a131692` (`74ed708`), `0259e93` (`c9a1c7f`) — `ExecutionTiming` around `control.runLocked(connectedTick)`, `tools/audit/flight.py`, `tools/audit/bench.py`, `tools/audit/geometry.py`, and holdout fixtures (`AuditControlAGameTest`, `AuditControlBGameTest`).
+- **Confirmed Audit Fixes:** `15a4986` (`cf2b70c`), `58be23e` (`62c1b59`), `9a42497` (`154742c`), `20321de` (`04abd6b`), `d0c2dd8` (`3aea7d9`), `4dc74ea` (`99b4104`), `2256dff` (`b7db47a`), `4bcd6af` (`6337c2c`), `0760629` (`d9f0767`), `d5d44f2` (`e289734`), `5a8892f` (`2d3398e`), `20d5462` (`91640ec`), `1ddb075` (`5fc0793`).
+- **Rejected Experiment Excluded:** `3f3af35` (early partial-route abort) was **not** ported.
 
----
-
-## 5. Summary of Verified Test & Natural Survival Results
-
-- **Unit Tests (`3561ae6`):** **458 passed, 1 skipped, 0 failures** (`core`: 227/228, `research-modules`: 46/46, `fabric`: 185/185).
-- **Stage D Execution Layer (`403ffe2`):** **12 / 12 PASS** (`160.8 s`, including previously broken `DiamondPickaxeFurnaceGameTest`).
-- **Stage E `--preset fast` (`3561ae6`):** **31 / 31 PASS** in a single simultaneous 4-worker run (`290.6 s`, `peakRSS = 6,826 MB`), plus **5-worker stress test 5 / 5 PASS** (`63b2d02`).
-- **Natural Survival (Unseen `ordinary=true` + Known Problematic Seeds + Consistent Baseline):**
-  - `NaturalUnseenFurnaceGameTest` (`1357924680`, `ordinary=true`): **PASS** (`1,678t`, `115.4s`, `tick p99 = 0.436 ms`)
-  - `NaturalUnseenIronPickaxeGameTest` (`9182736451`, `ordinary=true`): **PASS** (`2,452t`, `152.8s`, `tick p99 = 0.319 ms`)
-  - `NaturalUnseenDiamondAGameTest` (`2468013579`, `ordinary=true`): **PASS** (`10,960t`, `593.7s`, `ironPicks=1, diamondPicks=1, COMPLETED_CONFIRMED`, `CALC_FAILED=9, STALLED=0, tick p99 = 0.320 ms`)
-  - **`NaturalValleyStressGameTest` (`7771402`, known problematic seed, `ordinary=true`):** **PASS** (`10,162t`, `560.9s`, `ironPicks=1, diamondPicks=1, COMPLETED_CONFIRMED` at `HOME`, `0` post-smelt wood trips, `0` stalls, `0` pickup rejections, `tick p99 = 0.218 ms`)
-  - `NaturalDiamondPickaxeGameTest` (`5567601237584859178`, consistent): **PASS** (`11,169t`, `589.1s`, `COMPLETED_CONFIRMED`, `tick p99 = 0.277 ms`)
-  - Baseline comparison: **`0 / 8`** natural diamond pickaxe runs on `b50c24a` -> **2 `ordinary=true` diamond pickaxe PASSES** (`2468013579` unseen + `7771402` known problematic) + **`2 / 2` unseen `ordinary=true` furnace/iron-pickaxe PASSES** + **`1 / 1` consistent diamond pickaxe PASS**, with **0 invariant violations** and **0 false successes**.
-- **Game-Thread Compute (`n = 56,550` ticks):** `p50 = 0.058–0.095 ms`, `p95 = 0.124–0.267 ms`, `p99 = 0.218–0.436 ms` (3.4x–6.8x below `1.5 ms` budget).
+### Stage 2 & Stage 3 — Priority Defect Fixes & Profiling (`2bea1fc..651c55a`)
+1. `2bea1fc` — **D10 (P1):** Invalidate `NativeBaritoneNavigator.inspectPath` cache on `WorldKnowledgeStore.protectionRevision()` and `IPath` reference/length changes + unit test.
+2. `f28333d` — **D01 (P0):** Split `ENVIRONMENTAL_RECOVERY_TIMEOUT` into `FOOD_RECOVERY_TIMEOUT[:detail]`, `GUARD_RECOVERY_TIMEOUT:<reason>`, and `ENVIRONMENTAL_RECOVERY_TIMEOUT`; add Guard hostile-retreat destination cooldowns + height/distance stall detection; fence `NativeBaritoneNavigator.clearStateAndCancel` and `FabricBaritonePort.cancelNativeGoal` against aborting active `GUARD` evacuation + unit tests.
+3. `e66db69` — **D02 (P0):** Align local step bounds with global `HOME` radius (`withinStepOrHomeBound` allows inward return), enforce 6-block outbound excavation margin (`withinOutboundExcavationMargin`), seed `returnWaypoints` with `excavationTrail`, add underground staircase ascent fallback (`startExcavation(null, tick, home)`) in `returnHome`, and guard deeper descent return-food reserve + unit test.
+4. `59c6d47` — **D08 (P1):** Separate continuous calculation wait (`calcWaitStartTick`) from active movement progress in `NativeBaritoneNavigator` (eliminating false `PLANNING_TIMEOUT` on long working approaches); add return-anchor cost (`combinedTargetScore`) to ore/vein ranking + unit tests.
+5. `b197468` — **D03 (P1):** Keep `MAX_SAFE_NO_DAMAGE_DROP = 3` untouched; add pre-break 4+ block drop cliff check (`PickupTerrain.maxAdjacentDropDepth` / `requiresFlushStanceOrVerifiedExit`) requiring flush-adjacent stance or verified multi-step exit, plus safe 1-block-per-step `recoverDeepDropStaircase` fallback (or honest `PICKUP_FALL_TOO_DEEP_*` without free fall) + unit test.
+6. `8ccdf82` — **D11 (P2):** Separate `firstCause`, `lastCause`, `primaryCause`, and `terminalCause` in `FailureCausalChain` / `MissionEnded` / `goal_terminal` (clearing step blocker on `STEP_COMPLETED`); inject real Git revision, full commit, and build hash into `mcaicore-build.properties` / `BuildMetadata` / `RunStarted` (removing hardcoded `e77ffc5`) + unit tests.
+7. `c50e005` & `651c55a` — **D07 (P1):** Cap chunk scan budget to `0.5 ms` / `4` chunks per tick, pre-filter `oreCandidates` full raycast to top 32, emit `ExecutionTiming` phase breakdown (`sampleNs`, `guardNs`, `foodNs`, `goalNs`, `scanNs`), and optimize `ClientWorldProtection.inspectHarvestTarget` with per-tick verdict cache, regional entity/BE pre-check, zero-alloc `MutableBlockPos`, and natural non-structure block fast-path; refine `D02` descent return-food check to sprint-floor margin (`food - 6`).
 
 ---
 
-## 6. Evidence & Raw Log Paths
+## 3. Verification Summary (Commit `651c55a`, Zero Class Rebuilds During Client Runs)
 
-All raw Minecraft client logs, `summary.md`, and `FlightJournal` `.jsonl.gz` archives are preserved under:
-`C:\Users\user\.gemini\antigravity\brain\66b23e48-c506-497d-8808-c08e2664ec40\scratch\runs\`
-- `stage-d-exec-403ffe2` (12/12 PASS)
-- `stage-e-fast-403ffe2`, `stage-e-pickup-fix` (4/4 PASS), `stage-e-fast-2c55086`, `stage-e-w0-recheck-2c55086` (31/31 PASS)
-- `stage-f-wave1-2c55086`, `stage-f-diverse-9e6cdb9` (`NaturalUnseenIronPickaxe` PASS), `stage-f-known-a-5be158a`, `stage-f-batch2a-0da0c1f` (`NaturalUnseenFurnace` PASS, `CraftingWorkstation` PASS), `stage-f-batch2b-0da0c1f` (`2026121401` 2/3 diamonds, `2468013579` 3/3 diamonds)
-- `stage-e-fast-3561ae6` (**31 / 31 PASS** in single simultaneous run on `3561ae6`)
-- `stage-f-final-diamond-63b2d02` (`NaturalDiamondPickaxe` PASS, `NaturalUnseenDiamondA` PASS + `FlightJournal` telemetry)
-- `stage-f-woodfix-3561ae6` (`NaturalValleyStress` `7771402` **PASS** + `FlightJournal` telemetry)
-- `exp-5workers-63b2d02` (5/5 PASS 5-worker stress test)
-
----
-
-## 7. Build & Run Instructions
-
-See [REPRODUCTION.md](REPRODUCTION.md) for exact copy-paste PowerShell 5.1 commands.
+- **Unit Tests:** **474 PASS, 1 skipped, 0 errors** (`core`: 229/1/0, `research-modules`: 46/0/0, `fabric`: 199/0/0).
+- **`fast` GameTest (`build/audit-runs/fast-651c55a`):** 30/31 PASS; `worker-0` hit `D12` flake on `SpawnHomeRegressionGameTest` (raw log preserved verbatim, not masked).
+- **Extra 4 Scenarios + `worker-0` Tail (`build/audit-runs/extra-and-w0-651c55a`):** **9/9 PASS** (`AuditWorksite`, `AuditQuarryProof`, `CanopyHome`, `HomeBoundary`, `SpawnHomeRegression`, `GatherMerge`, `PreviewLifecycle`, `ChunkResidency`, `PickupHandoff`).
+- **Isolated Warm-Client `connectedTick` Budget (`<= 1.5 ms` p99):**
+  - `7771402` (`11 099t`, **PASS**): `p50 = 0.2144 ms`, `p95 = 0.5085 ms`, **`p99 = 1.3868 ms`** (`<= 1.5 ms`).
+  - `3241517` (`15 906t`): **`p99 = 1.0319 ms`**.
+  - `4242424242` (`16 223t`): **`p99 = 1.1491 ms`**.
+- **Natural Survival Dev Matrix (`ordinary=true`, Normal, 18 000 ticks, `--workers 1`, `mcaicore.flight=true`):** **1/5 PASS** (`7771402` PASS; see [BENCHMARKS.md](BENCHMARKS.md) and [REGRESSION_REPORT.md](REGRESSION_REPORT.md) for all 5 seeds).
 
 ---
 
-## 8. Recommended Next Actions for Astra / Codex (In Priority Order)
+## 4. Open / Unverified Items (Explicit)
 
-1. **Canopy-descent primitive for isolated >3-block canopies (`2026121401` / `4242424242` / `82719051`):** Safely descend onto verified tree trunks without weakening `CanopyHomeGameTest`.
-2. **Integrate `SuspensionRecoveryClock` (with approved update to `GoalProofContractTest`) + M3 `TacticalSurvivalPlanner` night kiting** to clear `8642097531` (`2400`-tick cumulative suspension cap) and multi-mob night ambushes.
-3. **Run an unseen $N = 20$ seed `ordinary=true` matrix** before evaluating `RELEASE_ACCEPTANCE`.
+1. **Natural Survival win rate (1/5 on dev matrix):**
+   - `3241517`: reached step 18/20 (`ironPicks=1`, `diamonds=2`, `alive=true`), failed with `FOOD_RECOVERY_TIMEOUT:NO_REACHABLE_FOOD`. Needs sustainable underground/late-game food replenishment strategy without violating safety bounds.
+   - `4242424242`: reached step 18/20, died at `Y=46` (`PLAYER_LIFE_CHANGED` / `CANCELLED_BY_GUARD`). Needs root-cause inspection of the fatal combat/fall event in `build/audit-runs/natural-4242424242-651c55a/worker-0/client.log`.
+   - `2026121401`: hit 1200s wall-clock timeout during `Gather 1x coal` with elevated `connectedTick` (`p50 = 3.08 ms`, `p99 = 5.30 ms`). Needs targeted profiling of why forest/coal loop sustained 3–5 ms per tick.
+   - `931625087`: failed early at step 11/20 (`2 952t`) with `INSUFFICIENT_RETURN_FOOD` (`food=14`, 59m from `HOME`) and `p99 = 3.91 ms` (early cobblestone quarry spike).
+2. **Single-tick max spikes (~240–290 ms) during `Gather 3x cobblestone` quarry scan:** Although `p99 <= 1.5 ms` is met on long runs, `orderedQuarryOffsets` still produces 1–2 large spikes on initial quarry scan; time-slicing quarry candidate evaluation across ticks would eliminate these max spikes.
+3. **`D12` (`SpawnHomeRegressionGameTest` precondition flake):** Reproduced in `build/audit-runs/fast-651c55a/worker-0/client.log` (`Expected unassigned canopy spawn with empty inventory`). Passed in `extra-and-w0-651c55a`. Likely ambient item pickup during `waitTicks(24)` before the precondition assertion; left untouched and logged verbatim.
+4. **Unverified surfaces:** New blind seeds (intentionally reserved for Codex), physical OS keyboard/focus tests, remote Paper multiplayer server, and `-Xlog:gc` pause breakdown (GC logging was not added to `run_parallel.py` JVM args in this pass).
 
 ---
 
-## 9. Complete 13-Document Index
+## 5. Build & Run Instructions
 
-1. [ARCHITECTURE_AUDIT.md](ARCHITECTURE_AUDIT.md)
-2. [ARCHITECTURE_MAP.md](ARCHITECTURE_MAP.md)
-3. [ROOT_CAUSE_REGISTRY.md](ROOT_CAUSE_REGISTRY.md)
-4. [ARCHITECTURE_PROPOSALS.md](ARCHITECTURE_PROPOSALS.md)
-5. [ARCHITECTURE_DECISIONS.md](ARCHITECTURE_DECISIONS.md)
-6. [EXECUTION_CONTRACTS.md](EXECUTION_CONTRACTS.md)
-7. [INVARIANTS.md](INVARIANTS.md)
-8. [EXPERIMENTS.md](EXPERIMENTS.md)
-9. [BENCHMARKS.md](BENCHMARKS.md)
-10. [REGRESSION_REPORT.md](REGRESSION_REPORT.md)
-11. [KNOWN_LIMITATIONS.md](KNOWN_LIMITATIONS.md)
-12. [REPRODUCTION.md](REPRODUCTION.md)
-13. [HANDOVER.md](HANDOVER.md)
+```powershell
+$env:JAVA_HOME = 'C:\dev\tools\jdk-25.0.5.1+2'
+$env:Path = "$env:JAVA_HOME\bin;$env:Path"
+$env:PYTHONUTF8 = '1'
+cd C:\Users\user\.gemini\antigravity\scratch\minecraft-ai-core-fundamental
+
+# 1. Unit tests (all 3 modules)
+.\fabric\gradlew.bat -p . test '-Porg.gradle.java.installations.paths=C:\Users\user\Documents\Codex\2026-11-19\v\work\c3-jdk21\jdk-21.0.13.1+2'
+.\fabric\gradlew.bat -p research-modules test '-Porg.gradle.java.installations.paths=C:\Users\user\Documents\Codex\2026-11-19\v\work\c3-jdk21\jdk-21.0.13.1+2'
+.\fabric\gradlew.bat -p fabric test jar gametestClasses
+
+# 2. Fast GameTest suite (31 tests)
+python tools/parallel-gametest/run_parallel.py --preset fast --workers 4 --stagger 3 --offline --out build/audit-runs/fast-run
+
+# 3. Single isolated Natural Survival run with Flight telemetry
+python tools/parallel-gametest/run_parallel.py --workers 1 --skip-build --tests NaturalValleyStressGameTest --jvm-prop mcaicore.flight=true --out build/audit-runs/natural-7771402 --timeout 1200
+```
+
+## 6. Evidence Paths (`651c55a`)
+- `build/audit-runs/fast-651c55a/` (31-test `fast` run + verbatim `D12` log in `worker-0/client.log`)
+- `build/audit-runs/extra-and-w0-651c55a/` (`9/9 PASS`: 4 extras + `worker-0` tail)
+- `build/audit-runs/profile-7771402-651c55a/` (`7771402` **PASS**, isolated warm-client profile `p99 = 1.3868 ms`)
+- `build/audit-runs/natural-3241517-651c55a/` (`3241517` FAIL `FOOD_RECOVERY_TIMEOUT:NO_REACHABLE_FOOD`, `p99 = 1.0319 ms`)
+- `build/audit-runs/natural-2026121401-651c55a/` (`2026121401` TIMEOUT 1200s)
+- `build/audit-runs/natural-4242424242-651c55a/` (`4242424242` FAIL `PLAYER_LIFE_CHANGED`, `p99 = 1.1491 ms`)
+- `build/audit-runs/natural-931625087-651c55a/` (`931625087` FAIL `INSUFFICIENT_RETURN_FOOD`)
