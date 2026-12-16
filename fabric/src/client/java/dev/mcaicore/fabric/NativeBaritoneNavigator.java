@@ -95,7 +95,7 @@ final class NativeBaritoneNavigator {
     private long nextLegId = 1;
     private LegIdentity activeLeg;
     private final MovementWindow movement = new MovementWindow();
-    private final MovementWindow swim = new MovementWindow(180);
+    private final WaterTransit swim = new WaterTransit();
     private final java.util.Map<Point, Long> loopTargets = new java.util.HashMap<>();
     private long movementEpoch = Long.MIN_VALUE;
     private List<Point> activeGoalPoints = List.of();
@@ -125,6 +125,29 @@ final class NativeBaritoneNavigator {
     private int rejectedBounds, rejectedProtection, rejectedUnloaded;
 
     void recordProgress() { movement.clear(); swim.clear(); }
+
+    void observeWater(long epoch, long tick) {
+        if (movementEpoch != epoch) {
+            movementEpoch = epoch;
+            recordProgress();
+            loopTargets.clear();
+        }
+        var p = world.player();
+        if (p != null) swim.sample(tick, world.isPlayerInWater(), p.x(), p.y(), p.z());
+    }
+
+    boolean requestShore(long tick) {
+        if (!swim.needsShore(tick)) return false;
+        if (!activeGoalPoints.isEmpty()) {
+            var p = world.player();
+            var blocked = activeGoalPoints.stream().min(java.util.Comparator.comparingDouble(
+                    point -> toBlockPos(point).distSqr(BlockPos.containing(p.x(), p.y(), p.z())))).orElseThrow();
+            loopTargets.put(blocked, tick + 300);
+        }
+        swim.handled();
+        movement.clear();
+        return true;
+    }
 
     void resetFailures() {
         recordProgress();
@@ -625,11 +648,10 @@ final class NativeBaritoneNavigator {
         // samples and anchor a second window at water entry, excluding the run-up.
         if (!continuousFollow && !activeGoalPoints.isEmpty()) {
             boolean wet = world.isPlayerInWater();
-            if (!wet) swim.clear();
-            boolean loop = movement.loop(tick, player.x(), player.y(), player.z());
-            if (wet) loop |= swim.loop(tick, player.x(), player.y(), player.z());
-            if (loop) {
-                recordProgress();
+            swim.sample(tick, wet, player.x(), player.y(), player.z());
+            if (movement.loop(tick, player.x(), player.y(), player.z()) || swim.looped()) {
+                movement.clear();
+                swim.handled();
                 var path = current == null ? null : current.getPath();
                 BlockPos end = path == null || path.positions().isEmpty() ? playerBlock : path.positions().getLast();
                 Point stuck = activeGoalPoints.stream().min(java.util.Comparator.comparingDouble(

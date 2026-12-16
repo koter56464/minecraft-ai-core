@@ -4,6 +4,31 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 final class MovementWindowTest {
+    @Test void wetSamplesSurviveLongBreaksBetweenRequestsAndLatchUntilConsumed() {
+        var water = new WaterTransit();
+        for (int i = 0; i <= 154; i++) {
+            double a = i * (2 * Math.PI / 155);
+            water.sample(i, true, 1.75 * Math.cos(a), 0, 1.75 * Math.sin(a));
+            if (i % 32 == 0) water.sample(i, true, 1.75 * Math.cos(a), 0, 1.75 * Math.sin(a));
+        }
+        assertTrue(water.looped());
+        assertTrue(water.needsShore(154));
+        water.handled();
+        assertFalse(water.needsShore(155));
+        water.sample(155, false, 0, 0, 0);
+        assertFalse(water.needsShore(300));
+    }
+
+    @Test void longSwimSeeksShoreEvenWithoutLoopButNewEpochDoesNotInheritIt() {
+        var water = new WaterTransit();
+        for (int i = 0; i <= 140; i++) water.sample(i, true, i * .15, 2, 0);
+        assertFalse(water.looped());
+        assertTrue(water.needsShore(140));
+        water.clear();
+        water.sample(141, true, 22, 2, 0);
+        assertFalse(water.needsShore(141));
+    }
+
     @Test void slowWaterLoopDuringReplanningIsMeasuredFromEntry() {
         var water = new MovementWindow(180);
         var crossing = new MovementWindow(180);

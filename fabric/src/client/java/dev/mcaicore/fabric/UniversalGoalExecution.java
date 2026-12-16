@@ -1240,6 +1240,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
             stepOwner = token;
             if (gatherSource != null) resumeGather(tick);
         }
+        nativeNav.observeWater(token.controlEpoch(), tick);
         rememberTravel();
         return switch (step.kind()) {
             case GATHER_BLOCK -> tickGather(step, tick);
@@ -1505,6 +1506,19 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
                 return tickScaffoldReturn(tick);
             }
             activeDescentPlan = null;
+        }
+        // Preserve pickup, receipt and committed-cut ownership. Abort only free transit.
+        if (!breaking && targetBlock == null && activeDescentPlan == null && routedDrop == null
+                && drops.pendingDrops.isEmpty() && excavationLanding == null && hurdlePlan == null
+                && reclaimTableTarget == null && client.player.isInWater()
+                && (!nativeNav.isActive() || explorationLegActive || !oreApproaches.isEmpty())
+                && nativeNav.requestShore(tick)) {
+            if (nativeNav.isActive()) nativeNav.cancelSafe("WATER_EXIT");
+            explorationLegActive = false;
+            for (BlockPos approach : oreApproaches) defer(approach, tick, false);
+            oreApproaches = List.of();
+            failedLocalRoutes++;
+            if (approachDryExcavationStart(client.player.blockPosition(), tick)) return StepTickResult.RUNNING;
         }
         // A ray seen from the departure edge can disappear as the player settles.
         // Finish the local excavation step and record the return trail before mining.

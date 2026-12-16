@@ -1,0 +1,35 @@
+package dev.mcaicore.fabric;
+
+/** One continuous observation per owned tick, even between Baritone requests. */
+final class WaterTransit {
+    private final MovementWindow path = new MovementWindow(180);
+    private long entered = -1;
+    private long last = -1;
+    private long retry;
+    private boolean loop;
+
+    void clear() {
+        entered = last = -1;
+        loop = false;
+        retry = 0;
+        path.clear();
+    }
+
+    void sample(long tick, boolean wet, double x, double y, double z) {
+        if (!wet || tick < last || tick - last > 1) clear();
+        if (!wet || last == tick) return;
+        last = tick;
+        if (entered < 0) entered = tick;
+        loop |= path.loop(tick, x, y, z);
+    }
+
+    boolean looped() { return loop; }
+
+    boolean needsShore(long tick) {
+        if (entered < 0 || tick < retry || (!loop && tick - entered < 140)) return false;
+        retry = tick + 60;
+        return true;
+    }
+
+    void handled() { loop = false; path.clear(); }
+}
