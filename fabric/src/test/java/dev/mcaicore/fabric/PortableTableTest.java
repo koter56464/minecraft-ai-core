@@ -5,6 +5,15 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 final class PortableTableTest {
+    @Test void stationsNeverBlockTheOnlyWayOutOfANarrowGallery() {
+        var site = net.minecraft.core.BlockPos.ZERO;
+        var floors = java.util.Set.of(site.below());
+        assertTrue(WorkstationManager.blocksPassage(site, floors, p -> p.getZ() == 0));
+        assertTrue(WorkstationManager.blocksPassage(site.above(), floors, p -> false));
+        assertFalse(WorkstationManager.blocksPassage(site, floors, p -> true));
+        assertFalse(WorkstationManager.blocksPassage(site.north(), floors, p -> false));
+    }
+
     @Test void packBeforeLongStoneSearchButNeverDisplaceInventoryOrTakeDuplicates() {
         assertTrue(UniversalGoalExecution.packTable(ToolTier.WOOD, 32, false, 0, true));
         assertTrue(UniversalGoalExecution.packTable(ToolTier.STONE, 12, true, 0, true));

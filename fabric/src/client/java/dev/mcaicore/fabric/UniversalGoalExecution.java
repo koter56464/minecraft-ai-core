@@ -299,7 +299,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         this.knowledge = knowledge;
         this.crafting = new ClientCraftingExecutor(client, log);
         this.smelting = new ClientSmeltingExecutor(client, crafting, log);
-        this.workstations = new WorkstationManager(client, world, protection, knowledge, crafting, configSupplier, log);
+        this.workstations = new WorkstationManager(client, world, protection, knowledge, crafting, configSupplier, log, this::openAlcove);
         this.tokenSupplier = tokenSupplier;
         this.configSupplier = Objects.requireNonNull(configSupplier, "configSupplier");
         this.log = Objects.requireNonNull(log, "log");
@@ -1273,6 +1273,8 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         this.stepInitialItemCount = step.outputItem() == null ? 0 : world.inventoryCount(step.outputItem());
         var token = tokenSupplier.get();
         workstations.onBeginStep(token);
+        cuttingAlcove = false;
+        alcoveAttempts = 0;
         nativeNav.resetFailures();
         this.blockCooldowns.clear();
         rejectedBoundary = null;
@@ -1435,6 +1437,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
             crafting.stop();
             smelting.stop();
             workstations.onStop();
+            cuttingAlcove = false;
             lastStepFooting = null;
             rejoinStarted = -1;
             stepOwner = null;
@@ -2733,6 +2736,10 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
             }
             return StepTickResult.RUNNING;
         }
+        if (cuttingAlcove) {
+            finishExcavationLeg(null);
+            return StepTickResult.RUNNING;
+        }
         // The cut itself may supply a block. Never count it before observing inventory.
         if (deepDrop != null) {
             if (clearedAt < 0) clearedAt = tick;
@@ -2761,6 +2768,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
     }
 
     private void finishExcavationLeg(ItemRecipe.GatherSource source) {
+        cuttingAlcove = false;
         stopBreaking();
         deepDrop = null;
         excavationLanding = null;
@@ -3041,6 +3049,36 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         return list;
     }
 
+    private boolean cuttingAlcove;
+    private int alcoveAttempts;
+
+    // A single, visible side-wall cut can provide a workstation site while
+    // preserving the only walkable corridor. Never mine the floor or a station.
+    private boolean openAlcove(long tick) {
+        var player = client.player;
+        if (alcoveAttempts >= 2 || stairHistory.isEmpty() || breaking || stepOwner == null || !stepOwner.equals(tokenSupplier.get())
+                || !player.onGround() || player.isInWater() || !world.hasUsablePickaxe()
+                || nativeNav.isActive() || world.isGuiOpen() || !client.isWindowActive()
+                || world.isManualInputDown() || client.level.canSeeSky(player.blockPosition())) return false;
+        for (var side : Direction.Plane.HORIZONTAL) {
+            var site = player.blockPosition().relative(side);
+            if (!ExecutionBounds.contains(world.recordedHome(), site)
+                    || travelledFloors.contains(site.below()) || travelledFloors.contains(site.below(2))
+                    || !homeTravelAllowed(site) || world.validateHomeGround(site, true) != null
+                    || !world.miningAllowed(site) || !excavationCellSafe(site)
+                    || protection.previewHarvestTarget(site.below(), true).protectedCell()
+                    || world.miningHit(site) == null) continue;
+            alcoveAttempts++;
+            cuttingAlcove = true;
+            excavationBlock = null;
+            excavationDeparture = null;
+            excavationLanding = site;
+            excavationClearance = List.of(site);
+            return true;
+        }
+        return false;
+    }
+
     private StepTickResult ensureCraftingTable(long tick) {
         if (excavationLanding != null) return tickExcavation(null, tick);
         return workstations.ensureCraftingTable(tick, stepInitialItemCount, nativeNav, blockCooldowns,
@@ -3051,6 +3089,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
     }
 
     private StepTickResult tickEnsureWorkstation(Block block, String itemId, long tick) {
+        if (cuttingAlcove && excavationLanding != null) return tickExcavation(null, tick);
         return workstations.tickEnsureWorkstation(block, itemId, tick, stepInitialItemCount, nativeNav,
                 blockCooldowns, travelledFloors, reversedTrailWaypoints(), () -> originAnchor = null,
                 wp -> startHomeLeg("GOAL_FIND_WORKSTATION_SITE", wp, tick));

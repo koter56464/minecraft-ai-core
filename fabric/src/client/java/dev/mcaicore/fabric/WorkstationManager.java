@@ -66,6 +66,7 @@ final class WorkstationManager {
     private BlockPos pendingPlacement;
     private long placementSentTick;
     private int placeAttempts;
+    private final java.util.function.LongPredicate openAlcove;
     private final Set<BlockPos> unreachableTables = new HashSet<>();
     private final Map<BlockPos, Integer> transientTableFailures = new HashMap<>();
     private final Set<BlockPos> triedPlacementWaypoints = new HashSet<>();
@@ -78,7 +79,8 @@ final class WorkstationManager {
             WorldKnowledgeStore knowledge,
             ClientCraftingExecutor crafting,
             Supplier<AiCoreConfig> configSupplier,
-            Logger log) {
+            Logger log, java.util.function.LongPredicate openAlcove) {
+        this.openAlcove = Objects.requireNonNull(openAlcove);
         this.client = Objects.requireNonNull(client, "client");
         this.world = Objects.requireNonNull(world, "world");
         this.protection = Objects.requireNonNull(protection, "protection");
@@ -411,6 +413,7 @@ final class WorkstationManager {
         if (client.player.containerMenu != client.player.inventoryMenu) return StepTickResult.RUNNING;
         BlockPos placePos = findSafePlacementCell(tick, blockCooldowns, travelledFloors);
         if (placePos == null) {
+            if (openAlcove.test(tick)) return StepTickResult.RUNNING;
             clearOriginAnchor.run();
             BlockPos player = client.player.blockPosition();
             // The trail can be empty, sparse, or on the other side of a one-way drop.
@@ -485,14 +488,25 @@ final class WorkstationManager {
                 });
     }
 
+    static boolean blocksPassage(BlockPos site, Set<BlockPos> floors, Predicate<BlockPos> open) {
+        if (!floors.contains(site.below()) && !floors.contains(site.below(2))) return false;
+        // A travelled cell needs a walkable bypass on at least one side.
+        for (Direction side : Direction.Plane.HORIZONTAL) {
+            var next = site.relative(side);
+            var turn = side.getClockWise();
+            if (open.test(next) && open.test(next.relative(turn)) && open.test(next.relative(turn.getOpposite())))
+                return false;
+        }
+        return true;
+    }
+
     BlockPos findSafePlacementCell(
             long currentTick,
             FailureCooldownMap<BlockPos> blockCooldowns,
             Set<BlockPos> travelledFloors) {
         BlockPos origin = client.player.blockPosition();
         boolean protect = configSupplier.get().protectStructures();
-        // Pass 0 respects non-travelled floors; Pass 1 allows placing beside feet inside narrow 1x2 tunnels
-        // (provided it does not intersect player AABB) so subterranean iron/diamond crafting never fails!
+        // Prefer untravelled floors. Never seal a narrow return corridor on fallback.
         for (int pass = 0; pass < 2; pass++) {
             for (int r = 1; r <= 3; r++) {
                 for (int dx = -r; dx <= r; dx++) {
@@ -512,7 +526,11 @@ final class WorkstationManager {
                             if (!ExecutionBounds.contains(world.recordedHome(), cell)
                                     || protection.inspectHarvestTarget(cell, protect).protectedCell()) continue;
                             if (client.player.getBoundingBox().intersects(new AABB(cell))) continue;
-                            if (placementHit(cell) == null) continue;
+                            if (placementHit(cell) == null || protection.inspectHarvestTarget(cell.below(), protect).protectedCell()
+                                    || (pass == 1 && blocksPassage(cell, travelledFloors,
+                                        q -> isLoaded(q) && ExecutionBounds.contains(world.recordedHome(), q)
+                                                && !protection.isProtectedForTravel(q)
+                                                && PickupTerrain.dryStandable(client, toPoint(q))))) continue;
                             return cell.immutable();
                         }
                     }
