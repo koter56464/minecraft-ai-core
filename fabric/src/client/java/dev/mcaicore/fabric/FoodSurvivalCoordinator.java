@@ -55,7 +55,8 @@ final class FoodSurvivalCoordinator {
     private final Supplier<AiCoreConfig> configSupplier;
     private final BooleanSupplier canInterruptActiveMission;
     private final Runnable onTaskAccepted;
-    private boolean departureExploration;
+    private int travelReserve;
+    private long nextTravelSupplyCheck;
     private final IntSupplier minReserveSupplier;
     private final IntSupplier targetReserveSupplier;
     private final Logger log;
@@ -206,15 +207,23 @@ final class FoodSurvivalCoordinator {
         // The mission publishes this only between steps, after HOME is known.
         // Leave ordinary hunger, explicit minimums and short tasks unchanged.
         int requested = universalGoal == null ? 0 : universalGoal.departureReserve();
-        if (requested == 0 || !universalGoal.suspended()) departureExploration = false;
+        if (universalGoal == null || !universalGoal.suspended()) travelReserve = 0;
+        if (requested == 0 && universalGoal != null) {
+            if (travelReserve > 0) requested = travelReserve;
+            else if (clientTick >= nextTravelSupplyCheck && universalGoal.onSurfaceSearch()
+                    && port.cleanFoodScore() == 0) {
+                nextTravelSupplyCheck = clientTick + 120;
+                requested = 14;
+            }
+        }
         boolean localSupply = requested > 0 && minReserve == 0
                 && port.foodLevel() > cfg.autoEatFoodThreshold()
                 && port.health() > cfg.lowHealthRetreatThreshold() + 4
                 && (universalGoal.suspended() || (universalGoal.owns(snapshot)
                     && snapshot.inputReady() && !snapshot.paused() && !snapshot.threatPresent()
                     && !snapshot.manualMovementActive() && !policy.isInCooldown(clientTick)
-                    && (port.hasLocalSupply(clientTick, requested)
-                        || (departureExploration = allowSupplySearch(requested, port.cleanFoodScore(), port.foodLevel())))));
+                    && port.hasLocalSupply(clientTick, requested)));
+        if (localSupply && universalGoal.departureReserve() == 0) travelReserve = requested;
         if (localSupply) minReserve = targetReserve = requested;
         this.lastTargetReserve = Math.max(1, targetReserve);
 
@@ -240,7 +249,7 @@ final class FoodSurvivalCoordinator {
                 "lowHealth", reading.lowHealthThreshold(), "latched", decision.needsFoodLatched(),
                 "cooldown", decision.inCooldown(), "branch", decision.shouldAcquire(), "reason", decision.reason());
 
-        port.localSupplyOnly(localSupply && !departureExploration);
+        port.localSupplyOnly(localSupply);
         if (phase == Phase.SUSPENDED) {
             tickSuspended(snapshot, decision, clientTick, targetReserve);
             return;
@@ -313,12 +322,6 @@ final class FoodSurvivalCoordinator {
         if (clearSince < 0) clearSince = now;
         if (now - clearSince < RECOVERY_CLEAR_TICKS) return;
         tryStartLease(snapshot, clientTick, "RESUME_" + decision.reason());
-    }
-
-    static boolean allowSupplySearch(int requested, int clean, int food) {
-        // At most the existing 600 tick FOOD subtask. No repeated search after
-        // exhaustion and no reduction of the exit reserve or sprint floor.
-        return requested >= 14 && clean == 0 && food >= 16;
     }
 
     private void tickAcquiring(StatusSnapshot snapshot, FoodChainPolicy.Decision decision,

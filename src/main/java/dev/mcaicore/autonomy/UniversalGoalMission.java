@@ -80,6 +80,7 @@ public final class UniversalGoalMission {
         Map<String, Integer> inventorySnapshot();
         default Map<String, Integer> planningInventorySnapshot() { return inventorySnapshot(); }
         default void beginMission() { }
+        default boolean surfaceSearch() { return false; }
         default MiningBudget miningBudget(PlanStep step, int radius) { return null; }
         /** Pure read-only hint preparation while mission is suspended (never mutates inputs/slots/nav). */
         default void preplanWhileSuspended(PlanStep step, long tick) { }
@@ -121,6 +122,13 @@ public final class UniversalGoalMission {
 
     private int departureReserve;
     public StepPreparation upcomingStep() { return upcoming; }
+    public boolean onSurfaceSearch() {
+        return phase == Phase.EXECUTING && stepStarted && stepIndex < steps.size()
+                && steps.get(stepIndex).gatherSource() != null
+                && steps.get(stepIndex).gatherSource().requiredPickaxeTier().satisfies(ItemRecipe.ToolTier.STONE)
+                && actuator.surfaceSearch();
+    }
+
     public int departureReserve() { return active() && !stepStarted ? departureReserve : 0; }
     private boolean homeInitialized;
     private UUID missionId;

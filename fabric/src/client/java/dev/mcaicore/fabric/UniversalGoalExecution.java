@@ -423,6 +423,19 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         return usable;
     }
 
+    static boolean canResupplyOnRoute(int climb, boolean moving, boolean busy) {
+        return moving && !busy && climb <= 16;
+    }
+
+    @Override public boolean surfaceSearch() {
+        BlockPos home = world.recordedHome();
+        return home != null && client.player != null && client.player.onGround() && !client.player.isInWater()
+                && canResupplyOnRoute(home.getY() - client.player.getBlockY(),
+                    nativeNav.isActive() && (explorationLegActive || !oreApproaches.isEmpty()),
+                    breaking || activeDescentPlan != null || excavationLanding != null
+                            || routedDrop != null || !drops.pendingDrops.isEmpty());
+    }
+
     @Override public MiningBudget miningBudget(PlanStep step, int radius) {
         var tier = step.gatherSource().requiredPickaxeTier();
         int all = 0, qualified = 0;

@@ -4,10 +4,10 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 final class DepartureSupplyTest {
-    @Test void boundedSearchOnlyForUnstockedLongTripsWithMargin() {
-        assertTrue(FoodSurvivalCoordinator.allowSupplySearch(14, 0, 20));
-        assertFalse(FoodSurvivalCoordinator.allowSupplySearch(14, 0, 13));
-        assertFalse(FoodSurvivalCoordinator.allowSupplySearch(3, 0, 20));
-        assertFalse(FoodSurvivalCoordinator.allowSupplySearch(14, 8, 20));
+    @Test void noSpeculativeExcursionsFromStationOrUnderground() {
+        assertTrue(UniversalGoalExecution.canResupplyOnRoute(4, true, false));
+        assertFalse(UniversalGoalExecution.canResupplyOnRoute(4, false, false));
+        assertFalse(UniversalGoalExecution.canResupplyOnRoute(4, true, true));
+        assertFalse(UniversalGoalExecution.canResupplyOnRoute(24, true, false));
     }
 }
