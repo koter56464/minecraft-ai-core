@@ -11,7 +11,7 @@ import net.minecraft.client.gui.screens.worldselection.WorldCreationUiState;
 public final class SpawnHomeRegressionGameTest implements FabricClientGameTest {
     @Override public void runTest(ClientGameTestContext ctx) {
         var core = GameplayTestSupport.core();
-        var start = new BlockPos(-9,95,8);
+        var observed = new BlockPos(-9,95,8);
         try (var world = ctx.worldBuilder().setUseConsistentSettings(false).adjustSettings(s -> {
             s.setWorldType(s.getNormalPresetList().stream()
                     .filter(e -> e.preset()!=null && e.preset().is(WorldPresets.NORMAL)).findFirst().orElseThrow());
@@ -22,11 +22,25 @@ public final class SpawnHomeRegressionGameTest implements FabricClientGameTest {
         }).create()) {
             GameplayTestSupport.ready(ctx,world,core);
             world.getConnection().waitForChunksDownload();
-            world.getServer().runCommand("tp @p -8.5 95 8.5");
-            ctx.waitFor(c -> start.equals(c.player.blockPosition()) && c.player.onGround(),160);
+            // Some generator versions place air at the recorded coordinates. Select the
+            // closest actual canopy, without inspecting exits or changing terrain.
+            var start = world.getServer().computeOnServer(s -> {
+                var level = s.overworld();
+                return BlockPos.betweenClosedStream(observed.offset(-8,-8,-8), observed.offset(8,8,8))
+                        .filter(p -> level.getBlockState(p.below()).is(net.minecraft.tags.BlockTags.LEAVES)
+                                && level.isEmptyBlock(p) && level.isEmptyBlock(p.above()))
+                        .map(BlockPos::immutable)
+                        .min(java.util.Comparator.comparingDouble(p -> p.distSqr(observed)))
+                        .orElseThrow(() -> new AssertionError("Missing natural canopy near " + observed));
+            });
+            System.out.println("SPAWN_HOME_FIXTURE observed=" + observed + " canopy=" + start);
+            world.getServer().runCommand("tp @p " + (start.getX()+0.5) + " " + start.getY() + " " + (start.getZ()+0.5));
+            ctx.waitFor(c -> start.equals(c.player.blockPosition()) && c.player.onGround()
+                    && c.level.getBlockState(start.below()).is(net.minecraft.tags.BlockTags.LEAVES),160);
             ctx.waitTicks(24);
             ctx.runOnClient(c -> {
-                if (!c.level.getBlockState(start.below()).is(net.minecraft.tags.BlockTags.LEAVES)
+                if (!start.equals(c.player.blockPosition()) || !c.player.onGround()
+                        || !c.level.getBlockState(start.below()).is(net.minecraft.tags.BlockTags.LEAVES)
                         || !c.player.getInventory().isEmpty() || core.recordedMissionHome() != null)
                     throw new AssertionError("Expected unassigned canopy spawn with empty inventory: floor="
                             + c.level.getBlockState(start.below()) + " empty=" + c.player.getInventory().isEmpty()
