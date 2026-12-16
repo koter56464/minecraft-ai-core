@@ -1,10 +1,13 @@
 package dev.mcaicore.fabric;
 
+import java.util.List;
 import net.minecraft.core.BlockPos;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 final class FabricGuardRetreatTest {
     private static final BlockPos PLAYER = new BlockPos(66, 72, 644);
@@ -22,5 +25,54 @@ final class FabricGuardRetreatTest {
                 remembered, true, remembered::equals));
         assertNull(FabricWorldPort.selectRetreatAnchor(PLAYER, PLAYER,
                 remembered, true, position -> false));
+    }
+
+    @Test
+    void waterGuardPrefersDryShoreAndDetectsWaterStuck() {
+        assertTrue(FabricWorldPort.shouldPreferDryShoreInWater(true, true));
+        assertFalse(FabricWorldPort.shouldPreferDryShoreInWater(false, true));
+        assertFalse(FabricWorldPort.shouldPreferDryShoreInWater(true, false));
+
+        assertFalse(FabricWorldPort.isWaterStuck(34));
+        assertTrue(FabricWorldPort.isWaterStuck(35));
+    }
+
+    @Test
+    void rangedTacticalCoverAndNarrowCaveSealRespectPlacementPolicy() {
+        assertTrue(FabricWorldPort.isRangedHostile("minecraft:skeleton"));
+        assertTrue(FabricWorldPort.isRangedHostile("minecraft:stray"));
+        assertFalse(FabricWorldPort.isRangedHostile("minecraft:zombie"));
+
+        assertTrue(FabricWorldPort.shouldDeployTacticalCover(true, 64.0, false, false, 0));
+        assertTrue(FabricWorldPort.shouldDeployTacticalCover(true, 64.0, true, true, 2));
+        assertFalse(FabricWorldPort.shouldDeployTacticalCover(true, 4.0, true, false, 20));
+        assertFalse(FabricWorldPort.shouldDeployTacticalCover(false, 64.0, true, false, 20));
+
+        // Skeleton to the east (+X): selects 1-block cover at PLAYER.east() and PLAYER.east().above()
+        List<BlockPos> cover = FabricWorldPort.selectTacticalCoverCells(
+                PLAYER, PLAYER.getX() + 8.5, PLAYER.getY(), PLAYER.getZ() + 0.5, pos -> true);
+        assertEquals(List.of(PLAYER.east(), PLAYER.east().above()), cover);
+
+        // Protected cells must not be selected
+        List<BlockPos> denied = FabricWorldPort.selectTacticalCoverCells(
+                PLAYER, PLAYER.getX() + 8.5, PLAYER.getY(), PLAYER.getZ() + 0.5, pos -> false);
+        assertTrue(denied.isEmpty());
+
+        // Narrow east-west cave corridor (walls on north and south of sealBase = PLAYER.east(2))
+        BlockPos sealBase = PLAYER.east(2);
+        List<BlockPos> seal = FabricWorldPort.selectCaveSealCells(
+                PLAYER, PLAYER.getX() + 8.5, PLAYER.getY(), PLAYER.getZ() + 0.5,
+                true, 64.0,
+                pos -> pos.equals(sealBase.north()) || pos.equals(sealBase.south()),
+                pos -> true);
+        assertEquals(List.of(sealBase, sealBase.above()), seal);
+
+        // Open sky or open cavern without narrow walls must not seal
+        assertTrue(FabricWorldPort.selectCaveSealCells(
+                PLAYER, PLAYER.getX() + 8.5, PLAYER.getY(), PLAYER.getZ() + 0.5,
+                false, 64.0, pos -> true, pos -> true).isEmpty());
+        assertTrue(FabricWorldPort.selectCaveSealCells(
+                PLAYER, PLAYER.getX() + 8.5, PLAYER.getY(), PLAYER.getZ() + 0.5,
+                true, 64.0, pos -> false, pos -> true).isEmpty());
     }
 }

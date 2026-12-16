@@ -1019,7 +1019,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
             }
             exploredChunks.add(chunk);
             if (goals.isEmpty()) continue;
-            var reach = LocalReachabilityFilter.classify(client, player, goals, true,
+            var reach = LocalReachabilityFilter.classify(client, player, goals, client.player.isInWater(),
                     pos -> ExecutionBounds.contains(home, pos), protection::isProtectedForTravel);
             if (reach == LocalReachabilityFilter.Verdict.PROVEN_SEALED_TARGET_POCKET) continue;
             originAnchor = null;
@@ -2791,7 +2791,8 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         if (oreCandidates.size() > 32) {
             oreCandidates.sort(Comparator.comparingDouble(pos -> {
                 if (blockCooldowns.isOnCooldown(pos, tick)) return 1_000_000.0 + player.distSqr(pos);
-                return combinedTargetScore(Math.sqrt(player.distSqr(pos)), pos, returnAnchor);
+                double waterPenalty = isWaterAdjacent(pos) ? 80.0 : 0.0;
+                return combinedTargetScore(Math.sqrt(player.distSqr(pos)) + waterPenalty, pos, returnAnchor);
             }));
         }
         int rankLimit = Math.min(oreCandidates.size(), 32);
@@ -2799,6 +2800,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         oreCandidates.subList(0, rankLimit).sort(Comparator.comparingDouble(pos -> {
             if (blockCooldowns.isOnCooldown(pos, tick)) return 1_000_000.0 + player.distSqr(pos);
             double base = costCache.computeIfAbsent(pos, p -> evaluateBlockCost(p, source, false, tick)).total();
+            if (isWaterAdjacent(pos)) base += 80.0;
             return combinedTargetScore(base, pos, returnAnchor);
         }));
         var goals = new java.util.LinkedHashSet<Point>();
@@ -2866,6 +2868,19 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
                 return true;
             }
             List<Point> approaches = approachCellsFor(pos);
+            if (!approaches.isEmpty()) {
+                List<Point> dryApproaches = approaches.stream()
+                        .filter(p -> client.level.getFluidState(blockPos(p)).isEmpty())
+                        .toList();
+                if (!dryApproaches.isEmpty()) {
+                    approaches = dryApproaches;
+                } else if (!oreCandidates.isEmpty() || !ores.isEmpty()) {
+                    // Defer water-only approach targets when dry alternatives remain.
+                    defer(pos, tick, false);
+                    if (diag != null && diag.size() < 5) diag.add(new CandidateEval(pos.toShortString(), costCache.get(pos), "WATER_ONLY_APPROACH"));
+                    continue;
+                }
+            }
             if (approaches.isEmpty()) {
                 // A missing stand cell is not a failed route. A permitted vein can
                 // still be opened by the bounded, supported excavation fallback.
@@ -2873,7 +2888,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
                 if (diag != null && diag.size() < 5) diag.add(new CandidateEval(pos.toShortString(), costCache.get(pos), "NO_APPROACH_CELL"));
                 continue;
             }
-            var reachVerdict = LocalReachabilityFilter.classify(client, player, approaches, true,
+            var reachVerdict = LocalReachabilityFilter.classify(client, player, approaches, client.player.isInWater(),
                     cell -> ExecutionBounds.contains(world.recordedHome(), cell),
                     protection::isProtectedForTravel);
             // Filter ONLY targets proven sealed in their own closed pocket; never discard all 300+
@@ -2943,6 +2958,16 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
             }
         }
         return !oreCandidates.isEmpty();
+    }
+
+    private boolean isWaterAdjacent(BlockPos pos) {
+        for (Direction side : Direction.values()) {
+            BlockPos neighbor = pos.relative(side);
+            if (isLoaded(neighbor) && client.level.getFluidState(neighbor).is(net.minecraft.tags.FluidTags.WATER)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private boolean hasDryExposure(BlockPos pos) {
@@ -3753,6 +3778,11 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         @Override
         public boolean isChunkLoaded(BlockPos pos) {
             return isLoaded(pos);
+        }
+
+        @Override
+        public boolean isPlayerInWater() {
+            return client.player != null && client.player.isInWater();
         }
 
         @Override

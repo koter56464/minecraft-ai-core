@@ -47,6 +47,7 @@ import net.minecraft.world.entity.monster.Enemy;
 import net.minecraft.world.inventory.ContainerInput;
 import net.minecraft.world.inventory.InventoryMenu;
 import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.Items;
 import net.minecraft.world.item.component.Consumable;
 import net.minecraft.world.item.consume_effects.ApplyStatusEffectsConsumeEffect;
 import net.minecraft.world.food.FoodProperties;
@@ -119,6 +120,13 @@ public final class FabricWorldPort implements GuardPort {
     private Runnable onCancelNativeNav = () -> { };
     private Runnable onGuardReleased = () -> { };
     private BooleanSupplier acquireGuardRouteScope = () -> false;
+    private Predicate<Boolean> acquireGuardRouteScopeWithSwim = allowSwim -> acquireGuardRouteScope.getAsBoolean();
+    private ClientWorldProtection protection;
+    private int inWaterTicks;
+    private boolean shieldGuardActive;
+    private long shieldUntilTick;
+    private long nextTacticalPlaceTick;
+    private long nextCaveSealTick;
 
     public FabricWorldPort(Minecraft client, IBaritone baritone, BaritonePauseProcess pause) {
         this(client, baritone, pause, () -> AiCoreConfig.defaults().withBackgroundAutonomy(false).withOpenScreenAutonomy(false));
@@ -146,6 +154,15 @@ public final class FabricWorldPort implements GuardPort {
 
     void onGuardRouteScope(BooleanSupplier acquire) {
         acquireGuardRouteScope = acquire;
+        acquireGuardRouteScopeWithSwim = allowSwim -> acquire.getAsBoolean();
+    }
+
+    void onGuardRouteScope(Predicate<Boolean> acquire) {
+        acquireGuardRouteScopeWithSwim = acquire != null ? acquire : allowSwim -> false;
+    }
+
+    void configureProtection(ClientWorldProtection protection) {
+        this.protection = protection;
     }
 
     /** Called on disconnect and every level transition, even when reusing CoreEngine. */
@@ -195,6 +212,10 @@ public final class FabricWorldPort implements GuardPort {
         lastFoodAtEatTimeout = -1;
         loggedNegativeAir = false;
         returnRequested = false;
+        inWaterTicks = 0;
+        nextTacticalPlaceTick = 0;
+        nextCaveSealTick = 0;
+        releaseShieldGuard();
     }
 
     /** Called ONLY by local UI/key handler. Not exposed on the AI bridge. */
@@ -260,8 +281,14 @@ public final class FabricWorldPort implements GuardPort {
     /** Called once BEFORE GuardV1.readSafety(), never as part of the sensor. */
     public void onConnectedTick() {
         completeLocalReturnIfAtHome();
+        if (client.player != null && client.player.isInWater()) {
+            inWaterTicks++;
+        } else {
+            inWaterTicks = 0;
+        }
         if (isPlayerDeadOrRespawned() || (isGuiOpen() && !isAutonomousScreen()) || isManualInputDown()) {
             releaseSwimUpOverride();
+            releaseShieldGuard();
         }
         lastSeenPlayer = client.player;
     }
@@ -527,6 +554,7 @@ public final class FabricWorldPort implements GuardPort {
     @Override public void stopTaskMovement() {
         onCancelNativeNav.run();
         releaseSwimUpOverride();
+        releaseShieldGuard();
         long call3 = Flight.attempt("FabricWorldPort.setPaused", "paused", false);
         pause.setPaused(false);
         Flight.returned("FabricWorldPort.setPaused", call3);
@@ -546,6 +574,7 @@ public final class FabricWorldPort implements GuardPort {
 
     @Override public void resumeOrReplanTaskMovement() {
         releaseSwimUpOverride();
+        releaseShieldGuard();
         releaseFoodUseKey();
         long call5 = Flight.attempt("FabricWorldPort.setPaused", "paused", false);
         pause.setPaused(false);
@@ -786,6 +815,7 @@ public final class FabricWorldPort implements GuardPort {
             traceThreat("recovery", reason + " route=" + guardRouteIssued);
         }
         releaseEmergencyStep();
+        releaseShieldGuard();
         emergencyLane = null;
         nextLaneProbe = nextHostileRetreatProbe = 0;
         blastRoute = false;
@@ -800,6 +830,89 @@ public final class FabricWorldPort implements GuardPort {
     static boolean preferScreenedCoverOverDistantHome(double homeDistSq, int verticalGapToHome,
                                                     boolean hasVisibleCloseThreat, boolean takingDamage) {
         return (homeDistSq > 36.0 * 36.0 || verticalGapToHome >= 12) && (hasVisibleCloseThreat || takingDamage);
+    }
+
+    static boolean shouldPreferDryShoreInWater(boolean inWater, boolean hasThreat) {
+        return inWater && hasThreat;
+    }
+
+    static boolean isWaterStuck(int waterTicks) {
+        return waterTicks >= 35;
+    }
+
+    static boolean isRangedHostile(String entityId) {
+        if (entityId == null) return false;
+        return switch (entityId) {
+            case "minecraft:skeleton", "minecraft:stray", "minecraft:bogged",
+                    "minecraft:pillager", "minecraft:blaze" -> true;
+            default -> false;
+        };
+    }
+
+    static boolean shouldDeployTacticalCover(boolean hasVisibleRangedThreat, double rangedDistSq,
+                                             boolean takingDamage, boolean routePathing, long routeAgeTicks) {
+        return hasVisibleRangedThreat && rangedDistSq >= 9.0 && rangedDistSq <= 256.0
+                && (takingDamage || !routePathing || routeAgeTicks >= 8);
+    }
+
+    static List<BlockPos> selectTacticalCoverCells(BlockPos playerPos, double mobX, double mobY, double mobZ,
+                                                   Predicate<BlockPos> canPlace) {
+        if (playerPos == null || canPlace == null) return List.of();
+        double dx = mobX - (playerPos.getX() + 0.5);
+        double dz = mobZ - (playerPos.getZ() + 0.5);
+        int sx;
+        int sz;
+        if (Math.abs(dx) >= Math.abs(dz)) {
+            sx = dx >= 0 ? 1 : -1;
+            sz = 0;
+        } else {
+            sx = 0;
+            sz = dz >= 0 ? 1 : -1;
+        }
+        for (int dist = 1; dist <= 2; dist++) {
+            BlockPos base = playerPos.offset(sx * dist, 0, sz * dist);
+            BlockPos head = base.above();
+            List<BlockPos> cells = new ArrayList<>(2);
+            if (canPlace.test(base)) cells.add(base);
+            if (canPlace.test(head)) cells.add(head);
+            if (!cells.isEmpty()) return cells;
+        }
+        return List.of();
+    }
+
+    static List<BlockPos> selectCaveSealCells(BlockPos playerPos, double mobX, double mobY, double mobZ,
+                                              boolean hasCeiling, double threatDistSq,
+                                              Predicate<BlockPos> isSolidWall, Predicate<BlockPos> canPlace) {
+        if (playerPos == null || !hasCeiling || threatDistSq < 36.0 || threatDistSq > 196.0
+                || isSolidWall == null || canPlace == null) {
+            return List.of();
+        }
+        double dx = mobX - (playerPos.getX() + 0.5);
+        double dz = mobZ - (playerPos.getZ() + 0.5);
+        int sx;
+        int sz;
+        if (Math.abs(dx) >= Math.abs(dz)) {
+            sx = dx >= 0 ? 1 : -1;
+            sz = 0;
+        } else {
+            sx = 0;
+            sz = dz >= 0 ? 1 : -1;
+        }
+        int px = -sz;
+        int pz = sx;
+        for (int dist : new int[]{2, 1}) {
+            BlockPos base = playerPos.offset(sx * dist, 0, sz * dist);
+            BlockPos left = base.offset(px, 0, pz);
+            BlockPos right = base.offset(-px, 0, -pz);
+            boolean narrowWalls = (isSolidWall.test(left) || isSolidWall.test(left.above()))
+                    && (isSolidWall.test(right) || isSolidWall.test(right.above()));
+            if (!narrowWalls) continue;
+            List<BlockPos> cells = new ArrayList<>(2);
+            if (canPlace.test(base)) cells.add(base);
+            if (canPlace.test(base.above())) cells.add(base.above());
+            if (!cells.isEmpty()) return cells;
+        }
+        return List.of();
     }
 
     private boolean hasVisibleCloseThreat() {
@@ -856,8 +969,16 @@ public final class FabricWorldPort implements GuardPort {
         }
         int budget = threats.escapeBudget();
         boolean urgent = budget != Integer.MAX_VALUE;
+        boolean inWaterThreat = shouldPreferDryShoreInWater(player.isInWater(), true);
+        if (shieldGuardActive && now >= shieldUntilTick) {
+            releaseShieldGuard();
+        }
         if (guardRouteIssued) {
-            boolean unsafe = !safeFromThreats(guardRouteDestination);
+            boolean unsafe = !safeFromThreats(guardRouteDestination)
+                    || (inWaterThreat && guardRouteDestination != null
+                    && (!client.level.getFluidState(guardRouteDestination).isEmpty()
+                        || player.blockPosition().distSqr(guardRouteDestination) > 20.0 * 20.0));
+            boolean waterStuckNow = inWaterThreat && isWaterStuck(inWaterTicks) && now - routeStarted >= 35;
             boolean late = urgent && (!blastRoute || budget == 0
                     || (!baritone.getPathingBehavior().isPathing() && now - routeStarted >= 3));
             double curDistSq = guardRouteDestination != null
@@ -880,16 +1001,24 @@ public final class FabricWorldPort implements GuardPort {
                     && guardRouteDestination != null
                     && (player.blockPosition().distSqr(guardRouteDestination) > 36.0 * 36.0
                         || Math.abs(guardRouteDestination.getY() - player.blockPosition().getY()) >= 12);
-            if (!unsafe && !late && !stalled && !takingExposedDamage && hostileRouteBusy(now)) return;
+            if (!unsafe && !waterStuckNow && !late && !stalled && !takingExposedDamage && hostileRouteBusy(now)) {
+                // While retreating from a visible ranged threat, deploy shield or tactical cover if LOS isn't broken yet.
+                handleRangedDefenseAndCaveSeal(now, !urgent);
+                return;
+            }
             recordFailedHostileRetreat(guardRouteDestination, now, unsafe ? 40L : 120L);
-            traceThreat("route", unsafe ? "threat_changed" : late ? "deadline"
+            traceThreat("route", unsafe ? "threat_changed" : waterStuckNow ? "water_stuck" : late ? "deadline"
                     : takingExposedDamage ? "exposed_damage" : stalled ? "stalled" : "failed");
-            cancelBaritoneRouteImmediately(takingExposedDamage ? "hostile_route_exposed_damage"
+            cancelBaritoneRouteImmediately(waterStuckNow ? "hostile_route_water_stuck"
+                    : takingExposedDamage ? "hostile_route_exposed_damage"
                     : stalled ? "hostile_route_stalled" : "hostile_route_failed");
             guardRouteIssued = retreatRouteActive = blastRoute = false;
             guardRouteDestination = null;
             hostileRouteLastProgressTick = Long.MIN_VALUE;
             hostileRouteStartHealth = Float.MAX_VALUE;
+            if (waterStuckNow) {
+                tryPlaceWaterEscapeBlock(now);
+            }
         }
         if (threats.crowded()) {
             releaseEmergencyStep();
@@ -907,21 +1036,32 @@ public final class FabricWorldPort implements GuardPort {
         }
         releaseEmergencyStep();
         emergencyLane = null;
+        if (inWaterThreat && isWaterStuck(inWaterTicks)) {
+            tryPlaceWaterEscapeBlock(now);
+        }
         if (now >= nextHostileRetreatProbe) {
             nextHostileRetreatProbe = now + 20;
             logObservations();
-            double homeDistSq = home != null ? player.blockPosition().distSqr(home) : Double.MAX_VALUE;
-            int verticalGap = home != null ? Math.abs(home.getY() - player.blockPosition().getY()) : Integer.MAX_VALUE;
-            boolean preferCover = preferScreenedCoverOverDistantHome(homeDistSq, verticalGap, hasVisibleCloseThreat(), false);
-            BlockPos escape = preferCover ? findHostileEscape(player.blockPosition(), now, true) : null;
-            if (escape == null) {
-                escape = selectRetreatAnchor(player.blockPosition(), home, safeAnchor, true,
-                        p -> !isRetreatCooledDown(p, now) && acceptableRetreat(p, p.equals(home) ? "home" : "remembered"));
+            BlockPos escape = null;
+            if (inWaterThreat) {
+                // In water with a hostile (e.g. Drowned): immediately exit to the nearest gentle dry shore,
+                // never routing to a distant HOME across water or into aquatic screened points.
+                escape = findNearestDryShore(player.blockPosition(), now);
+            } else {
+                double homeDistSq = home != null ? player.blockPosition().distSqr(home) : Double.MAX_VALUE;
+                int verticalGap = home != null ? Math.abs(home.getY() - player.blockPosition().getY()) : Integer.MAX_VALUE;
+                boolean preferCover = preferScreenedCoverOverDistantHome(homeDistSq, verticalGap, hasVisibleCloseThreat(), false);
+                escape = preferCover ? findHostileEscape(player.blockPosition(), now, true) : null;
+                if (escape == null) {
+                    escape = selectRetreatAnchor(player.blockPosition(), home, safeAnchor, true,
+                            p -> !isRetreatCooledDown(p, now) && acceptableRetreat(p, p.equals(home) ? "home" : "remembered"));
+                }
+                if (escape == null) escape = findHostileEscape(player.blockPosition(), now, false);
             }
-            if (escape == null) escape = findHostileEscape(player.blockPosition(), now, false);
             if (escape != null && startHostileRoute(escape, false)) return;
             traceThreat("reject", "no_verified_route");
         }
+        if (handleRangedDefenseAndCaveSeal(now, true)) return;
         // Only single visible non-creeper defence is permitted (ignore occluded underground mobs).
         if (melee == null) return;
         var visibleNonCreepers = threats.observations().stream()
@@ -1049,6 +1189,198 @@ public final class FabricWorldPort implements GuardPort {
         emergencyForward = true;
     }
 
+    private BlockPos findNearestDryShore(BlockPos player, long now) {
+        var candidates = new ArrayList<BlockPos>();
+        for (int r = 2; r <= 14; r += 2) {
+            for (int dx = -r; dx <= r; dx += 2) {
+                for (int dz = -r; dz <= r; dz += 2) {
+                    if (Math.abs(dx) != r && Math.abs(dz) != r) continue;
+                    for (int dy = -1; dy <= 2; dy++) {
+                        BlockPos cell = player.offset(dx, dy, dz);
+                        if (isRetreatCooledDown(cell, now)) continue;
+                        if (!isChunkLoaded(cell) || !isChunkLoaded(cell.below()) || !isChunkLoaded(cell.above())) continue;
+                        if (!client.level.getFluidState(cell).isEmpty()
+                                || !client.level.getFluidState(cell.above()).isEmpty()) continue;
+                        if (validateHomeGround(cell, true) != null || !isClearAnchorSpace(cell)
+                                || !isClearAnchorSpace(cell.above())) continue;
+                        candidates.add(cell.immutable());
+                    }
+                }
+            }
+            if (candidates.size() >= 16) break;
+        }
+        if (candidates.isEmpty()) return null;
+        candidates.sort(Comparator.comparingInt((BlockPos p) -> safeFromThreats(p) ? 0 : 1)
+                .thenComparingInt(p -> p.getY() - player.getY() <= 1 ? 0 : 1)
+                .thenComparingDouble(player::distSqr));
+        for (BlockPos c : candidates) {
+            if (isHomeCandidate(c)) return c;
+        }
+        return candidates.getFirst();
+    }
+
+    private boolean isProtectedForGuardPlace(BlockPos pos) {
+        if (pos == null || client.level == null || !isChunkLoaded(pos)
+                || !client.level.getWorldBorder().isWithinBounds(pos)) return true;
+        if (protection != null
+                && protection.inspectHarvestTarget(pos, configSupplier.get().protectStructures()).protectedCell()) {
+            return true;
+        }
+        return false;
+    }
+
+    private boolean canPlaceGuardBlockAt(BlockPos pos) {
+        if (client.player == null || client.level == null || client.gameMode == null
+                || !client.player.mayBuild() || isProtectedForGuardPlace(pos)) return false;
+        if (!client.level.getBlockState(pos).canBeReplaced()) return false;
+        if (client.player.getBoundingBox().intersects(new AABB(pos))) return false;
+        return findSupportFaceForPlace(pos) != null;
+    }
+
+    private BlockHitResult findSupportFaceForPlace(BlockPos target) {
+        Direction[] order = {Direction.DOWN, Direction.NORTH, Direction.SOUTH, Direction.EAST, Direction.WEST, Direction.UP};
+        for (Direction side : order) {
+            BlockPos neighbor = target.relative(side);
+            if (!isChunkLoaded(neighbor)) continue;
+            var state = client.level.getBlockState(neighbor);
+            if (state.isFaceSturdy(client.level, neighbor, side.getOpposite())) {
+                Vec3 hitPos = Vec3.atCenterOf(neighbor).relative(side.getOpposite(), 0.5);
+                return new BlockHitResult(hitPos, side.getOpposite(), neighbor, false);
+            }
+        }
+        return null;
+    }
+
+    private boolean tryPlaceGuardBlock(BlockPos target, long now) {
+        if (now < nextTacticalPlaceTick || client.player == null || client.level == null
+                || client.gameMode == null || !isWindowActive() || isGuiOpen()
+                || isEatingFood() || !canPlaceGuardBlockAt(target)) return false;
+        int slot = PickupDescentPolicy.findHotbarScaffoldSlot(client);
+        if (slot < 0) return false;
+        BlockHitResult hit = findSupportFaceForPlace(target);
+        if (hit == null) return false;
+        if (client.player.getInventory().getSelectedSlot() != slot) {
+            client.player.getInventory().setSelectedSlot(slot);
+        }
+        client.player.lookAt(net.minecraft.commands.arguments.EntityAnchorArgument.Anchor.EYES, hit.getLocation());
+        long call = Flight.attempt("FabricWorldPort.guardPlaceBlock", "pos", target);
+        var res = client.gameMode.useItemOn(client.player, InteractionHand.MAIN_HAND, hit);
+        Flight.returned("FabricWorldPort.guardPlaceBlock", call);
+        if (res.consumesAction()) {
+            nextTacticalPlaceTick = now + 4;
+            traceThreat("tactical_place", target.toShortString());
+            return true;
+        }
+        return false;
+    }
+
+    private boolean tryPlaceWaterEscapeBlock(long now) {
+        if (client.player == null || client.level == null || now < nextTacticalPlaceTick) return false;
+        BlockPos feet = client.player.blockPosition();
+        // Try placing 1 stepping block at the water's edge or directly below feet to climb out.
+        for (Direction dir : Direction.Plane.HORIZONTAL) {
+            BlockPos edge = feet.relative(dir);
+            if (isChunkLoaded(edge) && client.level.getFluidState(edge).is(FluidTags.WATER)
+                    && canPlaceGuardBlockAt(edge)) {
+                return tryPlaceGuardBlock(edge, now);
+            }
+        }
+        BlockPos below = feet.below();
+        if (isChunkLoaded(below) && client.level.getFluidState(below).is(FluidTags.WATER)
+                && canPlaceGuardBlockAt(below)) {
+            return tryPlaceGuardBlock(below, now);
+        }
+        return false;
+    }
+
+    private boolean handleRangedDefenseAndCaveSeal(long now, boolean allowCaveSeal) {
+        if (client.player == null || client.level == null || threats.observations().isEmpty()) return false;
+        var player = client.player;
+        HostileObservation visibleRanged = threats.observations().stream()
+                .filter(o -> o.hasLineOfSight() && isRangedHostile(o.entityType()))
+                .min(Comparator.comparingDouble(HostileObservation::distanceSq))
+                .orElse(null);
+        if (visibleRanged != null) {
+            boolean takingDamage = hostileRouteStartHealth < Float.MAX_VALUE
+                    && player.getHealth() < hostileRouteStartHealth - 0.5f;
+            boolean pathing = baritone.getPathingBehavior().isPathing();
+            long age = guardRouteIssued ? now - routeStarted : 100L;
+            if (shouldDeployTacticalCover(true, visibleRanged.distanceSq(), takingDamage, pathing, age)) {
+                if (now >= nextTacticalPlaceTick) {
+                    var cells = selectTacticalCoverCells(player.blockPosition(),
+                            visibleRanged.x(), visibleRanged.y(), visibleRanged.z(), this::canPlaceGuardBlockAt);
+                    for (BlockPos cell : cells) {
+                        if (tryPlaceGuardBlock(cell, now)) return true;
+                    }
+                }
+                if (tryRaiseShieldAgainst(visibleRanged, now)) return true;
+            }
+        }
+        if (allowCaveSeal && now >= nextCaveSealTick && now >= nextTacticalPlaceTick) {
+            HostileObservation chasing = threats.observations().stream()
+                    .filter(o -> o.hasLineOfSight() && !o.creeper())
+                    .min(Comparator.comparingDouble(HostileObservation::distanceSq))
+                    .orElse(null);
+            if (chasing != null) {
+                BlockPos pPos = player.blockPosition();
+                boolean hasCeiling = !client.level.canSeeSky(pPos.above());
+                var sealCells = selectCaveSealCells(pPos, chasing.x(), chasing.y(), chasing.z(),
+                        hasCeiling, chasing.distanceSq(),
+                        pos -> isChunkLoaded(pos) && !client.level.getBlockState(pos).getCollisionShape(client.level, pos).isEmpty(),
+                        this::canPlaceGuardBlockAt);
+                if (!sealCells.isEmpty() && tryPlaceGuardBlock(sealCells.getFirst(), now)) {
+                    nextCaveSealTick = now + 20;
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private boolean tryRaiseShieldAgainst(HostileObservation threat, long now) {
+        if (client.player == null || client.gameMode == null || isEatingFood()
+                || !isWindowActive() || isGuiOpen()) return false;
+        var player = client.player;
+        InteractionHand hand = null;
+        if (player.getOffhandItem().is(Items.SHIELD)) {
+            hand = InteractionHand.OFF_HAND;
+        } else {
+            var inv = player.getInventory();
+            for (int s = 0; s < 9; s++) {
+                if (inv.getItem(s).is(Items.SHIELD)) {
+                    if (inv.getSelectedSlot() != s) inv.setSelectedSlot(s);
+                    hand = InteractionHand.MAIN_HAND;
+                    break;
+                }
+            }
+        }
+        if (hand == null) return false;
+        player.lookAt(net.minecraft.commands.arguments.EntityAnchorArgument.Anchor.EYES,
+                new Vec3(threat.x(), threat.y() + 1.2, threat.z()));
+        if (!player.isUsingItem()) {
+            long call = Flight.attempt("FabricWorldPort.raiseShield");
+            client.gameMode.useItem(player, hand);
+            Flight.returned("FabricWorldPort.raiseShield", call);
+        }
+        foodUse.hold(client.options.keyUse::setDown);
+        shieldGuardActive = true;
+        shieldUntilTick = now + 15;
+        traceThreat("shield", threat.entityType());
+        return true;
+    }
+
+    private void releaseShieldGuard() {
+        if (!shieldGuardActive) return;
+        shieldGuardActive = false;
+        shieldUntilTick = 0;
+        var use = client.options.keyUse;
+        boolean humanUse = isWindowActive() && !isGuiOpen() && isGameplayKeyDown(use);
+        foodUse.release(() -> humanUse, use::setDown);
+        if (client.player != null && client.player.isUsingItem() && !humanUse && client.gameMode != null) {
+            client.gameMode.releaseUsingItem(client.player);
+        }
+    }
+
     private BlockPos findHostileEscape(BlockPos player, long now, boolean requireScreened) {
         var candidates = new ArrayList<BlockPos>();
         for (int dx = -12; dx <= 12; dx += 3) {
@@ -1084,7 +1416,8 @@ public final class FabricWorldPort implements GuardPort {
 
     private void requestGuardRoute(BlockPos destination) {
         if (destination == null || guardRouteIssued) return;
-        if (!acquireGuardRouteScope.getAsBoolean()) {
+        boolean allowSwim = client.player != null && client.player.isInWater();
+        if (!acquireGuardRouteScopeWithSwim.test(allowSwim)) {
             Flight.event("RouteRejected", "guard", "reason", "UNSAFE_SETTINGS");
             return;
         }

@@ -431,6 +431,7 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
                 engine::currentToken, LOG);
         worldKnowledge = new WorldKnowledgeStore(configDir, resolveWorldKey(client), LOG);
         worldProtection = new ClientWorldProtection(client, worldKnowledge);
+        world.configureProtection(worldProtection);
         navigation.configureMiningLimits(world::recordedHome,
                 pos -> worldProtection.inspectHarvestTarget(pos, config.protectStructures()).protectedCell());
         c4Game.configureProtection(worldProtection, () -> config);
@@ -460,7 +461,7 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
             foodSurvivalExec.preemptNativeNavigation("GUARD_OR_STOP_PREEMPT");
             navigation.cancelTaskNavigation();
         }, navigation::releaseGuardSettingsOwnership);
-        world.onGuardRouteScope(navigation::acquireGuardRouteSettings);
+        world.onGuardRouteScope((java.util.function.Predicate<Boolean>) navigation::acquireGuardRouteSettings);
         oakMission = new dev.mcaicore.C4OakMission(engine, c4Game, rejection -> {
             c4Commands.noteStartRejection(rejection);
             LOG.warn("MCAICORE C4 start_admission result=REJECTED clientTick={} {}", clientTicks, rejection);

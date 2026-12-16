@@ -246,6 +246,7 @@ final class BaritoneSettingsScope {
     private Owner owner = Owner.NONE;
     private SprintSettings pendingGuardSprint;
     private boolean openTravel;
+    private boolean allowSwim;
     private int fallLimit = MAX_FALL_HEIGHT_NO_WATER_LIMIT;
 
     BaritoneSettingsScope(SettingsAccess settings) {
@@ -311,12 +312,17 @@ final class BaritoneSettingsScope {
     }
 
     boolean acquireForC4Native(boolean reversible, boolean travel) {
+        return acquireForC4Native(reversible, travel, travel);
+    }
+
+    boolean acquireForC4Native(boolean reversible, boolean travel, boolean allowSwimming) {
         if (owner == Owner.GUARD) return false;
         if (snapshot == null) {
             snapshot = Snapshot.capture(settings);
         }
         owner = Owner.C4_NATIVE;
         openTravel = travel;
+        allowSwim = allowSwimming;
         fallLimit = reversible ? 1 : MAX_FALL_HEIGHT_NO_WATER_LIMIT;
         try {
             applySafeNavigationProfile(snapshot);
@@ -346,6 +352,7 @@ final class BaritoneSettingsScope {
         }
         owner = Owner.GUARD;
         openTravel = false;
+        allowSwim = false;
     }
 
     void releaseGuard() {
@@ -360,10 +367,15 @@ final class BaritoneSettingsScope {
     }
 
     boolean acquireForGuardTraversal() {
+        return acquireForGuardTraversal(false);
+    }
+
+    boolean acquireForGuardTraversal(boolean allowSwimming) {
         if (owner == Owner.C4_NATIVE) return false;
         if (snapshot == null) snapshot = Snapshot.capture(settings);
         owner = Owner.GUARD;
         openTravel = false;
+        allowSwim = allowSwimming;
         fallLimit = MAX_FALL_HEIGHT_NO_WATER_LIMIT;
         try {
             applySafeNavigationProfile(snapshot);
@@ -389,6 +401,7 @@ final class BaritoneSettingsScope {
         snapshot = null;
         owner = Owner.NONE;
         openTravel = false;
+        allowSwim = false;
         if (saved != null) {
             saved.applyTo(settings);
         }
@@ -423,7 +436,7 @@ final class BaritoneSettingsScope {
         settings.sprintAscends(false);
         settings.sprintInWater(false);
         settings.sprintJumping(false);
-        settings.allowSwimming(openTravel);
+        settings.allowSwimming(allowSwim);
         settings.assumeWalkOnWater(false);
         settings.assumeWalkOnLava(false);
         settings.assumeStep(false);
@@ -459,7 +472,7 @@ final class BaritoneSettingsScope {
                 && !settings.sprintAscends()
                 && !settings.sprintInWater()
                 && !settings.sprintJumping()
-                && settings.allowSwimming() == openTravel
+                && settings.allowSwimming() == allowSwim
                 && !settings.assumeWalkOnWater()
                 && !settings.assumeWalkOnLava()
                 && !settings.assumeStep()

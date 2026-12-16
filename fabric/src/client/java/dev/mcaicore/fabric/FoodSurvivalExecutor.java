@@ -971,6 +971,8 @@ final class FoodSurvivalExecutor {
         boolean protect = configSupplier.get().protectStructures();
         LivingEntity best = null;
         CostBreakdown bestCost = null;
+        LivingEntity bestWet = null;
+        CostBreakdown bestWetCost = null;
         List<CandidateEval> diag = Flight.enabled() ? new ArrayList<>() : null;
         for (LivingEntity prey : client.level.getEntitiesOfClass(LivingEntity.class, area,
                 entity -> entity.isAlive() && !entity.isBaby() && edibleMobCookedNutrition(entity) > 0)) {
@@ -985,6 +987,15 @@ final class FoodSurvivalExecutor {
                 continue;
             }
             CostBreakdown cost = evaluatePreyCost(prey);
+            boolean inWater = prey.isInWater() || !client.level.getFluidState(prey.blockPosition()).isEmpty();
+            if (inWater) {
+                if (bestWetCost == null || cost.total() < bestWetCost.total()) {
+                    bestWet = prey;
+                    bestWetCost = cost;
+                }
+                if (diag != null && diag.size() < 5) diag.add(new CandidateEval("mob#" + prey.getId(), cost, "IN_WATER_DEFERRED"));
+                continue;
+            }
             if (bestCost == null || cost.total() < bestCost.total()) {
                 if (best != null && diag != null && diag.size() < 5) {
                     diag.add(new CandidateEval("mob#" + best.getId(), bestCost, "HIGHER_COST"));
@@ -994,6 +1005,10 @@ final class FoodSurvivalExecutor {
             } else if (diag != null && diag.size() < 5) {
                 diag.add(new CandidateEval("mob#" + prey.getId(), cost, "HIGHER_COST"));
             }
+        }
+        if (best == null) {
+            best = bestWet;
+            bestCost = bestWetCost;
         }
         if (best != null && Flight.enabled()) {
             String worldDigest = "pos=" + client.player.blockPosition().toShortString() + ",protect=" + protect;
@@ -1169,14 +1184,17 @@ final class FoodSurvivalExecutor {
                     int surface = client.level.getHeight(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES,
                             col.getX(), col.getZ());
                     if (Math.abs(surface - player.getY()) <= 18 && Math.abs(surface - refY) <= 24) {
-                        Point p = toPoint(col.atY(surface));
+                        BlockPos surfPos = col.atY(surface);
+                        if (!client.level.getFluidState(surfPos).isEmpty()
+                                || !client.level.getFluidState(surfPos.below()).isEmpty()) continue;
+                        Point p = toPoint(surfPos);
                         if (standable(p) && !goals.contains(p)) goals.add(p);
                     }
                 }
             }
             exploredChunks.add(chunk);
             if (goals.isEmpty()) continue;
-            var reach = LocalReachabilityFilter.classify(client, player, goals, true,
+            var reach = LocalReachabilityFilter.classify(client, player, goals, client.player.isInWater(),
                     this::withinFoodBounds, protection::isProtectedForTravel);
             if (reach == LocalReachabilityFilter.Verdict.PROVEN_SEALED_TARGET_POCKET) continue;
             if (nativeNav.startLeg("FOOD_EXPLORE", goals, goals::contains,
@@ -1343,6 +1361,7 @@ final class FoodSurvivalExecutor {
         @Override public boolean isChunkLoaded(BlockPos pos) { return isLoaded(pos); }
         @Override public boolean isStandable(Point pos) { return standable(pos); }
         @Override public boolean isPickupStandable(Point pos) { return PickupTerrain.walkable(client, pos); }
+        @Override public boolean isPlayerInWater() { return client.player != null && client.player.isInWater(); }
 
         @Override
         public boolean isWithinTravelBounds(BlockPos pos) {

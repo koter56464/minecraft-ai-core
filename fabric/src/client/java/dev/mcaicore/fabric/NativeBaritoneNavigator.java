@@ -57,6 +57,7 @@ final class NativeBaritoneNavigator {
         default boolean isProtectedForPickup(BlockPos pos) { return isProtected(pos); }
         default long protectionRevision() { return 0L; }
         default boolean requiresReversibleTravel() { return false; }
+        default boolean isPlayerInWater() { return false; }
     }
 
     /** Minimal Baritone leg operations backed by {@link FabricBaritonePort}. */
@@ -66,6 +67,9 @@ final class NativeBaritoneNavigator {
         default boolean acquireNativeSettings(boolean reversible) { return acquireNativeSettings(); }
         default boolean acquireNativeSettings(boolean reversible, boolean travel) {
             return acquireNativeSettings(reversible);
+        }
+        default boolean acquireNativeSettings(boolean reversible, boolean travel, boolean allowSwimming) {
+            return acquireNativeSettings(reversible, travel);
         }
         void restoreNativeSettings();
         void startNativeGoal(Goal goal);
@@ -409,7 +413,9 @@ final class NativeBaritoneNavigator {
                     "FOOD_APPROACH_BLOCK", "FOOD_APPROACH_BERRY" -> true;
             default -> false;
         };
-        if (!port.acquireNativeSettings(reversible, travel)) {
+        // Prohibit voluntary swimming into deep water from dry land; allow swimming only to exit water.
+        boolean allowSwim = world.isPlayerInWater();
+        if (!port.acquireNativeSettings(reversible, travel, allowSwim)) {
             lastFailure = "SETTINGS_OWNED_BY_GUARD";
             return rejectStart(lastFailure);
         }
@@ -556,6 +562,7 @@ final class NativeBaritoneNavigator {
             if (isFlowThroughPurpose(activeLeg.purpose())) {
                 // Flow-through arrival: hand off immediately without 2-tick velocity brake or double cancel.
                 LegIdentity done = activeLeg;
+                if (!globalFailure(firstFailure)) firstFailure = null;
                 clearStateAndCancel(false, "ARRIVED_FLOW");
                 log.info("MCAICORE N2 leg_reached purpose={} legId={} pos={} settledTicks=0",
                         done.purpose(), done.legId(), player.blockPos());
@@ -577,6 +584,7 @@ final class NativeBaritoneNavigator {
                 settledTicks++;
                 if (settledTicks >= SETTLE_REQUIRED_TICKS) {
                     LegIdentity done = activeLeg;
+                    if (!globalFailure(firstFailure)) firstFailure = null;
                     clearStateWithoutRecancel("ARRIVED_VERIFIED");
                     log.info("MCAICORE N2 leg_reached purpose={} legId={} pos={} settledTicks={}",
                             done.purpose(), done.legId(), player.blockPos(), SETTLE_REQUIRED_TICKS);
@@ -617,13 +625,16 @@ final class NativeBaritoneNavigator {
                 port.observeRoute(activeGoalPoints, "RETRY");
                 return Result.MOVING;
             }
-            // A native descent can finish in midair over its endpoint. Wait for the
-            // landing and let Baritone correct a one-cell overshoot once.
-            if (!landingCorrectionUsed && (landingWaitStart >= 0 || (targetSatisfied && !player.onGround()))) {
+            // A native descent or step-down can finish in midair over/near its endpoint.
+            // Wait for the landing and let Baritone correct a one-cell overshoot once.
+            if (!landingCorrectionUsed && (landingWaitStart >= 0
+                    || (!player.onGround() && (targetSatisfied || nearestGoalDistance(player) <= 2.5)))) {
                 if (landingWaitStart < 0) landingWaitStart = tick;
                 if (tick - landingWaitStart < SETTLE_TIMEOUT_TICKS) {
                     if (!player.onGround()) return Result.MOVING;
-                    if (world.isStandable(player.blockPos()) && nearestGoalDistance(player) <= 1.75) {
+                    boolean standableHere = pickupPurpose(activeLeg.purpose())
+                            ? world.isPickupStandable(player.blockPos()) : world.isStandable(player.blockPos());
+                    if (standableHere && nearestGoalDistance(player) <= 1.75) {
                         landingCorrectionUsed = true;
                         planningStartTick = lastProgressTick = tick;
                         port.startNativeGoal(activeLeg.goal());

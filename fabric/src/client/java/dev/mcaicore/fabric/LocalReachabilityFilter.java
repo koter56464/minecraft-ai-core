@@ -41,6 +41,7 @@ final class LocalReachabilityFilter {
     private static final int FORWARD_MAX_NODES = 160;
     private static final int REVERSE_MAX_NODES = 96;
     private static final int MAX_SAFE_DROP = BaritoneSettingsScope.MAX_FALL_HEIGHT_NO_WATER_LIMIT;
+    static final long DEFAULT_TIME_BUDGET_NS = 1_500_000L;
 
     private LocalReachabilityFilter() {}
 
@@ -51,9 +52,22 @@ final class LocalReachabilityFilter {
             boolean allowWaterTravel,
             Predicate<BlockPos> withinBounds,
             Predicate<BlockPos> isProtected) {
+        return classify(client, playerPos, candidateGoals, allowWaterTravel,
+                withinBounds, isProtected, DEFAULT_TIME_BUDGET_NS);
+    }
+
+    static Verdict classify(
+            Minecraft client,
+            BlockPos playerPos,
+            List<Point> candidateGoals,
+            boolean allowWaterTravel,
+            Predicate<BlockPos> withinBounds,
+            Predicate<BlockPos> isProtected,
+            long timeBudgetNs) {
         if (client.level == null || playerPos == null || candidateGoals == null || candidateGoals.isEmpty()) {
             return Verdict.PROVEN_SEALED_TARGET_POCKET;
         }
+        long deadlineNs = timeBudgetNs > 0 ? System.nanoTime() + timeBudgetNs : Long.MAX_VALUE;
         LongOpenHashSet goalSet = new LongOpenHashSet(candidateGoals.size() * 2);
         List<BlockPos> validGoals = new java.util.ArrayList<>(candidateGoals.size());
         for (Point g : candidateGoals) {
@@ -77,8 +91,12 @@ final class LocalReachabilityFilter {
         forwardVisited.add(playerPos.asLong());
         queue.add(playerPos);
         boolean forwardTouchedUnloaded = false;
+        int popped = 0;
 
         while (!queue.isEmpty() && forwardVisited.size() < FORWARD_MAX_NODES) {
+            if ((++popped & 7) == 0 && System.nanoTime() >= deadlineNs) {
+                return Verdict.OPEN_DELEGATE_BARITONE;
+            }
             BlockPos cur = queue.poll();
             // Cardinal moves, step-ups, and 1..3 safe drops
             for (Direction dir : Direction.Plane.HORIZONTAL) {
@@ -163,12 +181,12 @@ final class LocalReachabilityFilter {
             }
         }
         boolean reverseTouchedUnloaded = false;
+        popped = 0;
         while (!queue.isEmpty() && reverseVisited.size() < REVERSE_MAX_NODES) {
-            BlockPos v = queue.poll();
-            // The local graph does not model swimming vertically or native
-            // gap jumps. A missing edge here is not an enclosure certificate.
-            if (allowWaterTravel && client.level.getBlockState(v).getFluidState().is(FluidTags.WATER))
+            if ((++popped & 7) == 0 && System.nanoTime() >= deadlineNs) {
                 return Verdict.OPEN_DELEGATE_BARITONE;
+            }
+            BlockPos v = queue.poll();
             // Any predecessor u from which a single forward move u -> v is valid:
             for (Direction dir : Direction.Plane.HORIZONTAL) {
                 BlockPos horiz = v.relative(dir);
@@ -260,17 +278,17 @@ final class LocalReachabilityFilter {
 
     private static boolean isTraversableStance(Minecraft client, BlockPos feet, boolean allowWater) {
         BlockState feetState = client.level.getBlockState(feet);
-        boolean inWater = allowWater && feetState.getFluidState().is(FluidTags.WATER);
-        if (!isPassableSpace(client, feet, allowWater) || !isPassableSpace(client, feet.above(), inWater)) {
+        boolean shallowWater = allowWater && feetState.getFluidState().is(FluidTags.WATER);
+        // Never allow submerged/deep-water stances (> 1 block deep) for normal approaches:
+        // head cell must be dry and floor must be solid non-hazardous ground.
+        if (!isPassableSpace(client, feet, allowWater) || !isPassableSpace(client, feet.above(), false)) {
             return false;
-        }
-        if (inWater) {
-            return true;
         }
         BlockPos floor = feet.below();
         if (!client.level.hasChunkAt(floor)) return false;
         BlockState base = client.level.getBlockState(floor);
         if (PickupTerrain.hazard(base) || base.getFluidState().is(FluidTags.LAVA)) return false;
+        if (shallowWater && !base.getFluidState().isEmpty()) return false;
         return !base.getCollisionShape(client.level, floor).isEmpty();
     }
 
