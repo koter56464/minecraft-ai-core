@@ -834,11 +834,8 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
             returnAscentStartY = Integer.MIN_VALUE;
             returnWaypoints.clear();
             for (var wp : loopTrail.snapshot()) returnWaypoints.addLast(fromWaypoint(wp));
-            for (BlockPos ep : stairHistory) {
-                if (returnWaypoints.isEmpty() || !returnWaypoints.peekLast().equals(ep)) {
-                    returnWaypoints.addLast(ep);
-                }
-            }
+            // Stair history is a repair index, not a second reverse itinerary.
+            // Appending it would replay the same ascent once for each representation.
         }
         if (hurdlePlan != null && tickHurdle(tick)) return StepTickResult.RUNNING;
         if (excavationLanding != null) {
@@ -873,8 +870,10 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
             directHomeRouteFailed = true;
         }
         directHomeRoute = false;
+        discardRetracedTail(player, returnWaypoints);
         while (!returnWaypoints.isEmpty()) {
             BlockPos waypoint = returnWaypoints.removeLast();
+            if (!retraceAllowed(home, player, waypoint)) continue;
             if (waypoint.distSqr(player) > 4 && startRetraceLeg("GOAL_RETRACE_HOME", waypoint, tick)) {
                 return StepTickResult.RUNNING;
             }
@@ -895,6 +894,20 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         if (!safeHome) world.isSafeAnchor(home, reason -> log.info("MCAICORE return_anchor_rejected reason={}", reason));
         return StepTickResult.failed("RETURN_HOME_ROUTE_FAILED:" + nativeNav.failureOr(
                 safeHome ? "NO_SAFE_ASCENT" : "HOME_UNSAFE"));
+    }
+
+    static boolean retraceAllowed(BlockPos home, BlockPos player, BlockPos point) {
+        return home.getY() - player.getY() < 3 || point.getY() >= player.getY() - 3;
+    }
+
+    static void discardRetracedTail(BlockPos player, ArrayDeque<BlockPos> waypoints) {
+        // A failed direct route may still have carried us past several milestones.
+        // Consume through the oldest one reached or passed on this floor.
+        for (var point : waypoints) {
+            if (point.distSqr(player) > 16) continue;
+            while (!point.equals(waypoints.removeLast())) { }
+            return;
+        }
     }
 
     static BlockPos reconnectStair(BlockPos feet, List<BlockPos> history, java.util.function.Predicate<BlockPos> valid) {

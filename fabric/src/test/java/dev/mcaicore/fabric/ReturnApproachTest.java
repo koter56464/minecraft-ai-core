@@ -6,6 +6,21 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 final class ReturnApproachTest {
+    @Test void partialDirectReturnNeverSendsUsBackDownTheAlreadyClimbedStair() {
+        var path = new java.util.ArrayDeque<>(List.of(BlockPos.ZERO, BlockPos.ZERO.below(10),
+                BlockPos.ZERO.below(20), BlockPos.ZERO.below(30)));
+        UniversalGoalExecution.discardRetracedTail(BlockPos.ZERO.below(12), path);
+        assertEquals(List.of(BlockPos.ZERO), List.copyOf(path));
+        UniversalGoalExecution.discardRetracedTail(BlockPos.ZERO.east(8), path);
+        assertEquals(1, path.size());
+        var home = BlockPos.ZERO;
+        var player = home.below(16);
+        assertFalse(UniversalGoalExecution.retraceAllowed(home, player, player.below(41)));
+        assertFalse(UniversalGoalExecution.retraceAllowed(home, player, player.below(4)));
+        assertTrue(UniversalGoalExecution.retraceAllowed(home, player, player.below(3)));
+        assertTrue(UniversalGoalExecution.retraceAllowed(home, player, player.above(8)));
+    }
+
     @Test void reconnectsOnlyToLoadedHigherStairsAndIgnoresOldDistantBranches() {
         var feet = BlockPos.ZERO;
         var higher = feet.above(4).east(3);
