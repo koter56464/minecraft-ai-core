@@ -417,6 +417,13 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         BlockPos home = world.recordedHome();
         int recorded = loopTrail.estimateReturnDistance(toWaypoint(home), toWaypoint(player));
         int trail = recorded;
+        int climb = home != null ? Math.max(0, home.getY() - player.getY()) : 0;
+        // On/near the surface, a winding gathering trail should not inflate return food far beyond
+        // the direct surface return distance to HOME.
+        if (home != null && climb <= 6 && isOre(step.gatherSource())) {
+            int surfaceEstimate = calibrateSurfaceTrail(recorded, player.distSqr(home), climb);
+            if (surfaceEstimate < trail) trail = surfaceEstimate;
+        }
         // A trip to a distant resource and back may miss the last sparse HOME sample.
         // Only discount the old trace when an exact, loaded return is verified.
         if (recorded > 24 && isOre(step.gatherSource()) && player.distSqr(home) <= 144
@@ -426,10 +433,10 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
                             && PickupTerrain.walkable(client,toPoint(cell))
                             && client.level.getFluidState(cell).isEmpty(),
                     cell -> isLoaded(cell) && clear(toPoint(cell)), home::equals)) {
-            trail = 24; // upper bound for 16 reversible horizontal steps with vertical changes
+            trail = Math.min(trail, 24); // upper bound for 16 reversible horizontal steps with vertical changes
         }
         var budget = MiningBudget.estimate(tier, step.targetAmount(), isOre(step.gatherSource()), radius,
-                trail, Math.max(0, home.getY() - player.getY()), qualified, all,
+                trail, climb, qualified, all,
                 client.player.getFoodData().getFoodLevel(), configSupplier.get().autoEatFoodThreshold(),
                 FoodPolicy.calculateCleanFoodScore(world.collectPlayerFoodCandidates()),
                 client.player.getFoodData().getSaturationLevel());
@@ -3700,6 +3707,12 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
 
     private boolean standable(Point p) {
         return PickupTerrain.dryStandable(client, p);
+    }
+
+    static int calibrateSurfaceTrail(int recordedTrail, double distSqToHome, int climb) {
+        if (climb > 6) return recordedTrail;
+        int direct = (int) Math.ceil(Math.sqrt(Math.max(0.0, distSqToHome)) * 1.25) + 12;
+        return Math.min(recordedTrail, direct);
     }
 
     static double combinedTargetScore(double approachCost, BlockPos candidate, BlockPos returnAnchor) {

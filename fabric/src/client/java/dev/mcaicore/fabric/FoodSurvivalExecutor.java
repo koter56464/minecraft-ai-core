@@ -782,8 +782,10 @@ final class FoodSurvivalExecutor {
 
     private int supplyMargin() {
         var food = client.player.getFoodData();
-        return Math.max(0,food.getFoodLevel() - configSupplier.get().autoEatFoodThreshold())
-                + Math.clamp((int)food.getSaturationLevel(),0,4);
+        // Use sprint-safe margin above 8 (not autoEatFoodThreshold 12) so surface departure
+        // foraging can reach animals/crops 25-50 blocks away when food is 13-15.
+        return Math.max(0, food.getFoodLevel() - 8)
+                + Math.clamp((int) food.getSaturationLevel(), 0, 4);
     }
 
     // Only opportunistic trips must fit the current out-and-back margin.

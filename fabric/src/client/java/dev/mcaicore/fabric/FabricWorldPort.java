@@ -104,6 +104,7 @@ public final class FabricWorldPort implements GuardPort {
     private int hostileRouteStartY = Integer.MIN_VALUE;
     private long hostileRouteLastProgressTick = Long.MIN_VALUE;
     private double hostileRouteBestThreatDistSq;
+    private float hostileRouteStartHealth = Float.MAX_VALUE;
     private final java.util.Map<BlockPos, Long> failedHostileRetreats = new java.util.LinkedHashMap<>();
     private final FabricAdapterPolicy.SeekAirEpisode seekAirEpisode =
             new FabricAdapterPolicy.SeekAirEpisode(MAX_SEEK_AIR_ATTEMPTS);
@@ -792,7 +793,27 @@ public final class FabricWorldPort implements GuardPort {
         hostileRouteStartY = Integer.MIN_VALUE;
         hostileRouteLastProgressTick = Long.MIN_VALUE;
         hostileRouteBestThreatDistSq = 0.0;
+        hostileRouteStartHealth = Float.MAX_VALUE;
         if (!hasHostileThreat()) failedHostileRetreats.clear();
+    }
+
+    static boolean preferScreenedCoverOverDistantHome(double homeDistSq, boolean hasVisibleCloseThreat, boolean takingDamage) {
+        return homeDistSq > 24.0 * 24.0 && (hasVisibleCloseThreat || takingDamage);
+    }
+
+    private boolean hasVisibleCloseThreat() {
+        return threats.observations().stream().anyMatch(o -> o.hasLineOfSight() && o.distanceSq() <= 144.0);
+    }
+
+    private boolean screenedFromVisibleThreats(BlockPos cell) {
+        boolean anyVisible = false;
+        double x = cell.getX() + 0.5, y = cell.getY(), z = cell.getZ() + 0.5;
+        for (var mob : threats.observations()) {
+            if (!mob.hasLineOfSight()) continue;
+            anyVisible = true;
+            if (!localTerrain.screened(mob, x, y, z)) return false;
+        }
+        return anyVisible;
     }
 
     private double nearestThreatDistSq() {
@@ -851,13 +872,21 @@ public final class FabricWorldPort implements GuardPort {
             }
             boolean stalled = !urgent && hostileRouteLastProgressTick != Long.MIN_VALUE
                     && now - hostileRouteLastProgressTick >= 40;
-            if (!unsafe && !late && !stalled && hostileRouteBusy(now)) return;
+            boolean takingExposedDamage = !urgent && hostileRouteStartHealth < Float.MAX_VALUE
+                    && player.getHealth() < hostileRouteStartHealth - 0.5f
+                    && hasVisibleCloseThreat()
+                    && guardRouteDestination != null
+                    && player.blockPosition().distSqr(guardRouteDestination) > 16.0 * 16.0;
+            if (!unsafe && !late && !stalled && !takingExposedDamage && hostileRouteBusy(now)) return;
             recordFailedHostileRetreat(guardRouteDestination, now, unsafe ? 40L : 120L);
-            traceThreat("route", unsafe ? "threat_changed" : late ? "deadline" : stalled ? "stalled" : "failed");
-            cancelBaritoneRouteImmediately(stalled ? "hostile_route_stalled" : "hostile_route_failed");
+            traceThreat("route", unsafe ? "threat_changed" : late ? "deadline"
+                    : takingExposedDamage ? "exposed_damage" : stalled ? "stalled" : "failed");
+            cancelBaritoneRouteImmediately(takingExposedDamage ? "hostile_route_exposed_damage"
+                    : stalled ? "hostile_route_stalled" : "hostile_route_failed");
             guardRouteIssued = retreatRouteActive = blastRoute = false;
             guardRouteDestination = null;
             hostileRouteLastProgressTick = Long.MIN_VALUE;
+            hostileRouteStartHealth = Float.MAX_VALUE;
         }
         if (threats.crowded()) {
             releaseEmergencyStep();
@@ -878,9 +907,14 @@ public final class FabricWorldPort implements GuardPort {
         if (now >= nextHostileRetreatProbe) {
             nextHostileRetreatProbe = now + 20;
             logObservations();
-            BlockPos escape = selectRetreatAnchor(player.blockPosition(), home, safeAnchor, true,
-                    p -> !isRetreatCooledDown(p, now) && acceptableRetreat(p, p.equals(home) ? "home" : "remembered"));
-            if (escape == null) escape = findHostileEscape(player.blockPosition(), now);
+            double homeDistSq = home != null ? player.blockPosition().distSqr(home) : Double.MAX_VALUE;
+            boolean preferCover = preferScreenedCoverOverDistantHome(homeDistSq, hasVisibleCloseThreat(), false);
+            BlockPos escape = preferCover ? findHostileEscape(player.blockPosition(), now, true) : null;
+            if (escape == null) {
+                escape = selectRetreatAnchor(player.blockPosition(), home, safeAnchor, true,
+                        p -> !isRetreatCooledDown(p, now) && acceptableRetreat(p, p.equals(home) ? "home" : "remembered"));
+            }
+            if (escape == null) escape = findHostileEscape(player.blockPosition(), now, false);
             if (escape != null && startHostileRoute(escape, false)) return;
             traceThreat("reject", "no_verified_route");
         }
@@ -925,6 +959,7 @@ public final class FabricWorldPort implements GuardPort {
         hostileRouteStartY = client.player != null ? client.player.blockPosition().getY() : Integer.MIN_VALUE;
         hostileRouteLastProgressTick = routeStarted;
         hostileRouteBestThreatDistSq = nearestThreatDistSq();
+        hostileRouteStartHealth = client.player != null ? client.player.getHealth() : Float.MAX_VALUE;
         traceThreat("route", "issued " + destination.toShortString());
         return true;
     }
@@ -1010,21 +1045,26 @@ public final class FabricWorldPort implements GuardPort {
         emergencyForward = true;
     }
 
-    private BlockPos findHostileEscape(BlockPos player, long now) {
+    private BlockPos findHostileEscape(BlockPos player, long now, boolean requireScreened) {
         var candidates = new ArrayList<BlockPos>();
         for (int dx = -12; dx <= 12; dx += 3) {
             for (int dz = -12; dz <= 12; dz += 3) {
-                if (dx * dx + dz * dz < 36 || dx * dx + dz * dz > 144) continue;
+                if (dx * dx + dz * dz < 16 || dx * dx + dz * dz > 144) continue;
                 for (int dy = -2; dy <= 2; dy++) {
                     BlockPos cell = player.offset(dx, dy, dz);
                     if (isRetreatCooledDown(cell, now)) continue;
                     if (validateHomeGround(cell, true) != null || !isClearAnchorSpace(cell)
                             || !isClearAnchorSpace(cell.above())) continue;
-                    if (safeFromThreats(cell)) candidates.add(cell);
+                    if (requireScreened) {
+                        if (screenedFromVisibleThreats(cell)) candidates.add(cell);
+                    } else if (safeFromThreats(cell)) {
+                        candidates.add(cell);
+                    }
                 }
             }
         }
-        candidates.sort(Comparator.comparingInt((BlockPos p) -> p.getY() >= player.getY() ? 0 : 1)
+        candidates.sort(Comparator.comparingInt((BlockPos p) -> screenedFromVisibleThreats(p) ? 0 : 1)
+                .thenComparingInt(p -> p.getY() >= player.getY() ? 0 : 1)
                 .thenComparingDouble(player::distSqr));
         return candidates.stream().limit(32).filter(this::isHomeCandidate).findFirst().orElse(null);
     }

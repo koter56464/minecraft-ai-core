@@ -548,8 +548,14 @@ public final class UniversalGoalMission {
                                 finish(Phase.FAILED, "INSUFFICIENT_TOOL_DURABILITY", TaskOutcome.PATH_FAILED);
                             return;
                         }
-                        if (departureReserve == 0 && budget.carriedFood() < budget.reserveTarget()) {
-                            departureReserve = budget.reserveTarget();
+                        int desiredReserve = budget.reserveTarget();
+                        if (current.gatherSource().requiredPickaxeTier().satisfies(ItemRecipe.ToolTier.IRON)
+                                && budget.climb() <= 12) {
+                            // Proactive surface food buffer before descending into deep underground layers.
+                            desiredReserve = Math.max(desiredReserve, 14);
+                        }
+                        if (departureReserve == 0 && budget.carriedFood() < desiredReserve) {
+                            departureReserve = desiredReserve;
                             return;
                         }
                         if (budget.missingExitFood()) {

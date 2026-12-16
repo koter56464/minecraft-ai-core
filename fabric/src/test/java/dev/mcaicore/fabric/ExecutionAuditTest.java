@@ -126,4 +126,21 @@ final class ExecutionAuditTest {
         assertEquals("PICKUP_RETRY_EXHAUSTED", chain.primaryCode());
         assertEquals("FRONTIER_EXHAUSTED", chain.terminalCode());
     }
+
+    @Test void surfaceTrailCalibrationPreventsBloatedSurfaceReturnFoodWithoutMaskingUndergroundDepth() {
+        // 59m from HOME on surface (climb=4) with bloated 196m wandering trail -> calibrated to ~87m.
+        int calibrated = UniversalGoalExecution.calibrateSurfaceTrail(196, 59.0 * 59.0, 4);
+        assertTrue(calibrated < 100 && calibrated >= 80);
+        // Deep underground (climb=30) keeps full recorded trail for safety.
+        assertEquals(196, UniversalGoalExecution.calibrateSurfaceTrail(196, 59.0 * 59.0, 30));
+    }
+
+    @Test void distantHomeUnderVisibleCloseThreatPrefersScreenedCoverFirst() {
+        // 71 blocks away from HOME with visible skeleton at 6 blocks (4242424242 failure case) -> seek cover first.
+        assertTrue(FabricWorldPort.preferScreenedCoverOverDistantHome(71.0 * 71.0, true, false));
+        assertTrue(FabricWorldPort.preferScreenedCoverOverDistantHome(71.0 * 71.0, false, true));
+        // Nearby HOME (<= 24 blocks) or no visible close threat / damage keeps HOME as primary retreat anchor.
+        assertFalse(FabricWorldPort.preferScreenedCoverOverDistantHome(12.0 * 12.0, true, true));
+        assertFalse(FabricWorldPort.preferScreenedCoverOverDistantHome(71.0 * 71.0, false, false));
+    }
 }
