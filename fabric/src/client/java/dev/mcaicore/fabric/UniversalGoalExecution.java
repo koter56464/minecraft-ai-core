@@ -1287,7 +1287,9 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         reclaimTableTarget = null;
         reclaimTableBroken = false;
         reclaimTableStartedTick = -1;
-        if (gatherSource != null && isOre(gatherSource) && !canCraftPortableTable()) {
+        if (gatherSource != null && packTable(gatherSource.requiredPickaxeTier(), radius,
+                isOre(gatherSource), world.inventoryCount(RecipeCatalog.CRAFTING_TABLE),
+                client.player.getInventory().getFreeSlot() >= 0)) {
             reclaimTableTarget = workstations.findReclaimableBotTable();
             if (reclaimTableTarget != null) {
                 reclaimTableStartedTick = tick;
@@ -2810,14 +2812,10 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         return total;
     }
 
-    private boolean canCraftPortableTable() {
-        var inv = world.inventorySnapshot();
-        if (inv.getOrDefault(RecipeCatalog.CRAFTING_TABLE, 0) >= 1) return true;
-        for (var e : inv.entrySet()) {
-            if (e.getKey().endsWith("_log") && e.getValue() >= 1) return true;
-            if (e.getKey().endsWith("_planks") && e.getValue() >= 4) return true;
-        }
-        return false;
+    static boolean packTable(ItemRecipe.ToolTier tier, int radius, boolean ore, int tables, boolean space) {
+        // Logs and planks may already be committed to handles. Reclaim only a known
+        // bot placement, also before long trips for non-ore pickaxe resources.
+        return tables == 0 && space && (ore || (tier != ItemRecipe.ToolTier.NONE && radius >= 24));
     }
 
     private boolean tickReclaimBotTable(long tick) {
@@ -2861,7 +2859,10 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
                 }
                 return true;
             }
-            if (!selectToolFor(new ItemRecipe.GatherSource(RecipeCatalog.CRAFTING_TABLE,
+            if (stepOwner == null || !stepOwner.equals(tokenSupplier.get()) || !world.miningAllowed(reclaimTableTarget)
+                    || protection.inspectHarvestTarget(reclaimTableTarget,
+                            configSupplier.get().protectStructures()).protectedCell()
+                    || !selectToolFor(new ItemRecipe.GatherSource(RecipeCatalog.CRAFTING_TABLE,
                     List.of(RecipeCatalog.CRAFTING_TABLE), ItemRecipe.ToolTier.NONE, "AXE", false),
                     client.level.getBlockState(reclaimTableTarget))) {
                 reclaimTableTarget = null;
