@@ -264,6 +264,8 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
     private boolean bulkOre;
     private long returnStarted = -1;
     private int returnAscentSteps;
+    private final Set<BlockPos> returnDetours = new HashSet<>();
+    private final List<BlockPos> stairHistory = new ArrayList<>();
     private int returnAscentStartY = Integer.MIN_VALUE;
     private long lastScanNs;
 
@@ -530,6 +532,8 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
 
     @Override public void beginMission() {
         loopTrail.clear();
+        stairHistory.clear();
+        returnDetours.clear();
         returnWaypoints.clear();
         travelledFloors.clear();
         workstations.resetMission();
@@ -548,12 +552,31 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         return workstations.hasNearbyFurnace();
     }
 
+    static BlockPos reserveSupport(BlockPos column, java.util.function.Predicate<BlockPos> solid) {
+        for (int drop = 3; drop >= 1; --drop) {
+            var support = column.below(drop);
+            if (solid.test(support)) return support;
+        }
+        return null;
+    }
+
+    private void preserveHomeFloor(BlockPos home) {
+        // Preserve one actual support per column in SafeAnchorPolicy's ledge probe.
+        travelledFloors.add(home.below());
+        for (int x = -2; x <= 2; x++) for (int z = -2; z <= 2; z++) {
+            var support = reserveSupport(home.offset(x, 0, z), p -> isLoaded(p)
+                    && !client.level.getBlockState(p).getCollisionShape(client.level, p).isEmpty());
+            if (support != null) travelledFloors.add(support);
+        }
+    }
+
     @Override public StepTickResult initializeHome(long tick) {
         BlockPos player = client.player.blockPosition();
         if (!ExecutionBounds.contains(world.recordedHome(), player)) {
             return StepTickResult.failed(ExecutionBounds.reject("PLAYER_OUTSIDE_HOME_RADIUS", world.recordedHome(), player));
         }
         if (world.recordedHome() != null) {
+            preserveHomeFloor(world.recordedHome());
             return !isLoaded(world.recordedHome()) || world.isHomeCandidate(world.recordedHome())
                     ? StepTickResult.COMPLETED : StepTickResult.failed("RECORDED_HOME_UNSAFE");
         }
@@ -567,6 +590,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
             if (nativeNav.isActive()) nativeNav.cancelHard("HOME_RECORDED");
             homeDestination = null;
             surveyingHome = false;
+            preserveHomeFloor(player);
             log.info("MCAICORE autonomy_home_recorded at={}", player.toShortString());
             return StepTickResult.COMPLETED;
         }
@@ -810,7 +834,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
             returnAscentStartY = Integer.MIN_VALUE;
             returnWaypoints.clear();
             for (var wp : loopTrail.snapshot()) returnWaypoints.addLast(fromWaypoint(wp));
-            for (BlockPos ep : excavationTrail) {
+            for (BlockPos ep : stairHistory) {
                 if (returnWaypoints.isEmpty() || !returnWaypoints.peekLast().equals(ep)) {
                     returnWaypoints.addLast(ep);
                 }
@@ -855,15 +879,27 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
                 return StepTickResult.RUNNING;
             }
         }
-        if (safeHome && home.getY() - player.getY() >= 3 && returnAscentSteps < 24
-                && startExcavation(null, tick, home)) {
+        // Reconnect to a higher recorded stair, even when the distant HOME is
+        // temporarily unavailable. Arrival still needs the original verified HOME.
+        BlockPos reconnect = reconnectStair(player, stairHistory, p -> isLoaded(p) && standable(toPoint(p))
+                && homeTravelAllowed(p) && !blockCooldowns.isOnCooldown(p, tick));
+        if (home.getY() - player.getY() >= 3 && returnAscentSteps < 24
+                && (safeHome || reconnect != null)
+                && startExcavation(null, tick, reconnect != null ? reconnect : home)) {
             if (returnAscentStartY == Integer.MIN_VALUE) returnAscentStartY = player.getY();
             returnAscentSteps++;
             return StepTickResult.RUNNING;
         }
         // A stationary obstruction or nearby mob can temporarily invalidate the anchor.
         if (!safeHome && isLoaded(home) && tick - returnStarted < 180) return StepTickResult.RUNNING;
-        return StepTickResult.failed("RETURN_HOME_ROUTE_FAILED:" + nativeNav.lastFailure());
+        if (!safeHome) world.isSafeAnchor(home, reason -> log.info("MCAICORE return_anchor_rejected reason={}", reason));
+        return StepTickResult.failed("RETURN_HOME_ROUTE_FAILED:" + nativeNav.failureOr(
+                safeHome ? "NO_SAFE_ASCENT" : "HOME_UNSAFE"));
+    }
+
+    static BlockPos reconnectStair(BlockPos feet, List<BlockPos> history, java.util.function.Predicate<BlockPos> valid) {
+        return history.stream().filter(p -> p.getY() >= feet.getY() + 2 && p.distSqr(feet) <= 144)
+                .filter(valid).min(Comparator.comparingDouble(feet::distSqr)).orElse(null);
     }
 
     private void releaseHurdleKeys() {
@@ -2368,6 +2404,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         if (excavationLegs >= MAX_EXCAVATION_SAFETY_CEILING || tokenSupplier.get() == null) return false;
         BlockPos player = client.player.blockPosition();
         BlockPos home = world.recordedHome();
+        boolean ascending = source == null && pickupTarget != null && returnStarted >= 0;
         boolean oreCut = source != null && pickupTarget == null && isOre(source);
         if (source != null && !oreCut && pickupTarget == null) {
             veinHints.removeIf(pos -> drops.nearUnsafeDrop(pos) || !isLoaded(pos) || !matchesGatherBlock(pos, source)
@@ -2451,6 +2488,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
                         || (pickupTarget == null && !withinOutboundExcavationMargin(home, player, landing))
                         || !withinStepOrHomeBound(home, originAnchor, landing, searchRadius)
                         || (pickupTarget == null ? excavationVisited.contains(landing) || blockCooldowns.isOnCooldown(landing, tick)
+                            : ascending ? dy < 0 || returnDetours.contains(landing)
                             : digDistance(landing, pickupTarget) >= digDistance(player, pickupTarget))
                         // A stone stratum is a valid floor. Keep the floor intact via travelledFloors.
                         || (source != null && !stoneQuarryMode && isLoaded(landing.below())
@@ -2479,6 +2517,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
                     }
                     score += staircaseTieBreak(landing, hints.getFirst(), cuts);
                 }
+                if (ascending) score -= dy * 2;
                 if (score >= best) continue;
                 best = score;
                 candidate = landing;
@@ -2518,6 +2557,10 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
             }
         }
         Flight.plan("goal.excavation", "sourceCategory", "UNFILTERED_ORE_HINT", "leg", excavationLegs);
+        if (ascending) {
+            returnDetours.add(player);
+            returnDetours.add(candidate);
+        }
         excavationVisited.add(player);
         excavationVisited.add(candidate);
         excavationLanding = candidate;
@@ -2610,6 +2653,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
             if (result == NativeBaritoneNavigator.Result.MOVING) return StepTickResult.RUNNING;
             if (result == NativeBaritoneNavigator.Result.REACHED && excavationDeparture != null) {
                 excavationTrail.addLast(excavationDeparture);
+                if (returnStarted < 0 && stairHistory.size() < 512) stairHistory.add(excavationDeparture);
             }
             if (result == NativeBaritoneNavigator.Result.FAILED) {
                 blockCooldowns.recordFailure(excavationLanding, tick);
