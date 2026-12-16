@@ -122,6 +122,7 @@ public final class FabricWorldPort implements GuardPort {
     private String lastDiagnosticLine = "";
     private BlockPos home;
     private BlockPos safeAnchor;
+    private final java.util.ArrayDeque<BlockPos> dryTrail = new java.util.ArrayDeque<>();
     private Runnable onCancelNativeNav = () -> { };
     private Runnable onGuardReleased = () -> { };
     private BooleanSupplier acquireGuardRouteScope = () -> false;
@@ -209,6 +210,7 @@ public final class FabricWorldPort implements GuardPort {
     }
 
     private void clearLifeReferences() {
+        dryTrail.clear();
         nextHostileRetreatProbe = 0;
         threats = new Snapshot(Long.MIN_VALUE, List.of());
         if (melee != null) melee.reset();
@@ -402,7 +404,13 @@ public final class FabricWorldPort implements GuardPort {
         // hostile mobs can change after the original observation.
         if (safeAnchor != null && !isSafeAnchor(safeAnchor, null)) safeAnchor = null;
         if (!lavaNear && player.onGround() && player.getAirSupply() > 180
-                && isSafeAnchor(pos, null)) safeAnchor = pos.immutable();
+                && isSafeAnchor(pos, null)) {
+            safeAnchor = pos.immutable();
+            if (dryTrail.isEmpty() || dryTrail.peekFirst().distSqr(pos) >= 4) {
+                dryTrail.addFirst(safeAnchor);
+                if (dryTrail.size() > 24) dryTrail.removeLast();
+            }
+        }
         int rawAir = player.getAirSupply();
         int rawMaxAir = player.getMaxAirSupply();
         int rawFood = player.getFoodData().getFoodLevel();
@@ -1023,6 +1031,15 @@ public final class FabricWorldPort implements GuardPort {
         return true;
     }
 
+    static BlockPos recentExit(BlockPos player, Iterable<BlockPos> recent, Predicate<BlockPos> safe) {
+        // Try the known walk back up the stair, which a flat +/-2 probe cannot represent.
+        for (var point : recent) {
+            double distance = point.distSqr(player);
+            if (distance >= 100 && distance <= 24 * 24 && safe.test(point)) return point;
+        }
+        return null;
+    }
+
     private void respondToHostiles() {
         var player = client.player;
         long now = client.level.getGameTime();
@@ -1120,7 +1137,13 @@ public final class FabricWorldPort implements GuardPort {
                 int verticalGap = home != null ? Math.abs(home.getY() - player.blockPosition().getY()) : Integer.MAX_VALUE;
                 boolean preferCover = preferScreenedCoverOverDistantHome(homeDistSq, verticalGap, hasVisibleCloseThreat(), false);
                 // findHostileEscape ranks screened sites first, then other verified local exits.
-                escape = preferCover ? findHostileEscape(player.blockPosition(), now, false) : null;
+                if (preferCover) {
+                    escape = recentExit(player.blockPosition(), dryTrail,
+                            p -> !isRetreatCooledDown(p, now) && safeFromThreats(p)
+                                    && ExecutionBounds.contains(home, p) && isHomeCandidate(p)
+                                    && screenedFromVisibleThreats(p));
+                    if (escape == null) escape = findHostileEscape(player.blockPosition(), now, false);
+                }
                 if (escape == null) {
                     escape = selectRetreatAnchor(player.blockPosition(), home, safeAnchor, true,
                             p -> !isRetreatCooledDown(p, now) && acceptableRetreat(p, p.equals(home) ? "home" : "remembered"));

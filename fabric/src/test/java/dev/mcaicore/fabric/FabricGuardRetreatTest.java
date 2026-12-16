@@ -33,6 +33,15 @@ final class FabricGuardRetreatTest {
     }
 
     @Test
+    void steepRecentEscapeMustBeScreenedAndRevalidated() {
+        var stair = PLAYER.above(9).north(9);
+        var trail = List.of(PLAYER.north(3), PLAYER.north(14), stair, PLAYER.above(25));
+        assertEquals(stair, FabricWorldPort.recentExit(PLAYER, trail, stair::equals));
+        assertNull(FabricWorldPort.recentExit(PLAYER, trail, p -> false));
+        assertNull(FabricWorldPort.recentExit(PLAYER, List.of(PLAYER, PLAYER.above(25)), p -> true));
+    }
+
+    @Test
     void activeRetreatCannotIssueAnAlreadyReachedGoal() {
         assertNull(FabricWorldPort.selectRetreatAnchor(PLAYER, PLAYER.offset(3, 0, 0),
                 PLAYER, true, position -> true));
