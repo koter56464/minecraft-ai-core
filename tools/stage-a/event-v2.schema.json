@@ -44,7 +44,7 @@
       "RouteRequested","RoutePublished","RouteCancelled","RouteState","RouteCandidate",
       "OwnershipChanged","HumanOverride","LeaseBound","LeaseEnded","Prediction","ServerFact",
       "Correction","Receipt","Reconciled","MissionEnded","Death","Disconnect","RecordingClosed",
-      "RecordingGap","Wait","Incident","CaptureTiming","DropLinked","ProofObserved",
+      "RecordingGap","Wait","Incident","CaptureTiming","ExcavationRemoval","ExecutionTiming","HomeSearch","WorksiteProposed","DropLinked","ProofObserved",
       "ActionSpan","DecisionAlternative","DecisionTrace","Failure","HomeRecorded","HomeRejected",
       "IdleTickSummary","Movement","PlacementAttempt","RouteRejected","SpatialReset","TargetSwitch",
       "BaritonePath","BaritonePathStep","ManualTestState",

@@ -11,7 +11,18 @@ public final class ReportingGameTestAdapter implements LanguageAdapter {
         var test = LanguageAdapter.getDefault().create(mod, name, FabricClientGameTest.class);
         FabricClientGameTest reporting = context -> {
             System.out.println("MCAICORE_TEST START " + name);
-            test.runTest(context);
+            try {
+                test.runTest(context);
+            } catch (RuntimeException | Error failure) {
+                // Fabric may terminate without CLIENT_STOPPING after an assertion,
+                // death or waitFor timeout. Seal on the producer thread before rethrow.
+                try {
+                    context.runOnClient(client -> NavFlightRecorder.stopAll());
+                } catch (RuntimeException | Error closing) {
+                    failure.addSuppressed(closing);
+                }
+                throw failure;
+            }
             System.out.println("MCAICORE_TEST DONE " + name);
         };
         return type.cast(reporting);

@@ -65,7 +65,8 @@ final class BehaviorFlight implements Flight.Sink {
         Flight.attach(null);
         if (persistent) {
             journal.close();
-            journal.await(1200);
+            if (!journal.await(2000) || journal.failure != null)
+                System.err.println("MCAICORE Flight close incomplete: " + journal.failure);
         }
     }
 

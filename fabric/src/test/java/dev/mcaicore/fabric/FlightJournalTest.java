@@ -40,6 +40,22 @@ class FlightJournalTest {
         return text.toString();
     }
 
+    @Test void failureTailIsDrainedBeforeShutdownAndSecondCloseIsHarmless() throws Exception {
+        var j = journal(20, 65536, 1 << 20);
+        j.start();
+        int seq = 0;
+        for (String kind : List.of("Death", "MissionEnded", "Disconnect", "RecordingClosed"))
+            assertTrue(j.offer(event(++seq, kind), true));
+        j.close();
+        pool.remove().run();
+        j.close();
+        assertTrue(j.await(100));
+        assertTrue(pool.isEmpty());
+        assertTrue(read().contains("RecordingClosed"));
+        assertTrue(JsonParser.parseString(Files.readString(dir().resolve("manifest.json")))
+                .getAsJsonObject().get("closed").getAsBoolean());
+    }
+
     @Test void stalledConsumerReservesTerminalSpaceAndExplainsLostRange() throws Exception {
         var j = journal(8,65536,1<<20);
         j.start();

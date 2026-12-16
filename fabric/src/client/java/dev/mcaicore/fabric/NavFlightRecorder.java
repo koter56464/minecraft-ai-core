@@ -53,8 +53,10 @@ public final class NavFlightRecorder {
 
     static String warning() { return behavior == null ? null : behavior.warning(); }
 
-    static void stopAll() {
-        if (behavior != null) behavior.close();
+    static synchronized void stopAll() {
+        BehaviorFlight current = behavior;
+        behavior = null;
+        if (current != null) current.close();
         if (globalInstance != null) globalInstance.closeAndDrain(500);
     }
 
