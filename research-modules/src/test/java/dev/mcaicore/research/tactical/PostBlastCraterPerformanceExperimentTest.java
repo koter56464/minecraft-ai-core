@@ -26,6 +26,16 @@ import org.junit.jupiter.api.Test;
  */
 final class PostBlastCraterPerformanceExperimentTest {
 
+    @Test void searchLeavesRoomForResultPublicationEvenOnShortDeadlines() {
+        for (long limit : new long[]{1, 1000, 100_000, 1_500_000, 10_000_000}) {
+            var budget = TacticalSurvivalPlanner.searchBudget(new ComputeBudget(limit, 333, 44));
+            assertTrue(budget.maxTimeNanos() > 0 && budget.maxTimeNanos() <= limit);
+            if (limit >= 1000) assertTrue(budget.maxTimeNanos() < limit);
+            assertEquals(333, budget.maxOps());
+            assertEquals(44, budget.maxNodes());
+        }
+    }
+
     @Test
     void experimentB5_craterBoundsFirstEliminates95PercentOfBlastResistanceQueriesAndMeetsBudget() {
         GridBlastWorld base = new GridBlastWorld.Builder(-14, -2, -14, 29, 8, 29)

@@ -99,9 +99,16 @@ public final class TacticalSurvivalPlanner implements TacticalPlanner {
             int nodes,
             String reason) {}
 
+    // Leave time for the last indivisible candidate, conservative fallback and
+    // publishing the result. Never restart a minimum-duration search at deadline.
+    static ComputeBudget searchBudget(ComputeBudget total) {
+        long reserve = Math.min(300_000L, total.maxTimeNanos() / 5);
+        return new ComputeBudget(total.maxTimeNanos() - reserve, total.maxOps(), total.maxNodes());
+    }
+
     @Override
     public TacticalPlanResult plan(TacticalRequest req) {
-        ComputeBudget.Tracker tracker = new ComputeBudget.Tracker(req.budget());
+        ComputeBudget.Tracker tracker = new ComputeBudget.Tracker(searchBudget(req.budget()));
         boolean stale = req.header().isStale(req.constraints().maxFreshSnapshotAgeTicks());
         lastBlastCoreNanos = 0L;
         lastBlastCoreBudgetExhausted = false;
@@ -382,7 +389,8 @@ public final class TacticalSurvivalPlanner implements TacticalPlanner {
         }
         if (!blastThreats.isEmpty() && !tracker.isExhausted()) {
             long remNanos = tracker.remainingNanos();
-            long subTimeNanos = Math.min(blastCoreSubBudgetNanos, Math.max(40_000L, (remNanos * 55L) / 100L));
+            if (remNanos < 40_000L) return out;
+            long subTimeNanos = Math.min(blastCoreSubBudgetNanos, (remNanos * 55L) / 100L);
             int remOps = Math.max(100, req.budget().maxOps() - tracker.ops());
             int subOps = Math.min(12_000, Math.max(100, (remOps * 55) / 100));
             int subNodes = Math.min(BLAST_CORE_MAX_NODES, Math.max(16, req.budget().maxNodes()));
@@ -393,7 +401,7 @@ public final class TacticalSurvivalPlanner implements TacticalPlanner {
             var bRes = blastEscapeCore.plan(bReq);
             lastBlastCoreNanos = System.nanoTime() - t0;
             lastBlastCoreBudgetExhausted = bRes.budgetExhausted();
-            tracker.consumeOps(Math.min(bRes.opsConsumed(), Math.max(1, remOps / 2)));
+            tracker.consumeOps(bRes.opsConsumed());
 
             if (!bRes.trajectory().isEmpty()) {
                 int k = bRes.trajectory().size();
