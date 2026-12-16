@@ -1499,6 +1499,18 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
 
     // ------------------------------------------------------------------ gather
 
+    static BlockPos stagingStep(BlockPos now, BlockPos interrupted, Iterable<BlockPos> recent,
+                                java.util.function.Predicate<BlockPos> safe) {
+        if (interrupted == null || now.getY() - interrupted.getY() < 18) return null;
+        for (var point : recent) {
+            // Stay well above the last work face and off the cell that triggered Guard.
+            if (point.getY() >= interrupted.getY() + 10 && point.getY() <= interrupted.getY() + 18
+                    && now.getY() - point.getY() >= 6 && point.distSqr(interrupted) <= 24 * 24
+                    && safe.test(point)) return point;
+        }
+        return null;
+    }
+
     private void resumeGather(long tick) {
         drops.clearInterval();
         // Keep only passive evidence. nextStationary validates any read-only hint against
@@ -1518,6 +1530,23 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         for (var receipt : pendingGatherPickups) recentGatherBreaks.put(receipt.origin(), tick + PICKUP_EVIDENCE_TICKS);
         lastBreakProgressTick = excavationBreakStarted = tick;
         lastBreakStage = -1;
+        if (progressHint == null || !isOre(gatherSource) || activeDescentPlan != null
+                || !drops.pendingDrops.isEmpty() || !pendingGatherPickups.isEmpty()
+                || deepDrop != null || nativeNav.isActive() || targetBlock != null
+                || !client.player.onGround() || client.player.isInWater()) return;
+        var staging = stagingStep(client.player.blockPosition(), lastStepFooting, excavationTrail.reversed(),
+                pos -> homeTravelAllowed(pos) && ExecutionBounds.contains(world.recordedHome(), pos)
+                        && withinHorizontalRadius(pos, searchRadius + 8)
+                        && standable(toPoint(pos)) && !blockCooldowns.isOnCooldown(pos, tick)
+                        && world.isHomeCandidate(pos));
+        if (staging != null && startHomeLeg("GOAL_REJOIN_STEP", staging, tick)) {
+            // Reuse the movement-only landing lifecycle. Never replay a stale cut.
+            excavationLanding = staging;
+            excavationDeparture = null;
+            excavationBlock = null;
+            excavationClearance = List.of();
+            excavationProgress.reset();
+        }
     }
 
     private record SpaceAttempt(CoreEngine.Token owner, int slot, ItemStack stack, BlockPos feet,

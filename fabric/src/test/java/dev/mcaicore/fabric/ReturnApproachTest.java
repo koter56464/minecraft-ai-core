@@ -21,6 +21,16 @@ final class ReturnApproachTest {
         assertTrue(UniversalGoalExecution.retraceAllowed(home, player, player.above(8)));
     }
 
+    @Test void resumingAfterRetreatReusesASafeStepAboveTheThreatInsteadOfTheOldFace() {
+        var face = BlockPos.ZERO;
+        var now = face.above(40);
+        var safe = face.above(12).west(10);
+        var history = List.of(face, face.above(9), face.above(11), safe, now);
+        assertEquals(safe, UniversalGoalExecution.stagingStep(now, face, history, safe::equals));
+        assertNull(UniversalGoalExecution.stagingStep(now, face, history, p -> false));
+        assertNull(UniversalGoalExecution.stagingStep(face.above(5), face, history, p -> true));
+    }
+
     @Test void reconnectsOnlyToLoadedHigherStairsAndIgnoresOldDistantBranches() {
         var feet = BlockPos.ZERO;
         var higher = feet.above(4).east(3);
