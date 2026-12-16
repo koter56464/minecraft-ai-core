@@ -17,6 +17,13 @@ final class MovementWindowTest {
         assertFalse(walk.loop(171, 0, 0, 0));
     }
 
+    @Test void earnedProgressSeparatesProductiveOutAndBackTrips() {
+        var window = new MovementWindow();
+        for (int i = 0; i <= 50; i++) assertFalse(window.loop(i, .15 * i, 0, 0));
+        window.clear();
+        for (int i = 51; i <= 100; i++) assertFalse(window.loop(i, .15 * (100 - i), 0, 0));
+    }
+
     @Test void successfulLegsCannotResetQuarryWithoutAPickup() {
         assertTrue(UniversalGoalExecution.quarryStalled(20, 8));
         assertFalse(UniversalGoalExecution.quarryStalled(20, 15));

@@ -123,7 +123,10 @@ final class NativeBaritoneNavigator {
     private long requestTick;
     private int rejectedBounds, rejectedProtection, rejectedUnloaded;
 
+    void recordProgress() { movement.clear(); }
+
     void resetFailures() {
+        recordProgress();
         firstFailure = globalRejection = lastReportedReason = null;
     }
 

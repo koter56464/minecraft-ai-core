@@ -380,6 +380,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
                         "basis", "TAKE_AND_BLOCK_ABSENT", "attribution", "INDETERMINATE");
                 Flight.linked("Reconciled", "goal.pickup", inference, "authorship", "UNKNOWN");
                 pickedUp += pickup.amount();
+                nativeNav.recordProgress();
                 lastQuarryPickupLeg = excavationLegs;
                 blockedSince = -1;
                 failedFrontiers = 0;
