@@ -80,6 +80,9 @@ public final class UniversalGoalMission {
         Map<String, Integer> inventorySnapshot();
         default Map<String, Integer> planningInventorySnapshot() { return inventorySnapshot(); }
         default void beginMission() { }
+        default boolean supplyRequested() { return false; }
+        default StepTickResult prepareSupply(long tick) { return StepTickResult.failed("SUPPLY_UNAVAILABLE"); }
+        default StepTickResult finalizeEquipment(String target, long tick) { return StepTickResult.COMPLETED; }
         default boolean surfaceSearch() { return false; }
         default MiningBudget miningBudget(PlanStep step, int radius) { return null; }
         /** Pure read-only hint preparation while mission is suspended (never mutates inputs/slots/nav). */
@@ -131,6 +134,7 @@ public final class UniversalGoalMission {
 
     public int departureReserve() { return active() && !stepStarted ? departureReserve : 0; }
     private boolean homeInitialized;
+    private boolean preparing;
     private UUID missionId;
     private int requiredOutput;
     private int correlatedOutput;
@@ -237,9 +241,12 @@ public final class UniversalGoalMission {
         if (requestedEpoch != snapshot.controlEpoch()) { feedback.accept("STALE_EPOCH"); return false; }
         if (!Objects.equals(requestedSession, snapshot.sessionId())) { feedback.accept("SESSION_MISMATCH"); return false; }
 
-        PlanResult plan = planner.plan(normalized, desiredTotalCount,
+        boolean provision = actuator.supplyRequested();
+        if (desiredTotalCount < 1 || desiredTotalCount > ResourceDependencyPlanner.MAX_TARGET_COUNT) return false;
+        PlanResult plan = provision ? PlanResult.failure(normalized, desiredTotalCount, "SUPPLY_PENDING")
+                : planner.plan(normalized, desiredTotalCount,
                 actuator.planningInventorySnapshot(), actuator.hasNearbyCraftingTable(), actuator.hasNearbyFurnace(), actuator.availableSources(clampedRadius));
-        if (!plan.ok() && !missingObservedSource(plan)) {
+        if (!provision && !plan.ok() && !missingObservedSource(plan)) {
             feedback.accept(plan.failureReason());
             return false;
         }
@@ -275,6 +282,7 @@ public final class UniversalGoalMission {
         stepStarted = false;
         reason = null;
         homeInitialized = false;
+        preparing = provision;
         planningAfterExploration = false;
         phase = plan.ok() ? Phase.EXECUTING : Phase.PLANNING;
         return true;
@@ -462,6 +470,14 @@ public final class UniversalGoalMission {
             if (!homeInitialized) return;
         }
 
+        if (preparing) {
+            StepTickResult supply = actuator.prepareSupply(now);
+            if (supply.outcome() == StepOutcome.STEP_COMPLETED) preparing = false;
+            else if (supply.outcome() != StepOutcome.RUNNING)
+                finish(Phase.FAILED, supply.detail(), TaskOutcome.PATH_FAILED);
+            return;
+        }
+
         if (outputDeadline >= 0) {
             reconcileOutput(now);
             return;
@@ -473,7 +489,11 @@ public final class UniversalGoalMission {
                 if (!hasAcquisitionProof()) {
                     finish(Phase.FAILED, "TARGET_POSSESSION_WITHOUT_ACQUISITION_PROOF", TaskOutcome.PATH_FAILED);
                 } else if (ownedTarget() >= targetCount) {
-                    finish(Phase.SUCCEEDED, "GOAL_REACHED_AT_HOME", TaskOutcome.COMPLETED_CONFIRMED);
+                    StepTickResult equipment = actuator.finalizeEquipment(targetItem, now);
+                    if (equipment.outcome() == StepOutcome.STEP_COMPLETED)
+                        finish(Phase.SUCCEEDED, "GOAL_REACHED_AT_HOME", TaskOutcome.COMPLETED_CONFIRMED);
+                    else if (equipment.outcome() != StepOutcome.RUNNING)
+                        finish(Phase.FAILED, equipment.detail(), TaskOutcome.PATH_FAILED);
                 } else {
                     finish(Phase.FAILED, "GOAL_ITEM_LOST_BEFORE_HOME", TaskOutcome.PATH_FAILED);
                 }

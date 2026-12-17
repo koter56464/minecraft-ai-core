@@ -19,6 +19,19 @@ final class GoalProofContractTest {
     private static final String PLANKS = "minecraft:oak_planks";
     private static final String COBBLE = "minecraft:cobblestone";
 
+    @Test void provisionUnderLeaseCannotManufactureOutputOrBypassProof() {
+        var f = new Fixture(true);
+        f.provision = true;
+        f.start("diamond", 1);
+        assertEquals(0, f.steps);
+        f.inventory.put("minecraft:diamond", 1);
+        f.tick(4);
+        assertEquals(Phase.FAILED, f.phase());
+        assertEquals("TARGET_POSSESSION_WITHOUT_ACQUISITION_PROOF", f.mission.state().reason());
+        assertEquals(0, f.receipts);
+        assertNull(f.snapshot().activeTaskId());
+    }
+
     @Test void exhaustedApproachBudgetReplacesStoneEvenWithAnOldPickAndResumesOriginalGoal() {
         var f = new Fixture(true);
         f.inventory.put("minecraft:stone_pickaxe", 1);
@@ -336,6 +349,12 @@ final class GoalProofContractTest {
         final UniversalGoalMission mission = new UniversalGoalMission(engine, this, null);
         UUID proofId;
         int receipts, bindings, walks, steps, pending;
+        boolean provision;
+        @Override public boolean supplyRequested() { return provision; }
+        @Override public StepTickResult prepareSupply(long tick) {
+            assertNotNull(snapshot().activeTaskId());
+            return StepTickResult.COMPLETED;
+        }
         String proofItem, settle;
         boolean discarded, breakClear = true;
         Supplier<StepTickResult> step = () -> StepTickResult.RUNNING;
