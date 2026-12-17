@@ -24,6 +24,17 @@ final class GatherDropsTest {
         assertNull(queue.take(id, 1, 1));
     }
 
+    @Test void loopBlacklistCanRetireOnlyAnUncommittedStalledDrop() {
+        var pending = new GatherDrops.Pending(BlockPos.ZERO, 0, 0);
+        assertFalse(pending.blockedAfterStall("NO_SAFE_GOAL", false));
+        assertTrue(pending.recordLocalFailure("STALLED", 80));
+        assertTrue(pending.blockedAfterStall("NO_SAFE_GOAL", false));
+        assertFalse(pending.blockedAfterStall("PROTECTED", false));
+        assertFalse(pending.blockedAfterStall("NO_SAFE_GOAL", true));
+        pending.resetRouteFailures();
+        assertFalse(pending.blockedAfterStall("NO_SAFE_GOAL", false));
+    }
+
     @Test void strandedPickupMayYieldToShoreOnlyAfterARealStallWithoutPendingContact() {
         var pending = new GatherDrops.Pending(BlockPos.ZERO, 0, 0);
         var water = new WaterTransit();

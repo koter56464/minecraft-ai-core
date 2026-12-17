@@ -4377,6 +4377,12 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
                     activeDescentPlan = descentPlan;
                     scaffoldReturnStartedTick = 0;
                 }
+            } else if (pending.blockedAfterStall(nativeNav.lastFailure(),
+                    activeDescentPlan != null || !pendingGatherPickups.isEmpty() || nativeNav.fatalFailure() != null)) {
+                // A loop blacklist can remove the final contact cell. Retire only
+                // this drop under the existing bounded replacement allowance.
+                recordPrimaryStepFailure("PICKUP_STALLED");
+                drops.abandon(pending, item.blockPosition());
             } else {
                 return StepTickResult.failed(nativeNav.lastFailure() == null ? "PICKUP_PATH_REJECTED" : nativeNav.lastFailure());
             }

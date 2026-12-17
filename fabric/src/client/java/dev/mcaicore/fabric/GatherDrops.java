@@ -36,6 +36,11 @@ final class GatherDrops {
 
         private boolean stalled;
 
+        boolean blockedAfterStall(String reason, boolean committed) {
+            return stalled && attempts > 0 && !committed && recoveryLanding == null
+                    && !abandonedUnsafe && "NO_SAFE_GOAL".equals(reason);
+        }
+
         boolean missedContactTwice(long tick) {
             return stoppedLegs >= 2 && tick >= settleUntil && recoveryLanding == null;
         }
