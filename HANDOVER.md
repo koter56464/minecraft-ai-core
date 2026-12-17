@@ -1,4 +1,23 @@
-# HANDOVER.md — Minecraft AI Core (`research/fundamental-core-architecture`)
+# Stabilization handover
+
+## Stabilization · 17 December 2026
+
+**`research/codex-stabilization` · tested code `42bb75b`** · [Full verification report](docs/verification/42bb75b/README.md) · [Results JSON](docs/verification/42bb75b/results.json)
+
+Keep this branch experimental. The [35 changes since `c6d7242`](docs/verification/42bb75b/COMMITS.md) cover canopy descent, HOME recovery, resource reserves, tick cost, authorized storage, armor, Nether return and combat. The [test workflow](REPRODUCTION.md) distinguishes first attempts from reruns.
+
+1. Reproduce the canopy start on `4242424242`. HOME registration failed after 118 ticks even though the earlier canopy replay and both former blind seeds passed.
+2. Review the fatal creeper encounter on `931625087` at tick 16,932. Mining and recovery consumed 8,194 and 1,841 ticks respectively.
+3. Investigate `NO_SAFE_GOAL` after crafting three TNT. Preserve the first failure when evaluating the two successful repeats.
+4. Repeat the development matrix and both former blind seeds after changes. Draw two fresh seeds only at 4/5 or better and 2/2. Keep the 18,000-active-tick limit and repeat the isolated timing check.
+5. Check physical takeover during bow draw, rebound keys, OS focus and remote Paper before release acceptance.
+
+---
+
+<details>
+<summary>Historical record · 7ce4efb. The figures below belong to earlier builds.</summary>
+
+## HANDOVER.md — Minecraft AI Core (`research/fundamental-core-architecture`)
 
 > **Date:** 2026-12-16
 > **Status:** Targeted fix pass completed on `7ce4efb`. **Win rate on dev matrix is 1/5 PASS (below the 3/5 target for blind-seed testing); `RELEASE_ACCEPTANCE` is NOT claimed.**
@@ -52,3 +71,5 @@
 - `build/audit-runs/natural-2026121401-7ce4efb/` (`PLAYER_LIFE_CHANGED` at `Y=19`, `p50=0.2738 ms`, `p99=2.2310 ms`)
 - `build/audit-runs/natural-4242424242-7ce4efb/` (`PLAYER_LIFE_CHANGED` at `Y=79`, `p99=2.0156 ms`)
 - `build/audit-runs/natural-931625087-7ce4efb/` (`STOPPED_WITHOUT_VERIFIED_ARRIVAL`, `p99=2.4016 ms`)
+
+</details>

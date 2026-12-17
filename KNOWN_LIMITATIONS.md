@@ -1,4 +1,19 @@
-# KNOWN_LIMITATIONS.md — Open Defects, Boundary Conditions & Deferred Risks
+# Known limitations
+
+## Stabilization · 17 December 2026
+
+**`research/codex-stabilization` · tested code `42bb75b`** · [Full verification report](docs/verification/42bb75b/README.md) · [Results JSON](docs/verification/42bb75b/results.json)
+
+The [current issue list](KNOWN_ISSUES.md) covers the active branch. The immediate blockers are unsafe canopy starts, lethal creeper encounters and an intermittent HOME failure after TNT crafting. The two former blind seeds passed. Fresh blind validation is pending.
+
+The armor and TNT fixtures use explicitly authorized containers. The Nether fixture uses a HOME in the same dimension. No broad storage discovery, cross-dimension routing, physical input or remote multiplayer acceptance is claimed. The isolated performance result covers one completed mission.
+
+---
+
+<details>
+<summary>Historical record · fundamental architecture research. The figures below belong to earlier builds.</summary>
+
+## KNOWN_LIMITATIONS.md — Open Defects, Boundary Conditions & Deferred Risks
 
 Per Sections 13 and 15, this branch is a **verified research & reconstruction prototype**, **not** a declared `RELEASE_ACCEPTANCE` production release. The following known limitations and open defects remain explicitly documented for **Astra / Codex**:
 
@@ -38,3 +53,5 @@ Per Sections 13 and 15, this branch is a **verified research & reconstruction pr
 - **Upstream Fabric pre-`START` boot race (`RC-17`):** Occasional silent `exit=0` before `Test thread` starts when launching 4 JVMs with short stagger (`1.5s`); mitigated by `--stagger 4.0`. `run_parallel.py` always detects this (`verified=false`) and never reports a false pass.
 - **`SpawnHomeRegressionGameTest` pre-command inventory flake:** Under `setUseConsistentSettings(false)`, random spawn (`RESPAWN_RADIUS=10`) can occasionally pick up a stray natural world item during chunk download before any `mcaicore` command is issued.
 - **Not yet re-run full 31/31 `--preset fast` on `63b2d02`:** Full 31/31 passed on `2c55086`, and targeted regressions (`CanopyHome`, `CraftingWorkstation`, `LowCeilingPickup`, `TerracePickup`, `HumanControl`, `CreeperEscape`, `NaturalDiamondPickaxe`) passed on `63b2d02`. Astra/Codex should run one clean `--preset fast --stagger 4.0` pass on `63b2d02` as its first validation check.
+
+</details>

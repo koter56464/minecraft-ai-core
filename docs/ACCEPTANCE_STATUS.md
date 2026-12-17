@@ -1,4 +1,28 @@
-# Acceptance & Local Branch Status
+# Acceptance and branch status
+
+## Stabilization · 17 December 2026
+
+**`research/codex-stabilization` · tested code `42bb75b`** · [Full verification report](verification/42bb75b/README.md) · [Results JSON](verification/42bb75b/results.json)
+
+**Decision · Keep experimental.** The server confirmed 3/5 development missions and 2/2 former blind missions. New blind runs required at least 4/5 development passes. The initial milestones score was 2/3 and both TNT repeats passed. [Known issues](../KNOWN_ISSUES.md) include physical takeover and remote Paper.
+
+| Evidence | Result |
+|---|---|
+| JAR | `mcaicore-0.4.0-dev.jar` |
+| SHA-256 | `9D04E3355AC4C5183C8FCC3720D3C76067C89AA90C27D9B68D9A99AA55AF4EF5` |
+| Automated checks | Java 573/573, Python 12/12, zero skips |
+| Controlled suites | Fast 31/31, extra 4/4, full inventory 1/1 |
+| Isolated profile | PASS, 1.1504 ms session connectedTick p99 and 40.7044 ms maximum goal |
+| Flight | 16/16 journals verified |
+
+[GameTest ledger](verification/42bb75b/GAMETESTS.md) · [Reproduction](../REPRODUCTION.md) · [Code history](verification/42bb75b/COMMITS.md)
+
+---
+
+<details>
+<summary>Historical record · 13 December 2026. The figures below belong to earlier builds.</summary>
+
+## Acceptance & Local Branch Status
 
 Snapshot taken on 2026-12-13. The P0.2 entries identify the tested code separately from the documentation checkpoint.
 
@@ -52,3 +76,5 @@ This ledger tracks current local branches, verified artifacts, automated test re
 
 - No branch merges into `fix/c4-survival-regressions` or `main` and no remote `git push` occur without explicit owner approval.
 - Acceptance of future features is determined by deterministic automated test + GameTest evidence plus targeted risk-based review (and hands-on physical verification only when input/focus/UI ergonomics are affected).
+
+</details>

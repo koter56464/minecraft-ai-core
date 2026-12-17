@@ -3,6 +3,8 @@
 > [!WARNING]
 > Minecraft AI Core is an **early development prototype**. Always test in an isolated Fabric profile and disposable worlds first.
 
+On `research/codex-stabilization`, supervise autonomous missions. Keep `F8` available and try a short HOME return on dry ground first. The [current test report](verification/42bb75b/README.md) records canopy, creeper and return failures. The new expedition scenarios use a trusted local API. The GUI cannot register chests or launch these scenarios.
+
 ## 1. Requirements
 
 | Component | Version | Required? |

@@ -1,4 +1,28 @@
-# BENCHMARKS.md — Minecraft AI Core (`research/fundamental-core-architecture`)
+# Performance and navigation
+
+## Stabilization · 17 December 2026
+
+**`research/codex-stabilization` · tested code `42bb75b`** · [Full verification report](docs/verification/42bb75b/README.md) · [Results JSON](docs/verification/42bb75b/results.json)
+
+One isolated client completed `7771402` with a diamond pickaxe at HOME. Flight was enabled and G1 logged 176 pauses. The maximum pause was 16.086 ms across the process lifetime.
+
+| Phase | Samples | p50 ms | p95 ms | p99 ms | max ms |
+|---|---:|---:|---:|---:|---:|
+| connectedTick, active | 9,578 | 0.2342 | 0.6332 | 1.1363 | 15.6900 |
+| connectedTick, session | 9,642 | 0.2353 | 0.6341 | 1.1504 | 42.1785 |
+| goal, active | 9,578 | 0.0707 | 0.3441 | 0.7195 | 15.3153 |
+| goal, session | 9,642 | 0.0704 | 0.3438 | 0.7195 | 40.7044 |
+
+Whole-session p99 had 0.3496 ms to spare against 1.5 ms. No goal sample exceeded 100 ms. Treat this as a single successful run. M3 ran separately without game clients and reached 0.968 ms p99.
+
+[Navigation, recovery, inventory and timing by run](docs/verification/42bb75b/BENCH.md) · [Measurement procedure](REPRODUCTION.md)
+
+---
+
+<details>
+<summary>Historical record · 7ce4efb. The figures below belong to earlier builds.</summary>
+
+## BENCHMARKS.md — Minecraft AI Core (`research/fundamental-core-architecture`)
 
 > **Code Commit:** `7ce4efb6c67082aea888e04f750f4acdde2c28c4` (`7ce4efb`)
 > **Built JAR:** `fabric/build/libs/mcaicore-0.4.0-dev.jar`
@@ -36,3 +60,5 @@ All 5 runs executed sequentially, **1 isolated worker at a time (`--workers 1 --
 ### Remaining Performance Note (`D07`)
 - `p50` is now consistently **0.20–0.27 ms** across all 5 seeds (including `2026121401`).
 - `p99 <= 1.5 ms` was met on `3241517` (`1.3918 ms`) and nearly met on `7771402` (`1.5267 ms`), while shorter/early-terminated runs (`4242424242`, `2026121401`, `931625087`) still showed `p99 = 2.02–2.40 ms` and single-tick `max = 204–291 ms` (caused by the first `Gather 3x oak_log` / `Gather 3x cobblestone` tick before `Baritone` chunk-cache warmup and `LocalReachabilityFilter` BFS spikes).
+
+</details>

@@ -1,5 +1,7 @@
 # Developer Guide
 
+For `research/codex-stabilization`, start with the [build and verification workflow](../REPRODUCTION.md) and [results for `42bb75b`](verification/42bb75b/README.md). Core and `research-modules` target Java 21. Fabric uses JDK 25. Run M3 without game clients, then reuse the exported launch spec for all client checks.
+
 This guide covers building Minecraft AI Core from source, running automated tests and live Minecraft 26.3 Fabric Client GameTests, and contributing cleanly under the project's engineering policies.
 
 For supervised gameplay tests in a disposable world, see [Manual Test Runner](MANUAL_TEST_RUNNER.md).

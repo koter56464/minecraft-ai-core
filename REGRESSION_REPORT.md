@@ -1,4 +1,27 @@
-# REGRESSION_REPORT.md — Minecraft AI Core (`research/fundamental-core-architecture`)
+# Regression results
+
+## Stabilization · 17 December 2026
+
+**`research/codex-stabilization` · tested code `42bb75b`** · [Full verification report](docs/verification/42bb75b/README.md) · [Results JSON](docs/verification/42bb75b/results.json)
+
+| Check | Result |
+|---|---|
+| Java | 573/573 across three modules, zero skips |
+| Python | 11 replay/schema checks and one preset check passed |
+| Fast, extra, full inventory | 31/31, 4/4, 1/1 |
+| Milestones | 2/3 first pass. TNT acquired all three items but failed HOME selection. Both independent retries passed. |
+| Natural Survival | 3/5 development, 2/2 former blind. No new blind draws. |
+| Isolated 7771402 | PASS, 9,578 ticks, 1.1504 ms session p99 |
+| Flight | 16/16 sealed and verified, including all three failed attempts |
+
+[All controlled attempts](docs/verification/42bb75b/GAMETESTS.md) · [Natural mission evidence](docs/verification/42bb75b/BENCH.md) · [Open issues](KNOWN_ISSUES.md)
+
+---
+
+<details>
+<summary>Historical record · 7ce4efb. The figures below belong to earlier builds.</summary>
+
+## REGRESSION_REPORT.md — Minecraft AI Core (`research/fundamental-core-architecture`)
 
 > **Verified Code Commit:** `7ce4efb6c67082aea888e04f750f4acdde2c28c4` (`7ce4efb`)
 > **Packaged JAR:** `fabric/build/libs/mcaicore-0.4.0-dev.jar`
@@ -45,3 +68,5 @@ Skipped test (pre-existing): `StageDPendingTest.replayedCommandIdMustReturnCurre
 | **D10** | P1 | **FIXED** | `2bea1fc`: `inspectPath` cache invalidated on `protectionRevision()` and `IPath` change. |
 | **D11** | P2 | **FIXED** | `8ccdf82`: Separated `firstCause`/`lastCause`/`primaryCause`/`terminalCause` + real Git build metadata in `RunStarted`. |
 | **D12** | P1 | **OPEN (Intermittent precondition flake; did not recur in `fast-final-recheck` 31/31)** | Reproduced in `fast-651c55a/worker-0/client.log`; passed cleanly in `fast-final-recheck` (`7ce4efb`). |
+
+</details>

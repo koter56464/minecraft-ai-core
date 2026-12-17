@@ -86,16 +86,16 @@ flowchart LR
 ## 6. Development Roadmap
 
 ### Near-Term — Stabilization & Verification (`develop`)
-1. Verify complete `diamond_pickaxe` acquisition and return to the original safe `HOME` from empty inventory in ordinary Survival. Track the consistent Fabric fixture separately under the [P0.2 evidence rules](P02_INTEGRATION_READINESS.md).
+1. Improve canopy descent, creeper defense and safe HOME selection after crafting. [Stabilization results](verification/42bb75b/README.md) cover three of five development seeds and both former blind seeds from empty inventory. Keep controlled fixtures and ordinary Survival separate.
 2. Complete real input rebinds, shield across `F8`, OS focus, native GUI and remote Paper 26.3 checks before release acceptance.
 
 ### Next — Reusable Skill Library
 3. Refactor gather, craft, smelt, food acquisition, workstation placement, and navigation executors into a uniform composable **Skill** interface with explicit preconditions, telemetry, and fail-closed cleanup.
-4. Add **storage skills** (chest indexing in `WorldKnowledgeStore`, inventory-full offloading, material retrieval) and expand armor/shield/torch progression.
+4. Extend the trusted local `ExpeditionOrder` contract. It currently permits bounded transfers with authorized single chests. Preserve world, menu, block entity and inventory checks if adding discovery or a user interface.
 
 ### Medium-Term — Adaptive Mod Integration & Capability Discovery
 6. Introduce a runtime **Capability Registry** that discovers installed mods, environment type (integrated single-player vs. multiplayer/Paper), available navigation or bridge providers, and active permissions on world join.
 7. Enable skills and planners to adapt cleanly to discovered capabilities instead of assuming a fixed mod profile.
 
 ### Long-Term — Multi-Dimension & Nether Autonomy
-8. Implement hazard-aware Nether shelter survey, routing, and paired-portal transitions as outlined in [`docs/nether-autonomy-architecture.md`](nether-autonomy-architecture.md).
+8. Build on the controlled in-dimension Nether return. Shelter survey and paired-portal transitions remain on the [Nether roadmap](nether-autonomy-architecture.md).

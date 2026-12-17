@@ -17,6 +17,22 @@
 
 ---
 
+## Stabilization results · 17 December 2026
+
+**Use under supervision in a disposable world.** The tested build [`42bb75b`](https://github.com/koter56464/minecraft-ai-core/commit/42bb75baa0a3108149768e38aa16e57d81c4a3c7) passed the isolated performance check. Two Natural missions and the first TNT return failed. Keep `research/codex-stabilization` separate from `develop` pending reliable returns and survival.
+
+| Check | Result |
+|---|---|
+| Java unit tests | **573/573**, zero skipped. Core 243, research modules 47, Fabric 283 |
+| Python | Replay and schema 11/11, preset selection 1/1 |
+| Server-checked GameTests | Fast 31/31, extra 4/4, full inventory 1/1 |
+| Milestones | **2/3**. Diamond armor and Nether return passed. TNT passed both separate retries after an initial HOME failure. |
+| Natural Survival | **3/5** development, **2/2** former blind. New blind runs required 4/5 and 2/2. |
+| Isolated `7771402` | PASS in 9,578 ticks. Active connectedTick p99 **1.1363 ms**, whole session **1.1504 ms**. Maximum session goal time **40.7044 ms**. |
+| Flight verification | **16/16** journals sealed, zero violations. Includes failed missions. |
+
+[Full report and JAR digest](docs/verification/42bb75b/README.md) · [GameTests](docs/verification/42bb75b/GAMETESTS.md) · [Natural and timing data](docs/verification/42bb75b/BENCH.md) · [JSON](docs/verification/42bb75b/results.json) · [Reproduction](REPRODUCTION.md)
+
 ## Why This Architecture Is Interesting
 
 Most Minecraft bot prototypes either wrap a brittle scripting loop around an LLM or depend on server-side cheats and privileged APIs. Minecraft AI Core takes a different approach:
@@ -43,7 +59,7 @@ flowchart TB
 
 ## Current Status & Capabilities
 
-The table below reflects the **actual verified repository state** as of December 2026. Published features (`main`), the experimental `develop` branch, controlled test results, natural-world observations, unresolved defects, and planned features are strictly separated.
+The results above apply to `research/codex-stabilization`. The table distinguishes these experiments from earlier branch capabilities and future work.
 
 | Area | Status | Where | What Actually Works & Verification Scope |
 | --- | --- | --- | --- |
@@ -51,11 +67,11 @@ The table below reflects the **actual verified repository state** as of December
 | **SurvivalGuard** | **Published** | `main`, `develop` | Tick-level lava/fire escape, drowning air-seek, low-health retreat, auto-eat, critical tool protection, and Return `HOME`. Hostile-threat retreat is implemented on `develop`. Life-critical responses remain active independently of optional toggles. |
 | **Baritone Navigation & Bounded Gathering** | **Published** | `main`, `develop` | Scoped Baritone pathing (`CustomGoalProcess` & `MineProcess`), bounded oak harvesting with `HOME` return, drop provenance reconciliation in single-player, open-screen autonomy, authenticated background autonomy, and clean disconnect cache save. |
 | **Native In-Game GUI, HUD & Validated Config** | **Experimental (`develop`)** *(physical checks open)* | `develop` | Non-pausing native GUI (`K` / `/mcaicore gui`) with Simple & Advanced modes, live HUD overlay (including active food-acquisition activity/target/progress on `develop`), mid-mission sprint & Guard tuning, and versioned `mcaicore.properties` migration/recovery. |
-| **Universal Goal Planning, Crafting, Smelting & Protection** | **Experimental** | `develop` | Dependency planning, vanilla crafting and furnace operation, excavation, protected structures, bounded gathering and HOME return. P0.2 separates strict integrated proof from heuristic multiplayer correlation. Its [review ledger](docs/P02_INTEGRATION_READINESS.md) distinguishes the broad Paper and Singleplayer checks from the final targeted tests. The empty-inventory diamond pickaxe mission remains open. |
+| **Goal planning, crafting, smelting and protection** | **Experimental** | `develop` and stabilization | The [P0.2 ledger](docs/P02_INTEGRATION_READINESS.md) covers earlier proof rules. On the stabilization branch, five of seven ordinary Survival missions returned HOME with a server-confirmed diamond pickaxe from an empty start. |
 | **Autonomous Food Acquisition & Hunting** | **Experimental** | `develop` | `FoodSurvivalCoordinator` and `FoodSurvivalExecutor` support foraging, hunting, cooking, HOME return and resuming a suspended step. Controlled late meals and a distant return passed. Long expeditions can still exhaust accessible food or time out during Guard recovery. |
-| **Reusable Storage Skills (Chests & Offloading)** | **Planned** | Roadmap | Chest indexing in `WorldKnowledgeStore`, inventory-full offloading, and material retrieval; not yet implemented. |
+| **Home storage and offloading** | **Controlled tests** | Stabilization | A trusted local `submitExpedition` order can authorize specific single chests and bounded transfers. The armor test left unrelated contents intact. Unregistered containers stay protected. General indexing and an expedition GUI remain open. |
 | **Adaptive Mod Integration & Capability Discovery** | **Planned** | Roadmap | Runtime discovery of installed mods, server/client environment capabilities, and optional bridges; not yet implemented. |
-| **Nether & Multi-Dimension Autonomy** | **Planned** | [`docs/nether-autonomy-architecture.md`](docs/nether-autonomy-architecture.md) | Architecture designed for sheltered Nether routing, lava/ghast/piglin admission checks, and paired-portal handoffs; not yet implemented. |
+| **Nether return** | **Controlled test** | Stabilization | One return to a registered HOME covered a 45-block separation in 179 ticks with live hazards. [Portal routing and broader Nether autonomy](docs/nether-autonomy-architecture.md) remain planned. |
 
 ---
 
@@ -80,15 +96,16 @@ See the full player guide for controls, configuration, and troubleshooting: **[I
 
 # 2. Build and test the pure Java 21 domain module (JAVA_HOME = JDK 21)
 ./fabric/gradlew -p . clean build
+./fabric/gradlew -p research-modules clean build
 
 # 3. Build the Fabric mod, run unit tests, and compile Client GameTests (JAVA_HOME = JDK 25)
 ./fabric/gradlew -p fabric clean build gametestClasses
 
-# 4. Run the live Minecraft 26.3 Fabric Client GameTest suite (JAVA_HOME = JDK 25)
-./fabric/gradlew -p fabric runClientGameTest
+# 4. Export the launch spec for isolated suites (JDK 25)
+./fabric/gradlew -p fabric -I tools/parallel-gametest/export-launch-spec.gradle exportClientGameTestSpec
 ```
 
-On Windows PowerShell, use `.\fabric\gradlew.bat`. See **[Developer Guide](docs/DEVELOPMENT.md)** for full setup details, module layout, and testing workflows.
+Follow the [verification workflow](REPRODUCTION.md) for suite selection, client isolation and profiling. On Windows PowerShell, use `.\fabric\gradlew.bat`. See **[Developer Guide](docs/DEVELOPMENT.md)** for full setup details, module layout, and testing workflows.
 
 ---
 

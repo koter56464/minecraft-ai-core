@@ -5,6 +5,12 @@ Compiles `gametestClasses` **once** via Gradle, exports Fabric Loom's exact laun
 
 P0.3 defaults to four workers and the fast preset when no selection is given. Use a fresh output directory for each run. Each selected entrypoint is wrapped by a test-only Fabric language adapter. PASS requires an exact ordered START/DONE pair per class, no test errors, a zero process exit and no timeout. A completed class proves only its own assertions. The older benchmark below used process exits alone. Timers run during staggered launches. Cleanup owns and waits for each direct child JVM, including after a forced kill. A hard kill of the Python parent bypasses its cleanup. Only mcaicore.* properties are accepted. Use --skip-build only with unchanged compiled inputs.
 
+## Stabilization selections
+
+`fast` has 31 tests. The three `milestones` test armor from authorized storage, a Nether HOME return and TNT crafting after creeper combat. Full inventory and the four extra cases use explicit selections. These suites are independent of Natural Survival.
+
+See the [build, hidden-desktop requirements and launch commands](../../REPRODUCTION.md) and [per-test outcomes](../../docs/verification/42bb75b/GAMETESTS.md). Worker directories isolate files. The stock runner does not create hidden Win32 desktops. Use a separate desktop launcher when running unattended.
+
 ## Isolation Model (Per Worker `worker-<i>`)
 
 Each worker runs with completely separate runtime state under `<out>/worker-<i>/`:
@@ -76,7 +82,7 @@ All 26 original fast Single-Player Client GameTests — including `AiCoreGuiGame
    - `PaperRangeGameTest` connects to hardcoded `127.0.0.1:25773` (single shared Paper instance) and must NOT be sharded across workers sharing one server.
    - `BackgroundSprintProbe` checks real OS foreground window focus (`User32.FindWindow`) and must run standalone.
 2. **Do not overlap two heavy matrices:** Never run two parallel GameTest matrices (or a 4-worker SP matrix + a live Paper benchmark) simultaneously when measuring performance or tick timings.
-3. **Amdahl's Law floor:** Parallelism is bounded by the single longest test class in the selection (`StationaryMiningGameTest` ≈ 105 s; `NaturalDiamondPickaxeGameTest` ≈ 1,200 s). For fast iteration during P0.3, use `--preset fast` (26 tests) and run `NaturalDiamondPickaxeGameTest` separately or with `--timeout 1800`.
+3. **Amdahl's Law floor:** Parallelism is bounded by the single longest test class in the selection (`StationaryMiningGameTest` ≈ 105 s; `NaturalDiamondPickaxeGameTest` ≈ 1,200 s). For fast iteration, use `--preset fast` (31 tests) and run `NaturalDiamondPickaxeGameTest` separately or with `--timeout 1800`.
 4. **Memory & GPU init budget:** Each Minecraft 26.3 Client GameTest JVM uses ~1.4–1.9 GB peak RSS (`~6.2 GB` combined at 4 workers with `-Xmx2G`). Keep `--stagger 1.5` (seconds) so 4 GLFW/OpenGL contexts do not initialize in the exact same millisecond. Going above 4 workers on this machine is not recommended due to OpenGL context contention and diminishing returns.
 5. **Disk space:** Worker `run/` directories remain under `<out>` for post-mortem log/journal inspection; remove old `fabric/build/parallel-gametest/*` folders periodically.
 
