@@ -594,9 +594,26 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
                 client.player.getFoodData().getFoodLevel(), configSupplier.get().autoEatFoodThreshold(),
                 FoodPolicy.calculateCleanFoodScore(world.collectPlayerFoodCandidates()),
                 client.player.getFoodData().getSaturationLevel());
+        if (budget.missingExitFood() && home != null) {
+            int shorter = verifiedReturnDistance(home, player, trail);
+            if (shorter < trail) budget = MiningBudget.estimate(tier, step.targetAmount(), isOre(step.gatherSource()),
+                    radius, shorter, climb, qualified, all, client.player.getFoodData().getFoodLevel(),
+                    configSupplier.get().autoEatFoodThreshold(), budget.carriedFood(), client.player.getFoodData().getSaturationLevel());
+        }
         log.info("MCAICORE mining_budget item={} estimate={} reserve={} recordedTrail={} saturation={}",
                 step.outputItem(), budget, budget.reserveTarget(),recorded,client.player.getFoodData().getSaturationLevel());
         return budget;
+    }
+
+    // A long exploration loop can precede a short mine. Only replace its surface
+    // prefix with a live walkable path. Keep the underground suffix and climb cost.
+    private int verifiedReturnDistance(BlockPos home, BlockPos player, int original) {
+        if (!world.isHomeCandidate(home)) return original;
+        return ReturnShortcut.distance(home, player, loopTrail.snapshot().reversed().stream()
+                        .map(UniversalGoalExecution::fromWaypoint).toList(), original,
+                p -> homeTravelAllowed(p) && standable(toPoint(p)) && PickupTerrain.walkable(client, toPoint(p))
+                        && client.level.getFluidState(p).isEmpty(),
+                p -> homeTravelAllowed(p) && clear(toPoint(p)), System.nanoTime() + 700_000);
     }
 
     /** Count only the current excursion. Do not spend the previous trip's food again
@@ -2926,6 +2943,10 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
             int returnFood = Math.ceilDiv(projectedTrail + 3 * projectedDepth, 40);
             int availableReturnFood = Math.max(0, client.player.getFoodData().getFoodLevel() - 6)
                     + FoodPolicy.calculateCleanFoodScore(world.collectPlayerFoodCandidates());
+            if (availableReturnFood < returnFood) {
+                int verified = verifiedReturnDistance(home, player, projectedTrail - 2);
+                returnFood = Math.ceilDiv(verified + 2 + 3 * projectedDepth, 40);
+            }
             if (returnFood > 0 && availableReturnFood < returnFood) {
                 recordPrimaryStepFailure("INSUFFICIENT_RETURN_FOOD");
                 log.info("MCAICORE autonomy_excavation_descent_blocked reason=INSUFFICIENT_RETURN_FOOD depth={} food={} avail={} need={}",
