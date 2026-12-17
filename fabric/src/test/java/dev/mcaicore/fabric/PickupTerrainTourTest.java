@@ -9,6 +9,16 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 final class PickupTerrainTourTest {
+    @Test void transientOverlapDoesNotStopAnAirborneOriginCatchAtTheLip() {
+        var lip = net.minecraft.core.BlockPos.ZERO;
+        var flying = net.minecraft.world.phys.Vec3.atCenterOf(lip).add(.2, .15, .4);
+        assertTrue(UniversalGoalExecution.keepOriginCatch(lip, lip, flying, true, false));
+        assertFalse(UniversalGoalExecution.keepOriginCatch(lip, lip, flying, true, true));
+        assertFalse(UniversalGoalExecution.keepOriginCatch(lip, lip.east(), flying, true, false));
+        assertFalse(UniversalGoalExecution.keepOriginCatch(lip, lip, flying.add(0, -2, 0), false, false));
+        assertFalse(UniversalGoalExecution.keepOriginCatch(lip, lip, flying.add(3, 0, 0), false, false));
+    }
+
 
     @Test
     void sweepsAwayThenBackTowardHomeWhenFarthestFirstIsShorter() {

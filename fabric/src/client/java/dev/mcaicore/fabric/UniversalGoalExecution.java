@@ -4143,6 +4143,12 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         return true;
     }
 
+    static boolean keepOriginCatch(BlockPos goal, BlockPos origin, Vec3 item, boolean touching, boolean grounded) {
+        // Vanilla's pickup delay outlasts the first overlap with a moving drop.
+        return (!touching || (!grounded && goal.equals(origin)))
+                && item.y >= goal.getY() - 0.6 && item.distanceToSqr(Vec3.atCenterOf(goal)) <= 2.5 * 2.5;
+    }
+
     private StepTickResult collectGatherDrop(ItemEntity item, ItemRecipe.GatherSource source, long tick) {
         var pending = drops.pendingDrops.get(item.getUUID());
         boolean touching = PickupTerrain.touching(client, item);
@@ -4172,9 +4178,8 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
             // is still airborne near that origin so vanilla's inflated pickup box catches it at tick 10!
             boolean activeOriginCatch = originCatchPos != null
                     && "GOAL_PICKUP".equals(nativeNav.activeLeg().purpose())
-                    && !touching
-                    && item.getY() >= originCatchPos.getY() - 0.6
-                    && item.position().distanceToSqr(Vec3.atCenterOf(originCatchPos)) <= 2.5 * 2.5;
+                    && keepOriginCatch(originCatchPos, pending.origin, item.position(), touching, item.onGround())
+                    && homeTravelAllowed(originCatchPos) && PickupTerrain.walkable(client, toPoint(originCatchPos));
             if (activeOriginCatch) {
                 var navResult = nativeNav.tick(tick);
                 if (navResult == NativeBaritoneNavigator.Result.MOVING) {
