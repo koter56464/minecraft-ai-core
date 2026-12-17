@@ -72,6 +72,16 @@ final class OreApproach {
         return landing.getY() <= player.getY() || player.getY() - focus.getY() <= 6;
     }
 
+    static boolean skirtingCavity(BlockPos player, BlockPos focus, Iterable<BlockPos> newestFirst) {
+        if (player.getY() - focus.getY() < 8) return false;
+        int n = 0;
+        for (BlockPos prior : newestFirst) {
+            if (prior.getY() != player.getY()) return false;
+            if (++n == 4) return true;
+        }
+        return false;
+    }
+
     static double landingCost(BlockPos player, BlockPos landing, BlockPos focus, BlockPos previous) {
         int dy = Math.abs(focus.getY() - landing.getY());
         int horizontal = landing.distManhattan(focus) - dy;

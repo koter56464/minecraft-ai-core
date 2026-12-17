@@ -2574,6 +2574,9 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
             }
             hints = List.of(focus);
         }
+        // Avoid transporting the same cavity penalty indefinitely around a
+        // horizontal ring. All candidates still require a safe floor and cut.
+        boolean detoured = oreCut && OreApproach.skirtingCavity(player, hints.getFirst(), excavationTrail.reversed());
         BlockPos candidate = null;
         List<BlockPos> clearance = List.of();
         double best = Double.POSITIVE_INFINITY;
@@ -2614,7 +2617,15 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
                         score = OreApproach.landingCost(player, landing, focus, excavationTrail.peekLast());
                         // Prefer intact rock to breaking through into a dark open chamber.
                         if (player.distSqr(focus) > 36 && landing.getY() < player.getY()
-                                && !client.level.canSeeSky(player) && opensCavity(landing, side)) score += 4;
+                                && !client.level.canSeeSky(player) && opensCavity(landing, side)) {
+                            score += detoured && !world.hasHostileThreat() ? .25 : 4;
+                        }
+                        if (detoured && landing.getY() == player.getY()) {
+                            // Extend the current bypass instead of turning back towards
+                            // the original obstructed column on the very next step.
+                            var previous = excavationTrail.peekLast();
+                            if (!player.subtract(previous).equals(landing.subtract(player))) score += 2.5;
+                        }
                     }
                     score += staircaseTieBreak(landing, hints.getFirst(), cuts);
                 }

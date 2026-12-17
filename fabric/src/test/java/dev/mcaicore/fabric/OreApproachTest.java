@@ -8,6 +8,16 @@ import java.util.Set;
 import static org.junit.jupiter.api.Assertions.*;
 
 final class OreApproachTest {
+    @Test void boundFlatCavityBypassIndependentlyOfChangingVeinHints() {
+        var feet = BlockPos.ZERO;
+        var level = List.of(feet.north(), feet.north(2), feet.east(), feet.east(2));
+        assertTrue(OreApproach.skirtingCavity(feet, feet.below(20), level));
+        assertFalse(OreApproach.skirtingCavity(feet, feet.below(2), level));
+        assertFalse(OreApproach.skirtingCavity(feet, feet.below(20), level.subList(0, 3)));
+        assertFalse(OreApproach.skirtingCavity(feet, feet.below(20),
+                List.of(feet.north(), feet.north(2), feet.above(), feet.east())));
+    }
+
     @Test void neverExcavateAnotherUphillBranchToReachDeepOre() {
         var feet = BlockPos.ZERO;
         var deep = feet.below(20);
