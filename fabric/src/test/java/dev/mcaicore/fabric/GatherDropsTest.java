@@ -9,6 +9,21 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 final class GatherDropsTest {
+    @Test void visibleRetiredDropKeepsItsOwnTakeLinkWithoutRevivingExpiredEvidence() {
+        var id = UUID.randomUUID();
+        queue.mining(block, 0);
+        queue.observe(id, center, 1, 0, true);
+        queue.abandon(queue.pendingDrops.get(id), block);
+        long until = 160;
+        for (long tick = 1; tick <= 195; tick++)
+            until = UniversalGoalExecution.extendVisibleEvidence(until, tick);
+        assertTrue(until > 195);
+        assertEquals(160, UniversalGoalExecution.extendVisibleEvidence(160, 195));
+        assertNull(queue.take(UUID.randomUUID(), 1, 1));
+        assertEquals(new GatherDrops.Receipt(block, 1), queue.take(id, 1, 1));
+        assertNull(queue.take(id, 1, 1));
+    }
+
     @Test void strandedPickupMayYieldToShoreOnlyAfterARealStallWithoutPendingContact() {
         var pending = new GatherDrops.Pending(BlockPos.ZERO, 0, 0);
         var water = new WaterTransit();

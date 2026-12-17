@@ -359,16 +359,24 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         if (receipt != null) pendingGatherPickups.add(receipt);
     }
 
+    static long extendVisibleEvidence(long until, long tick) {
+        return until < tick ? until : tick + PICKUP_EVIDENCE_TICKS;
+    }
+
     private void confirmGatherPickups(long tick) {
         // Keep only already-linked, continuously visible drops alive during a long
         // batch. This never extends the spawn window or creates new links.
         for (var entry : drops.pendingDrops.entrySet()) {
             var link = entry.getValue();
-            if (!link.abandonedUnsafe && predictedRemovals.contains(link.origin)
-                    && recentGatherBreaks.containsKey(link.origin) && isLoaded(link.origin)
+            if (predictedRemovals.contains(link.origin) && recentGatherBreaks.containsKey(link.origin)
+                    && isLoaded(link.origin)
                     && client.level.getEntity(entry.getKey()) instanceof ItemEntity item && item.isAlive()
-                    && gatherItem.equals(ClientCraftingExecutor.itemIdOf(item.getItem())))
-                recentGatherBreaks.put(link.origin, tick + PICKUP_EVIDENCE_TICKS);
+                    && gatherItem.equals(ClientCraftingExecutor.itemIdOf(item.getItem()))) {
+                // Unsafe access retires the route, not an already registered UUID.
+                // Keep the original deadline if that exact entity disappears.
+                recentGatherBreaks.computeIfPresent(link.origin, (origin, until) ->
+                        extendVisibleEvidence(until, tick));
+            }
         }
         recentGatherBreaks.values().removeIf(until -> tick > until);
         if (pendingGatherPickups.isEmpty()) {
