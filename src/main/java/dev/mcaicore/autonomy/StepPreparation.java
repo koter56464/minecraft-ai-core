@@ -43,14 +43,17 @@ public record StepPreparation(int index, PlanStep step, Map<String, Integer> inp
 
     int expeditionQuota(Map<String, Integer> inventory, List<PlanStep> plan, int radius) {
         int base = liveQuota(inventory);
-        if (base <= 0 || radius < 24 || step.gatherSource() == null || !step.gatherSource().isTreeLog()) return base;
+        if (ingredientDemand < 0 || base <= 0 || radius < 24 || step.gatherSource() == null || !step.gatherSource().isTreeLog()) return base;
         // Count actual handle commitments and yields, including tools after the last mine.
-        // Carry one log only when the projected surplus cannot fund a replacement underground.
+        // A deployed table need not be reclaimable (unsafe, out of reach or
+        // protected). Don't spend the last replacement handles rebuilding it.
         int spare = inventory.getOrDefault(RecipeCatalog.STICK, 0);
         boolean deep = false;
+        boolean deploysTable = false;
         int tools = 0;
         for (int i = index + 1; i < plan.size(); i++) {
             var next = plan.get(i);
+            if (next.kind() == StepKind.ENSURE_CRAFTING_TABLE) deploysTable = true;
             if (next.gatherSource() != null
                     && next.gatherSource().requiredPickaxeTier().satisfies(ItemRecipe.ToolTier.IRON)) deep = true;
             if (RecipeCatalog.STICK.equals(next.outputItem())) spare += next.targetAmount();
@@ -58,7 +61,10 @@ public record StepPreparation(int index, PlanStep step, Map<String, Integer> inp
             spare -= handles;
             if (handles > 0) tools++;
         }
-        return deep && tools >= 2 && spare < 2 ? base + 1 : base;
+        if (!deep || tools < 2) return base;
+        int handles = spare < 2 ? 1 : 0;
+        int table = deploysTable && inventory.getOrDefault(RecipeCatalog.CRAFTING_TABLE, 0) < 2 ? 1 : 0;
+        return base + handles + table;
     }
 
     int liveQuota(Map<String, Integer> inventory) {
