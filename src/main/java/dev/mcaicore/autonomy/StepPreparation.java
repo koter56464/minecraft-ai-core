@@ -41,6 +41,25 @@ public record StepPreparation(int index, PlanStep step, Map<String, Integer> inp
         };
     }
 
+    // A field repair can keep the unfinished suffix only when its ingredients
+    // are already surplus. All other cases require a fresh post-supply plan.
+    static boolean canInsertRepair(List<PlanStep> repair, List<PlanStep> suffix,
+                                   Map<String, Integer> inventory, String target) {
+        if (suffix.isEmpty() || suffix.getFirst().gatherSource() == null
+                || target.equals(suffix.getFirst().outputItem()) || repair.isEmpty()) return false;
+        var demand = new java.util.HashMap<String, Integer>();
+        for (var step : repair) {
+            if (step.kind() != StepKind.ENSURE_CRAFTING_TABLE && step.kind() != StepKind.CRAFT_3X3)
+                return false;
+            if (step.kind() == StepKind.CRAFT_3X3 && target.equals(step.outputItem())) return false;
+            inputsOf(step).forEach((item, count) -> demand.merge(item, count, Integer::sum));
+        }
+        for (var step : suffix) {
+            inputsOf(step).forEach((item, count) -> demand.computeIfPresent(item, (k, n) -> n + count));
+        }
+        return demand.entrySet().stream().allMatch(e -> inventory.getOrDefault(e.getKey(), 0) >= e.getValue());
+    }
+
     int expeditionQuota(Map<String, Integer> inventory, List<PlanStep> plan, int radius) {
         int base = liveQuota(inventory);
         if (ingredientDemand < 0 || base <= 0 || radius < 24 || step.gatherSource() == null || !step.gatherSource().isTreeLog()) return base;

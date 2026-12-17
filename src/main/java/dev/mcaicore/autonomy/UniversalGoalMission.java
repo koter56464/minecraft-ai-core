@@ -705,21 +705,28 @@ public final class UniversalGoalMission {
                 ? "SOURCE_PROTECTED" : "NO_ACCESSIBLE_SOURCE");
     }
 
-    /** Use one replan for the supply chain and reserve another for POST_PLAN_DEFICIT.
-     * The latter observes actual consumption and receipts, including partial ore stock. */
+    /** Insert a self-contained field repair, or reserve a second replan to
+     * account for material consumption and partial ore stock after resupply. */
     private boolean replenishApproachTool() {
-        if (replans + 2 > MAX_REPLANS) return false;
+        if (replans >= MAX_REPLANS) return false;
         String tool = RecipeCatalog.standard().pickaxeItemForTier(ItemRecipe.ToolTier.STONE);
         var inventory = actuator.planningInventorySnapshot();
         var replacement = planner.plan(tool, inventory.getOrDefault(tool, 0) + 1,
                 inventory, actuator.hasNearbyCraftingTable(), actuator.hasNearbyFurnace(),
                 actuator.availableSources(searchRadius));
         if (!replacement.ok() || replacement.steps().isEmpty()) return false;
+        var suffix = steps.subList(stepIndex, steps.size());
+        boolean resume = StepPreparation.canInsertRepair(replacement.steps(), suffix, inventory, targetItem);
+        if (!resume && replans + 2 > MAX_REPLANS) return false;
         replans++;
         Flight.plan("goal.replan", "attempt", replans, "reason", "INSUFFICIENT_TOOL_DURABILITY", "step", stepIndex);
         departureReserve = 0;
         upcoming = null;
-        steps = replacement.steps();
+        if (resume) {
+            var combined = new java.util.ArrayList<>(replacement.steps());
+            combined.addAll(suffix);
+            steps = List.copyOf(combined);
+        } else steps = replacement.steps();
         stepIndex = 0;
         stepStarted = false;
         reason = "REPLAN:APPROACH_TOOL_DEPLETED";
