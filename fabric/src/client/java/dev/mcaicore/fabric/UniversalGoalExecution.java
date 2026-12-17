@@ -385,6 +385,11 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
             var order = boundOrder.order();
             if (hunt == null) hunt = new PowderHunt(client, world, protection, nativeNav, crafting,
                     this::homeTravelAllowed, log);
+            // Supply can take a long detour before the first planned step.
+            if (client.player != null && client.level != null && nativeNav.isActive())
+                recordSupplyTravel(loopTrail, world.recordedHome(), client.player.blockPosition(),
+                        client.player.onGround() && !client.player.isInWater(),
+                        p -> homeTravelAllowed(p) && standable(toPoint(p)));
             return hunt.tick(order.powderStock(), order.radius(), tick, tokenSupplier.get());
         }
         return StepTickResult.COMPLETED;
@@ -1413,6 +1418,12 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         }
         return !goals.isEmpty() && nativeNav.startLeg(purpose, goals, goals::contains,
                 tick, C4SegmentedRoute.PLANNING_TIMEOUT);
+    }
+
+    static void recordSupplyTravel(LoopErasedTrail trail, BlockPos home, BlockPos feet, boolean groundedDry,
+                                   java.util.function.Predicate<BlockPos> safe) {
+        if (home != null && groundedDry && ExecutionBounds.contains(home, feet) && safe.test(feet))
+            trail.observe(toWaypoint(home), toWaypoint(feet));
     }
 
     private void rememberTravel() {
