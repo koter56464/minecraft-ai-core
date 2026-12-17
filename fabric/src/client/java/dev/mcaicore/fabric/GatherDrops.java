@@ -27,6 +27,15 @@ final class GatherDrops {
         private boolean lastLegCalcFailed;
         private int stoppedLegs;
 
+        boolean canRetireWetApproach(boolean replaceable, boolean touching, boolean committedDescent) {
+            // One physically stalled attempt plus independent continuous water evidence.
+            // Never interrupt a committed exit or an item already in contact.
+            return replaceable && !touching && !committedDescent && !abandonedUnsafe
+                    && recoveryLanding == null && stalled && attempts > 0;
+        }
+
+        private boolean stalled;
+
         boolean missedContactTwice(long tick) {
             return stoppedLegs >= 2 && tick >= settleUntil && recoveryLanding == null;
         }
@@ -79,6 +88,7 @@ final class GatherDrops {
             lastLegCalcFailed = "CALC_FAILED".equals(reason);
             if (!lastLegCalcFailed && !"STOPPED_WITHOUT_VERIFIED_ARRIVAL".equals(reason)
                     && !"PLANNING_TIMEOUT".equals(reason) && !"STALLED".equals(reason)) return false;
+            stalled = "STALLED".equals(reason);
             attempts++;
             return true;
         }
@@ -89,6 +99,7 @@ final class GatherDrops {
 
         void resetRouteFailures() {
             stoppedLegs = 0;
+            stalled = false;
             attempts = 0;
             lastLegCalcFailed = false;
         }

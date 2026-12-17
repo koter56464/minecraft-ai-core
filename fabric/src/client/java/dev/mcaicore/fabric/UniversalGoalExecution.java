@@ -3778,6 +3778,20 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
     private StepTickResult collectGatherDrop(ItemEntity item, ItemRecipe.GatherSource source, long tick) {
         var pending = drops.pendingDrops.get(item.getUUID());
         boolean touching = PickupTerrain.touching(client, item);
+        if (client.player.isInWater() && pending.canRetireWetApproach(!isOre(source)
+                && !PickupDescentPolicy.isHighValueItem(source.itemId()), touching,
+                activeDescentPlan != null || originCatchPos != null || breaking || !pendingGatherPickups.isEmpty())
+                && (!nativeNav.isActive() || "GOAL_PICKUP".equals(nativeNav.activeLeg().purpose()))
+                && nativeNav.requestShore(tick)) {
+            if (nativeNav.isActive()) nativeNav.cancelSafe("WATER_EXIT");
+            drops.abandon(pending, item.blockPosition());
+            routedDrop = null;
+            routedCluster = Set.of();
+            targetBlock = null;
+            Flight.event("Rejected", "goal.pickup", "origin", pending.origin, "reason", "STALLED");
+            approachDryExcavationStart(client.player.blockPosition(), tick);
+            return StepTickResult.RUNNING;
+        }
         boolean falling = !item.onGround() && !item.isInWater() && client.level.getGameTime() < pending.landingUntil;
         // Start walking while the item falls only over a known level, solid floor.
         var floorCell = item.blockPosition().atY(client.player.getBlockY());

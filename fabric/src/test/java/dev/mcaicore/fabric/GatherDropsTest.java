@@ -9,6 +9,20 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 final class GatherDropsTest {
+    @Test void strandedPickupMayYieldToShoreOnlyAfterARealStallWithoutPendingContact() {
+        var pending = new GatherDrops.Pending(BlockPos.ZERO, 0, 0);
+        var water = new WaterTransit();
+        for (int tick = 0; tick <= 80; tick++) water.sample(tick, true, .5, 0, .5);
+        assertFalse(pending.canRetireWetApproach(true, false, false));
+        assertTrue(pending.recordLocalFailure("STALLED", 80));
+        assertFalse(pending.canRetireWetApproach(false, false, false));
+        assertFalse(pending.canRetireWetApproach(true, true, false));
+        assertFalse(pending.canRetireWetApproach(true, false, true));
+        assertTrue(pending.canRetireWetApproach(true, false, false) && water.needsShore(80));
+        pending.resetRouteFailures();
+        assertFalse(pending.canRetireWetApproach(true, false, false));
+    }
+
     @Test void unsafePocketBlocksNewCutsButPreservesSeparateTargetsAndPendingReceipts() {
         var id = UUID.randomUUID();
         queue.mining(block, 0);
