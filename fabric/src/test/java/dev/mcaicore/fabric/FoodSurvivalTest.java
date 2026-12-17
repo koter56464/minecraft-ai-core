@@ -169,7 +169,6 @@ final class FoodSurvivalTest {
             @Override public int foodLevel() { return food.get(); }
             @Override public float health() { return 20.0f; }
             @Override public int cleanFoodScore() { return cleanScore.get(); }
-            @Override public boolean hasCleanFood() { return cleanScore.get() > 0; }
             @Override public void begin(long tick) { }
             @Override public StepTickResult tick(long tick, int targetFoodUnits) {
                 if (stepGatherCalls.incrementAndGet() >= 2) {
@@ -255,6 +254,7 @@ final class FoodSurvivalTest {
     }
 
     private void assertFoodHudSummary() {
+        var reads = new AtomicInteger();
         var configRef = new AtomicReference<>(AiCoreConfig.defaults());
         var food = new AtomicInteger(8);
         var cleanScore = new AtomicInteger(0);
@@ -278,8 +278,7 @@ final class FoodSurvivalTest {
             @Override public boolean isEatingFood() { return false; }
             @Override public int foodLevel() { return food.get(); }
             @Override public float health() { return 20.0f; }
-            @Override public int cleanFoodScore() { return cleanScore.get(); }
-            @Override public boolean hasCleanFood() { return cleanScore.get() > 0; }
+            @Override public int cleanFoodScore() { reads.incrementAndGet(); return cleanScore.get(); }
             @Override public void begin(long tick) { }
             @Override public StepTickResult tick(long tick, int targetFoodUnits) { return StepTickResult.RUNNING; }
             @Override public void pause() { }
@@ -290,6 +289,12 @@ final class FoodSurvivalTest {
         var coordinator = new FoodSurvivalCoordinator(
                 engine, foodPort, configRef::get, () -> false, () -> { }, NOPLogger.NOP_LOGGER);
 
+        food.set(20);
+        cleanScore.set(20);
+        coordinator.tick(0, null, false, false, false);
+        assertEquals(1, reads.get(), "one food inventory observation per idle decision");
+        food.set(8);
+        cleanScore.set(0);
         assertNull(coordinator.hudSummary());
         for (int t = 1; t <= 10 && !coordinator.active(); t++) {
             tickEngine(engine, false);

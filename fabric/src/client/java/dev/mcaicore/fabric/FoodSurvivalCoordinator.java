@@ -36,7 +36,6 @@ final class FoodSurvivalCoordinator {
         int foodLevel();
         float health();
         int cleanFoodScore();
-        boolean hasCleanFood();
         void begin(long tick);
         default boolean hasLocalSupply(long tick, int target) { return false; }
         default void localSupplyOnly(boolean local) {}
@@ -210,12 +209,13 @@ final class FoodSurvivalCoordinator {
         int targetReserve = targetFoodReserveOverride >= 0 ? targetFoodReserveOverride : targetReserveSupplier.getAsInt();
         // The mission publishes this only between steps, after HOME is known.
         // Leave ordinary hunger, explicit minimums and short tasks unchanged.
+        int cleanScore = port.cleanFoodScore();
         int requested = universalGoal == null ? 0 : universalGoal.departureReserve();
         if (universalGoal == null || !universalGoal.suspended()) travelReserve = 0;
         if (requested == 0 && universalGoal != null) {
             if (travelReserve > 0) requested = travelReserve;
             else if (clientTick >= nextTravelSupplyCheck && universalGoal.onSurfaceSearch()
-                    && lowTravelReserve(port.cleanFoodScore())) {
+                    && lowTravelReserve(cleanScore)) {
                 nextTravelSupplyCheck = clientTick + 120;
                 requested = 14;
             }
@@ -240,8 +240,8 @@ final class FoodSurvivalCoordinator {
                 port.health(),
                 cfg.autoEatFoodThreshold(),
                 cfg.lowHealthRetreatThreshold(),
-                port.cleanFoodScore(),
-                port.hasCleanFood(),
+                cleanScore,
+                cleanScore > 0,
                 minReserve,
                 targetReserve,
                 clientTick);
@@ -438,9 +438,6 @@ final class FoodSurvivalCoordinator {
             }
             @Override public int cleanFoodScore() {
                 return FoodPolicy.calculateCleanFoodScore(world.collectPlayerFoodCandidates());
-            }
-            @Override public boolean hasCleanFood() {
-                return cleanFoodScore() > 0;
             }
             @Override public boolean hasLocalSupply(long tick, int target) { return exec.hasLocalSupply(tick, target); }
             @Override public void localSupplyOnly(boolean local) { exec.localSupplyOnly(local); }
