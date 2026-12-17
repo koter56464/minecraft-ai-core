@@ -869,6 +869,35 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         return null;
     }
 
+    static boolean canopyTransitCell(BlockPos from, BlockPos to, BlockPos cell) {
+        if (from == null || to == null || from.getY() != to.getY() + 1
+                || from.below().distManhattan(to) != 1) return false;
+        return cell.equals(from) || cell.equals(to) || cell.equals(to.above());
+    }
+
+    private boolean surveyTransit(BlockPos pos) {
+        // During the step the feet briefly occupy the air above the destination.
+        // Recheck the two actual supports, never substitute this test for HOME registration.
+        BlockPos to = homeDestination == null ? null : blockPos(homeDestination);
+        if (!canopyTransitCell(originAnchor, to, pos)) return stableTransit(pos);
+        if (!homeTravelAllowed(pos) || !homeTransitClear(pos) || !homeTransitClear(pos.above())
+                || !homeTravelAllowed(to.above(2)) || !homeTransitClear(to.above(2))) return false;
+        for (var feet : List.of(originAnchor, to)) {
+            var floor = feet.below();
+            if (!homeTravelAllowed(floor)) return false;
+            var state = client.level.getBlockState(floor);
+            if (!state.is(BlockTags.LEAVES)) return stableTransit(pos);
+            if (!state.getFluidState().isEmpty() || !state.isCollisionShapeFullBlock(client.level, floor)
+                    || state.getValueOrElse(net.minecraft.world.level.block.LeavesBlock.PERSISTENT, true)
+                    || protection.previewHarvestTarget(floor, true).protectedCell()) return false;
+            // A distant gap beside the route excludes an anchor but is not on this single step.
+            boolean[] sideGap = {false};
+            if (!world.isSafeAnchor(feet, reason -> sideGap[0] = "UNSAFE_LEDGE".equals(reason))
+                    && !sideGap[0]) return false;
+        }
+        return true;
+    }
+
     private boolean stableTransit(BlockPos pos) {
         if (!homeTravelAllowed(pos) || !homeTransitClear(pos) || !homeTransitClear(pos.above())) return false;
         BlockPos floor = pos.below();
@@ -4599,7 +4628,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
 
         @Override
         public boolean isStandable(Point pos) {
-            return surveyingHome ? stableTransit(blockPos(pos)) : standable(pos);
+            return surveyingHome ? surveyTransit(blockPos(pos)) : standable(pos);
         }
 
         @Override
@@ -4612,7 +4641,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
 
         @Override
         public boolean isProtected(BlockPos pos) {
-            return (surveyingHome && !stableTransit(pos)) || (homeDestination != null && !homeTravelAllowed(pos)) || protection.isProtectedForTravel(pos)
+            return (surveyingHome && !surveyTransit(pos)) || (homeDestination != null && !homeTravelAllowed(pos)) || protection.isProtectedForTravel(pos)
                     || (gatherSource != null && isOre(gatherSource) && !pos.equals(client.player.blockPosition())
                         && !pos.equals(safeStep) && matchesGatherBlock(pos.below(), gatherSource));
         }

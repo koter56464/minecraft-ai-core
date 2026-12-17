@@ -5,6 +5,17 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 final class CanopyLandingTest {
+    @Test void descendingFeetOccupyOnlyTheVerifiedCardinalColumn() {
+        var top = new BlockPos(-2, 27, -4);
+        var landing = top.below().west();
+        for (var cell : java.util.List.of(top, landing.above(), landing))
+            assertTrue(UniversalGoalExecution.canopyTransitCell(top, landing, cell));
+        assertFalse(UniversalGoalExecution.canopyTransitCell(top, landing, landing.north()));
+        assertFalse(UniversalGoalExecution.canopyTransitCell(top, landing.below(), top));
+        assertFalse(UniversalGoalExecution.canopyTransitCell(top, landing.south(), top));
+        assertFalse(UniversalGoalExecution.canopyTransitCell(top, null, top));
+    }
+
     @Test void descendOneLayerWithFullHeadroomAndNoFallOrRepeatedGoal() {
         var feet = BlockPos.ZERO;
         var step = feet.south().below();
