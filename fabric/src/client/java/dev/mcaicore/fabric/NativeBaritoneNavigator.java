@@ -223,7 +223,12 @@ final class NativeBaritoneNavigator {
     }
 
     /** Supplies a bounded set of interaction endpoints for Baritone to route to. */
-    List<Point> interactionGoals(Point target, Predicate<Point> canInteract) {
+    static boolean withinCenterReach(int dx, int dy, int dz, double eyeHeight, double reach) {
+        double vertical = dy + eyeHeight - .5;
+        return dx * dx + dz * dz + vertical * vertical <= reach * reach + 1e-8;
+    }
+
+    List<Point> interactionGoals(Point target, double eyeHeight, double reach, Predicate<Point> canInteract) {
         requireClientThread();
         PlayerState player = world.player();
         if (player == null) return List.of();
@@ -234,6 +239,11 @@ final class NativeBaritoneNavigator {
             for (int dy = -5; dy <= 2; dy++) {
                 for (int dz = -4; dz <= 4; dz++) {
                     if (dx * dx + dz * dz > 18) continue;
+                    // Skip impossible centre rays before world lookups. Preserve
+                    // the actual player's off-centre ray and live hit fallback.
+                    if (!withinCenterReach(dx, dy, dz, eyeHeight, reach)
+                            && (target.x() + dx != origin.getX() || target.y() + dy != origin.getY()
+                            || target.z() + dz != origin.getZ())) continue;
                     Point cell = target.offset(dx, dy, dz);
                     BlockPos pos = toBlockPos(cell);
                     if (world.isChunkLoaded(pos) && world.isWithinTravelBounds(pos) && !world.isProtected(pos)

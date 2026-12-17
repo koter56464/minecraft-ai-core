@@ -1292,7 +1292,8 @@ final class FoodSurvivalExecutor {
     }
 
     private List<Point> approachCellsFor(BlockPos target) {
-        return nativeNav.interactionGoals(toPoint(target), cell -> raycastBlock(target, eyeAt(cell), 0.25) != null);
+        return nativeNav.interactionGoals(toPoint(target), client.player.getEyeHeight(),
+                Math.max(.5, client.player.blockInteractionRange() - .25), cell -> raycastBlock(target, eyeAt(cell), 0.25) != null);
     }
 
     private BlockHitResult raycastBlock(BlockPos pos, Vec3 eye, double reachMargin) {

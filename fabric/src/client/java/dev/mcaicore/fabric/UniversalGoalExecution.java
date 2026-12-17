@@ -4670,7 +4670,8 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
 
     private List<Point> approachCellsFor(BlockPos target) {
         Point origin = toPoint(client.player.blockPosition());
-        return nativeNav.interactionGoals(toPoint(target),
+        return nativeNav.interactionGoals(toPoint(target), client.player.getEyeHeight(),
+                Math.max(.5, client.player.blockInteractionRange() - .25),
                 cell -> (cell.equals(origin) ? liveHit(target, 0.25) : raycastBlock(target, eyeAt(cell), 0.25)) != null);
     }
 

@@ -1025,6 +1025,13 @@ final class NativeBaritoneNavTest {
         assertTrue(settings.allowBreak);
     }
 
+    @Test void reachPrefilterMatchesTheEyeRayIncludingBoundaryAndExtendedReach() {
+        assertTrue(NativeBaritoneNavigator.withinCenterReach(0, -5, 0, 1.62, 4.25));
+        assertFalse(NativeBaritoneNavigator.withinCenterReach(4, -5, 0, 1.62, 4.25));
+        assertTrue(NativeBaritoneNavigator.withinCenterReach(4, -5, 0, 1.62, 6));
+        assertTrue(NativeBaritoneNavigator.withinCenterReach(3, -1, 0, 1.5, 3));
+    }
+
     @Test
     void interactionGoalsExcludeUnsafeCellsBeforeLimitingCandidates() {
         var env = new FakeBaritoneEnv();
@@ -1037,7 +1044,7 @@ final class NativeBaritoneNavTest {
         world.unloadedBlocks.add(new BlockPos(1, 64, 0));
         world.nonStandable.add(target);
         world.travelRadius = 4;
-        assertEquals(List.of(reachable), nav.interactionGoals(target, cell -> cell.y() == 64 && cell.z() == 0
+        assertEquals(List.of(reachable), nav.interactionGoals(target, 1.62, 4.25, cell -> cell.y() == 64 && cell.z() == 0
                 && cell.x() >= 0 && cell.x() != 3));
     }
 
