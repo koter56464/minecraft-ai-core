@@ -335,6 +335,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
 
     record BoundOrder(ExpeditionOrder order, List<AuthorizedDepot> depots) {}
     private BoundOrder boundOrder;
+    private PowderHunt hunt;
     private int depotIndex;
     private long equipClick = -1;
 
@@ -348,6 +349,8 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
     void selectOrder(BoundOrder order) {
         var depot = depot();
         if (depot != null) depot.close(false);
+        world.releaseBow(false);
+        hunt = null;
         boundOrder = order;
         depotIndex = 0;
         equipClick = -1;
@@ -370,7 +373,12 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
             depotIndex++;
             return StepTickResult.RUNNING;
         }
-        if (boundOrder.order().powderStock() > 0) return StepTickResult.failed("HUNT_UNAVAILABLE");
+        if (boundOrder.order().powderStock() > 0) {
+            var order = boundOrder.order();
+            if (hunt == null) hunt = new PowderHunt(client, world, protection, nativeNav, crafting,
+                    this::homeTravelAllowed, log);
+            return hunt.tick(order.powderStock(), order.radius(), tick, tokenSupplier.get());
+        }
         return StepTickResult.COMPLETED;
     }
 
@@ -1592,6 +1600,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
 
     @Override
     public void pause() {
+        world.releaseBow(false);
         if (depot() != null) depot().close(false);
         releaseScaffoldJump();
         try {
