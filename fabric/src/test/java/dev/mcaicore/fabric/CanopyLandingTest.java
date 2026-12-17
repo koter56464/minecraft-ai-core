@@ -5,6 +5,15 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 final class CanopyLandingTest {
+    @Test void onlyStepOntoRevalidatedAdjacentClearanceOneLevelDown() {
+        var feet = BlockPos.ZERO;
+        var step = feet.north().below();
+        var cleared = java.util.Set.of(step, feet.below(), feet.west().below(2));
+        assertEquals(step, UniversalGoalExecution.clearedCanopyStance(feet, cleared, java.util.Set.of(), p -> true));
+        assertNull(UniversalGoalExecution.clearedCanopyStance(feet, cleared, java.util.Set.of(step), p -> true));
+        assertNull(UniversalGoalExecution.clearedCanopyStance(feet, cleared, java.util.Set.of(), p -> false));
+    }
+
     @Test void pruneOnlyAdjacentLeavesWithConfirmedSafeDropAndHeadroom() {
         var feet = BlockPos.ZERO;
         var leaf = feet.east().below();

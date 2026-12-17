@@ -623,6 +623,17 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         }
         Flight.event("HomeSearch", "goal.home", "survey", surveyingHome, "visited", surveyedStances,
                 "rejected", rejectedHomeCells.size(), "found", candidate != null);
+        // A cleared leaf can expose another layer of the crown, not yet
+        // a HOME. Descend one verified step to inspect the next layer.
+        if (candidate == null && leafCuts > 0 && !world.hasHostileThreat()
+                && client.player.onGround() && isLoaded(player) && client.level.getBlockState(player.below()).is(BlockTags.LEAVES)) {
+            candidate = clearedCanopyStance(player, triedLeaves, rejectedHomeCells,
+                    p -> homeTravelAllowed(p.above(2)) && homeTransitClear(p.above(2))
+                            && stableTransit(p) && homeTravelAllowed(p.below())
+                            && !client.level.getBlockState(p.below()).getValueOrElse(
+                            net.minecraft.world.level.block.LeavesBlock.PERSISTENT, false));
+            surveyingHome = candidate != null;
+        }
         if (candidate == null && leafCuts < 6 && client.player.onGround() && isLoaded(player)
                 && client.level.getBlockState(player.below()).is(BlockTags.LEAVES)) {
             for (var dir : Direction.Plane.HORIZONTAL) {
@@ -652,6 +663,15 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
             homeDestination = null;
         }
         return StepTickResult.RUNNING;
+    }
+
+    static BlockPos clearedCanopyStance(BlockPos feet, Set<BlockPos> cleared, Set<BlockPos> rejected,
+                                        java.util.function.Predicate<BlockPos> stable) {
+        for (var dir : Direction.Plane.HORIZONTAL) {
+            BlockPos step = feet.relative(dir).below();
+            if (cleared.contains(step) && !rejected.contains(step) && stable.test(step)) return step;
+        }
+        return null;
     }
 
     static boolean canopyLanding(BlockPos feet, BlockPos cut, java.util.function.Predicate<BlockPos> clear,
