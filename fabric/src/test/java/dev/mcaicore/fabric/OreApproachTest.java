@@ -33,10 +33,30 @@ final class OreApproachTest {
         Set<BlockPos> hints = new HashSet<>(List.of(start.below(53), cluster, cluster.east(), cluster.north()));
         for (int i = 1; i < 500; i++) hints.add(start.offset(i, -1, 0));
         var scan = new OreApproach(start, hints, 3);
-        assertFalse(scan.advance(p -> p.getY() < -1, 0));
-        while (!scan.advance(p -> p.getY() < -1, Long.MAX_VALUE)) {}
+        assertFalse(scan.advance(p -> p.getY() < -1, p -> false, 0));
+        while (!scan.advance(p -> p.getY() < -1, p -> false, Long.MAX_VALUE)) {}
         assertEquals(cluster, scan.ranked().getFirst());
         assertEquals(4, scan.ranked().size());
+    }
+
+    @Test void longApproachPrefersEnoughOreAndRepricesAfterPartialPickup() {
+        var feet = BlockPos.ZERO;
+        var pair = feet.below(55);
+        var vein = feet.below(64).north(3);
+        var hints = Set.of(pair, pair.east(), vein, vein.east(), vein.west());
+        assertTrue(OreApproach.estimate(feet, vein, hints, 3) < OreApproach.estimate(feet, pair, hints, 3));
+        assertTrue(OreApproach.estimate(feet, pair, hints, 2) < OreApproach.estimate(feet, vein, hints, 2));
+    }
+
+    @Test void avoidDropShaftBeforeDiggingButKeepTheOnlyAvailableRoute() {
+        var shaft = BlockPos.ZERO.below(46);
+        var solid = shaft.below(10);
+        var scan = new OreApproach(BlockPos.ZERO, Set.of(shaft, solid), 1);
+        assertTrue(scan.advance(p -> true, shaft::equals, Long.MAX_VALUE));
+        assertEquals(List.of(solid, shaft), scan.ranked());
+        var fallback = new OreApproach(BlockPos.ZERO, Set.of(shaft, solid), 1);
+        assertTrue(fallback.advance(shaft::equals, shaft::equals, Long.MAX_VALUE));
+        assertEquals(List.of(shaft), fallback.ranked());
     }
 
     @Test void bypassDeepExposedTargetsButKeepShortLocalAlternatives() {

@@ -2815,7 +2815,10 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         if (oreCut && rankedHints == null) {
             if (ranking == null) ranking = new OreApproach(player, veinHints, reservedTierCuts);
             if (!ranking.advance(p -> ExecutionBounds.contains(home, p) && !deferred.containsKey(p)
-                    && !blockCooldowns.isOnCooldown(p, tick), System.nanoTime() + 300_000L)) return true;
+                    && !blockCooldowns.isOnCooldown(p, tick),
+                    p -> exposedDropEdge(p) || !isLoaded(p.below())
+                            || client.level.getBlockState(p.below()).isAir(),
+                    System.nanoTime() + 300_000L)) return true;
             rankedHints = ranking.ranked();
             ranking = null;
         }

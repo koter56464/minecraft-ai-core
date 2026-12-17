@@ -27,11 +27,14 @@ final class OreApproach {
         this.demand = demand;
     }
 
-    boolean advance(Predicate<BlockPos> eligible, long deadline) {
+    boolean advance(Predicate<BlockPos> eligible, Predicate<BlockPos> dropRisk, long deadline) {
         for (int n = 0; remaining.hasNext() && n < 256; n++) {
             var p = remaining.next();
             if (eligible.test(p)) {
                 double cost = estimate(start, p, hints, demand);
+                // Probe terrain only for competitive hints. A lost drop can require a second
+                // approach. A ledge is still viable when no better candidate is loaded.
+                if ((best.size() < 24 || best.element().cost > cost) && dropRisk.test(p)) cost += 48;
                 if (best.size() < 24 || best.element().cost > cost) {
                     if (best.size() == 24) best.remove();
                     best.add(new Rated(p, cost));
@@ -55,7 +58,9 @@ final class OreApproach {
         if (missing > 0) {
             for (var face : Direction.values()) if (hints.contains(p.relative(face)) && --missing == 0) break;
         }
-        return 3 * depth + 2 * Math.max(0, across - depth) + .25 * across + 14 * missing;
+        // Cap the allowance for another vein at the cost of 18 blocks of lateral cuts.
+        int nextApproach = Math.clamp(depth, 14, 36);
+        return 3 * depth + 2 * Math.max(0, across - depth) + .25 * across + nextApproach * missing;
     }
 
     static boolean preferCut(BlockPos player, Collection<BlockPos> exposed, int failures) {
