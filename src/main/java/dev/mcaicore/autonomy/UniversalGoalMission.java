@@ -124,6 +124,7 @@ public final class UniversalGoalMission {
     private StepPreparation upcoming;
 
     private int departureReserve;
+    private boolean provisioningReturn, provisioningReturnUsed;
     public StepPreparation upcomingStep() { return upcoming; }
     public boolean onSurfaceSearch() {
         return phase == Phase.EXECUTING && stepStarted && stepIndex < steps.size()
@@ -267,6 +268,7 @@ public final class UniversalGoalMission {
         failureChain.clear();
         upcoming = null;
         departureReserve = 0;
+        provisioningReturn = provisioningReturnUsed = false;
         missionId = UUID.randomUUID();
         requiredOutput = Math.max(1, targetCount - ownedTarget());
         correlatedOutput = pendingTransfer = 0;
@@ -483,6 +485,20 @@ public final class UniversalGoalMission {
             return;
         }
 
+        // An early return is neither acquisition evidence nor mission completion.
+        // Re-evaluate the same unfinished step from verified HOME on the next tick.
+        if (provisioningReturn) {
+            StepTickResult arrival = actuator.returnHome(now);
+            if (arrival.outcome() == StepOutcome.STEP_COMPLETED) {
+                actuator.stop();
+                provisioningReturn = false;
+                reason = "HOME_RESUPPLY";
+            } else if (arrival.outcome() != StepOutcome.RUNNING) {
+                finish(Phase.FAILED, arrival.detail(), TaskOutcome.PATH_FAILED);
+            }
+            return;
+        }
+
         if (phase == Phase.RETURNING_HOME) {
             StepTickResult arrival = actuator.returnHome(now);
             if (arrival.outcome() == StepOutcome.STEP_COMPLETED) {
@@ -586,6 +602,16 @@ public final class UniversalGoalMission {
                             return;
                         }
                         if (budget.missingExitFood()) {
+                            // A long surface detour can consume the margin even after
+                            // local foraging. Make one real return before committing
+                            // any more cuts. Keep the original depth and food checks.
+                            if (!provisioningReturnUsed && budget.trail() >= 48 && budget.climb() <= 12
+                                    && budget.margin() + budget.carriedFood() > 0) {
+                                provisioningReturnUsed = provisioningReturn = true;
+                                departureReserve = 0;
+                                reason = "RETURN_FOR_SUPPLIES";
+                                return;
+                            }
                             finish(Phase.FAILED, "INSUFFICIENT_RETURN_FOOD", TaskOutcome.PATH_FAILED);
                             return;
                         }

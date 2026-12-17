@@ -237,6 +237,20 @@ final class GoalProofContractTest {
         assertEquals(1, f.steps);
     }
 
+    @Test void earlyReturnCannotCompleteTheGoalOrBypassTheExitBudget() {
+        for (boolean restored : List.of(false, true)) {
+            var f = new Fixture(true);
+            f.enforceReserve = true;
+            f.restoreAtHome = restored;
+            f.start(COAL, 1);
+            f.tick(12);
+            assertEquals(1, f.walks);
+            assertEquals(restored ? 1 : 0, f.steps);
+            assertEquals(restored ? Phase.EXECUTING : Phase.FAILED, f.phase());
+            assertEquals(0, f.receipts);
+        }
+    }
+
     @Test void cleanFoodHandoffIsImmediateAndNeverClearsC3OrDirtySettle() {
         var clean = new Fixture(true);
         clean.start(COAL, 1);
@@ -349,7 +363,14 @@ final class GoalProofContractTest {
         final UniversalGoalMission mission = new UniversalGoalMission(engine, this, null);
         UUID proofId;
         int receipts, bindings, walks, steps, pending;
-        boolean provision;
+        boolean provision, enforceReserve, restoreAtHome;
+        @Override public dev.mcaicore.autonomy.MiningBudget miningBudget(PlanStep step, int radius) {
+            if (!enforceReserve) return null;
+            boolean supplied = walks > 0 && restoreAtHome;
+            return dev.mcaicore.autonomy.MiningBudget.estimate(
+                    dev.mcaicore.autonomy.ItemRecipe.ToolTier.STONE, 1, true, 48,
+                    supplied ? 0 : 260, supplied ? 0 : 8, 160, 160, 18, 12, supplied ? 16 : 0);
+        }
         @Override public boolean supplyRequested() { return provision; }
         @Override public StepTickResult prepareSupply(long tick) {
             assertNotNull(snapshot().activeTaskId());
