@@ -1821,11 +1821,21 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
     static BlockPos stagingStep(BlockPos now, BlockPos interrupted, Iterable<BlockPos> recent,
                                 java.util.function.Predicate<BlockPos> safe) {
         if (interrupted == null || now.getY() - interrupted.getY() < 18) return null;
+        // The entire lower flight may now be threatened. Sample higher flights
+        // sparsely on the same trail to bound expensive live anchor checks.
+        int probes = 0;
+        int nextHigh = 19;
         for (var point : recent) {
-            // Stay well above the last work face and off the cell that triggered Guard.
-            if (point.getY() >= interrupted.getY() + 10 && point.getY() <= interrupted.getY() + 18
-                    && now.getY() - point.getY() >= 6 && point.distSqr(interrupted) <= 24 * 24
-                    && safe.test(point)) return point;
+            int rise = point.getY() - interrupted.getY();
+            if (rise < 10 || now.getY() - point.getY() < 6) continue;
+            if (rise <= 18) {
+                if (point.distSqr(interrupted) > 24 * 24) continue;
+            } else {
+                if (rise < nextHigh || horizontalDistanceSq(point, interrupted) > 24 * 24) continue;
+                nextHigh = rise + 4;
+            }
+            if (safe.test(point)) return point;
+            if (++probes >= 24) break;
         }
         return null;
     }
@@ -1849,7 +1859,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         for (var receipt : pendingGatherPickups) recentGatherBreaks.put(receipt.origin(), tick + PICKUP_EVIDENCE_TICKS);
         lastBreakProgressTick = excavationBreakStarted = tick;
         lastBreakStage = -1;
-        if (progressHint == null || !isOre(gatherSource) || activeDescentPlan != null
+        if (excavationTrail.isEmpty() || !isOre(gatherSource) || activeDescentPlan != null
                 || !drops.pendingDrops.isEmpty() || !pendingGatherPickups.isEmpty()
                 || deepDrop != null || nativeNav.isActive() || targetBlock != null
                 || !client.player.onGround() || client.player.isInWater()) return;

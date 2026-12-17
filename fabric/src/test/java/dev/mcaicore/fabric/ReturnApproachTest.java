@@ -62,6 +62,20 @@ final class ReturnApproachTest {
         assertNull(UniversalGoalExecution.stagingStep(face.above(5), face, history, p -> true));
     }
 
+    @Test void stagingCanUseHigherVerifiedStairsIfTheLowerFlightIsNowUnsafe() {
+        var face = BlockPos.ZERO;
+        var now = face.above(74);
+        var safe = face.above(28).west(6);
+        var history = List.of(face.above(12), face.above(19), safe, now.below(3));
+        assertEquals(safe, UniversalGoalExecution.stagingStep(now, face, history, safe::equals));
+        assertNull(UniversalGoalExecution.stagingStep(now, face, history, p -> p.equals(now.below(3))));
+        assertNull(UniversalGoalExecution.stagingStep(now, face, List.of(safe.east(40)), p -> true));
+        var probes = new java.util.concurrent.atomic.AtomicInteger();
+        assertNull(UniversalGoalExecution.stagingStep(now, face,
+                java.util.Collections.nCopies(100, face.above(13)), p -> probes.incrementAndGet() > 24));
+        assertEquals(24, probes.get());
+    }
+
     @Test void reconnectsOnlyToLoadedHigherStairsAndIgnoresOldDistantBranches() {
         var feet = BlockPos.ZERO;
         var higher = feet.above(4).east(3);
