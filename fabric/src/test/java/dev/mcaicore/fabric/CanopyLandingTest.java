@@ -5,6 +5,30 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 final class CanopyLandingTest {
+    @Test void clearOnlyNaturalLeavesInTheVerifiedLandingColumn() {
+        var base = BlockPos.ZERO;
+        assertEquals(base.above(), UniversalGoalExecution.nextPrune(base, p -> true, p -> false));
+        assertNull(UniversalGoalExecution.nextPrune(base, base::equals, p -> p.equals(base.above())));
+        assertEquals(base, UniversalGoalExecution.nextPrune(base, base::equals, p -> true));
+    }
+
+    @Test void recenterRequiresLiveFootContactAndSameLevel() {
+        var p = BlockPos.ZERO;
+        assertTrue(UniversalGoalExecution.edgeRecovery(p,p.east(),true,true));
+        assertFalse(UniversalGoalExecution.edgeRecovery(p,p.east(),true,false));
+        assertFalse(UniversalGoalExecution.edgeRecovery(p,p.above(),true,true));
+        assertFalse(UniversalGoalExecution.edgeRecovery(p,p.east(),false,true));
+    }
+
+    @Test void relayMustLoseHeightWithinTheLoadedSearchAndPreferShorterLegs() {
+        var start = BlockPos.ZERO;
+        assertFalse(UniversalGoalExecution.preferLowerLeaf(start, null, start.west()));
+        assertFalse(UniversalGoalExecution.preferLowerLeaf(start, null, start.west(17).below()));
+        assertTrue(UniversalGoalExecution.preferLowerLeaf(start, null, start.east(4).below(3)));
+        assertTrue(UniversalGoalExecution.preferLowerLeaf(start, start.west(7).below(3), start.east(4).below(3)));
+        assertFalse(UniversalGoalExecution.preferLowerLeaf(start, start.west(7).below(4), start.below(3)));
+    }
+
     @Test void descendingFeetOccupyOnlyTheVerifiedCardinalColumn() {
         var top = new BlockPos(-2, 27, -4);
         var landing = top.below().west();
