@@ -516,7 +516,14 @@ public final class FabricWorldPort implements GuardPort {
 
     private boolean reachedGuardRouteDestination() {
         return client.player != null && guardRouteDestination != null
-                && withinGuardArrivalRadius(client.player.blockPosition(), guardRouteDestination);
+                && retreatArrival(client.player.blockPosition(), guardRouteDestination,
+                        plan.mode() == GuardMode.ACTIVE && "LOW_HEALTH".equals(plan.reason()));
+    }
+
+    static boolean retreatArrival(BlockPos position, BlockPos destination, boolean needsShelter) {
+        // A cell within three blocks of a dry anchor can still be in the water,
+        // exposed or too close to a mob. Let GoalBlock finish the last steps.
+        return needsShelter ? position.equals(destination) : withinGuardArrivalRadius(position, destination);
     }
 
     private static boolean withinGuardArrivalRadius(BlockPos position, BlockPos destination) {
@@ -691,7 +698,12 @@ public final class FabricWorldPort implements GuardPort {
                 retreatRouteActive = false;
                 retreatRecoveryPending = false;
                 guardRouteDestination = null;
-                plan = GuardPlan.SAFE;
+                // SurvivalGuard sends a plan only on transition. Do not lose the
+                // applied plan when a route ends but the sensor still asks for recovery.
+                if (plan.mode() != GuardMode.ACTIVE) plan = GuardPlan.SAFE;
+                else if ("LOW_HEALTH".equals(plan.reason()) && !atLocalShelter()) {
+                    recordFailedHostileRetreat(client.player.blockPosition(), threats.tick(), 120);
+                }
             }
         }
         if (retreatRecoveryPending && !guardRouteIssued
@@ -743,6 +755,10 @@ public final class FabricWorldPort implements GuardPort {
                         guardRouteDestination = null;
                     }
                     airSearchFailed = false;
+                    break;
+                }
+                if (activeSurvivalGuard && "LOW_HEALTH".equals(plan.reason())) {
+                    recoverAtDryAnchor();
                     break;
                 }
                 if (guardRouteIssued || (activeSurvivalGuard && airSearchFailed)) break;
@@ -822,6 +838,32 @@ public final class FabricWorldPort implements GuardPort {
                 }
             }
         }
+    }
+
+    private void recoverAtDryAnchor() {
+        long now = threats.tick();
+        var feet = client.player.blockPosition();
+        if (guardRouteIssued) {
+            double distance = feet.distSqr(guardRouteDestination);
+            if (distance < lastDistanceToTargetSqr) {
+                lastDistanceToTargetSqr = distance;
+                hostileRouteLastProgressTick = now;
+            }
+            if (hostileRouteBusy(now) && now - hostileRouteLastProgressTick < 60
+                    && safeFromThreats(guardRouteDestination)) return;
+            recordFailedHostileRetreat(guardRouteDestination, now, 120);
+            cancelBaritoneRouteImmediately("recovery_route_invalid_or_stalled");
+            guardRouteIssued = retreatRouteActive = false;
+            guardRouteDestination = null;
+        }
+        if (now < nextHostileRetreatProbe) return;
+        nextHostileRetreatProbe = now + 20;
+        Predicate<BlockPos> safe = p -> !feet.equals(p) && !isRetreatCooledDown(p, now)
+                && ExecutionBounds.contains(home, p) && safeFromThreats(p) && isSafeAnchor(p, null);
+        BlockPos target = recentExit(feet, dryTrail, safe);
+        if (target == null) target = selectRetreatAnchor(feet, home, safeAnchor, false, safe);
+        if (target == null) alertNoSafeRoute("no verified dry recovery anchor");
+        else startHostileRoute(target, false);
     }
 
     private BlockPos verifiedRetreatAnchor(boolean requireMovement) {

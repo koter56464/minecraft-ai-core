@@ -13,6 +13,15 @@ final class FabricGuardRetreatTest {
     private static final BlockPos PLAYER = new BlockPos(66, 72, 644);
 
     @Test
+    void recoveryMustReachTheDryCellEvenWhenTheNormalRadiusAlreadyMatches() {
+        BlockPos shore = PLAYER.east(3);
+        assertTrue(FabricWorldPort.retreatArrival(PLAYER, shore, false));
+        assertFalse(FabricWorldPort.retreatArrival(PLAYER, shore, true));
+        assertFalse(FabricWorldPort.retreatArrival(shore.below(), shore, true));
+        assertTrue(FabricWorldPort.retreatArrival(shore, shore, true));
+    }
+
+    @Test
     void corneredBlastBarrierUsesLowRayAndSkipsDeniedOrOccupiedCells() {
         var feet = net.minecraft.world.phys.Vec3.atBottomCenterOf(PLAYER);
         var source = feet.add(-2.2, .1, 2.2);
