@@ -9,6 +9,13 @@ final class DepartureSupplyTest {
         assertEquals(3, UniversalGoalExecution.harvestReserve(3, false));
     }
 
+    @Test void repeatedLocalOffersBackOffButAllowARealTargetMove() {
+        var cooldowns = new dev.mcaicore.autonomy.ActionCostModel.FailureCooldownMap<String>();
+        for (long tick : new long[]{0, 220, 440}) cooldowns.recordFailure("prey", tick, 1, 2, 3);
+        assertTrue(cooldowns.isOnCooldown("prey", 660, 1, 2, 3, 3));
+        assertFalse(cooldowns.isOnCooldown("prey", 660, 5, 2, 3, 3));
+    }
+
     @Test void partialFoodDoesNotSuppressTheNextSurfaceOffer() {
         assertTrue(FoodSurvivalCoordinator.lowTravelReserve(0));
         assertTrue(FoodSurvivalCoordinator.lowTravelReserve(2));

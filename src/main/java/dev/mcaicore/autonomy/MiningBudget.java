@@ -38,7 +38,10 @@ public record MiningBudget(ToolTier tier, int cuts, int tierUses, int totalUses,
 
     /** Supply a long chain while still on the surface, even before its first ore leg. */
     public int departureTarget(boolean deepWorkAhead) {
-        return deepWorkAhead && climb <= 12 && workFood > 0
+        // A long search may already have consumed the surface approach before
+        // the first ore leg. Use that last chance to provision near the starter quarry.
+        boolean longSurfaceApproach = tier == ToolTier.WOOD && trail >= 48;
+        return deepWorkAhead && climb <= 12 && (workFood > 0 || longSurfaceApproach)
                 ? Math.max(14, reserveTarget()) : reserveTarget();
     }
 

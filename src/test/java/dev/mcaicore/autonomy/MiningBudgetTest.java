@@ -15,6 +15,14 @@ final class MiningBudgetTest {
         org.junit.jupiter.api.Assertions.assertEquals(14, b.departureTarget(true));
         org.junit.jupiter.api.Assertions.assertEquals(b.reserveTarget(), b.departureTarget(false));
     }
+    @Test void provisionBeforeLeavingADistantSurfaceQuarryOnlyForDeepWork() {
+        var remote = MiningBudget.estimate(ToolTier.WOOD,3,false,48,90,0,40,40,18,12,0);
+        assertEquals(14, remote.departureTarget(true));
+        assertEquals(0, remote.departureTarget(false));
+        assertEquals(0, MiningBudget.estimate(ToolTier.WOOD,3,false,48,8,0,40,40,18,12,0).departureTarget(true));
+        assertEquals(0, MiningBudget.estimate(ToolTier.WOOD,3,false,48,90,24,40,40,18,12,0).departureTarget(true));
+    }
+
     @Test void shortWorkHasNoExpeditionMinimum() {
         var near = MiningBudget.estimate(ToolTier.IRON, 3, true, 12, 0, 0, 3, 3, 20, 12, 0);
         assertEquals(0, near.reserveTarget());

@@ -276,7 +276,9 @@ final class FoodSurvivalExecutor {
             dropCooldowns.clear();
             dropPathFailures.clear();
             dropRetargets.clear();
-            entityCooldowns.clear();
+            // The UUID cooldown has its own expiry and distance release. A new
+            // local lease is not new evidence that a failed path is reachable.
+            if (!localSupplyOnly) entityCooldowns.clear();
             unreachableStations.clear();
             explorationAttempts = 0;
             cookCooldownUntil = 0;
