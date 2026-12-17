@@ -2,7 +2,7 @@ package dev.mcaicore.fabric;
 
 import dev.mcaicore.ControlOwner;
 import dev.mcaicore.CoreEngine;
-import dev.mcaicore.StatusSnapshot;
+import dev.mcaicore.ControlManager;
 import dev.mcaicore.TaskOutcome;
 import java.util.List;
 import net.fabricmc.fabric.api.client.gametest.v1.context.ClientGameTestContext;
@@ -18,7 +18,7 @@ final class MilestoneSupport {
     static boolean released(MinecraftAiCoreClient core) {
         var s = core.taskSnapshot();
         return !core.expeditionBusy() && s.activeTaskId() == null && s.owner() == ControlOwner.NONE
-                && !s.guardActive() && !s.baritone().goalActive() && !s.baritone().pathing()
+                && s.hold() == ControlManager.HumanHold.NONE && !s.guardActive() && !s.baritone().goalActive() && !s.baritone().pathing()
                 && !s.baritone().issued() && (s.status() == CoreEngine.Status.IDLE
                 || s.status() == CoreEngine.Status.AWAITING_EXPLICIT_COMMAND);
     }
