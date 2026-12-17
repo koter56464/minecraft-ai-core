@@ -287,6 +287,30 @@ public final class RecipeCatalog {
                 IRON_INGOT, null, IRON_INGOT,
                 IRON_INGOT, null, IRON_INGOT));
 
+        addRecipe(recipes, ItemRecipe.grid3x3("minecraft:diamond_helmet", 1,
+                DIAMOND, DIAMOND, DIAMOND,
+                DIAMOND, null, DIAMOND,
+                null, null, null));
+        addRecipe(recipes, ItemRecipe.grid3x3("minecraft:diamond_chestplate", 1,
+                DIAMOND, null, DIAMOND,
+                DIAMOND, DIAMOND, DIAMOND,
+                DIAMOND, DIAMOND, DIAMOND));
+        addRecipe(recipes, ItemRecipe.grid3x3("minecraft:diamond_leggings", 1,
+                DIAMOND, DIAMOND, DIAMOND,
+                DIAMOND, null, DIAMOND,
+                DIAMOND, null, DIAMOND));
+        addRecipe(recipes, ItemRecipe.grid3x3("minecraft:diamond_boots", 1,
+                null, null, null,
+                DIAMOND, null, DIAMOND,
+                DIAMOND, null, DIAMOND));
+
+        String powder = "minecraft:gunpowder";
+        String sand = "minecraft:sand";
+        addRecipe(recipes, ItemRecipe.grid3x3("minecraft:tnt", 1,
+                powder, sand, powder,
+                sand, powder, sand,
+                powder, sand, powder));
+
         // Food & misc utility.
         addRecipe(recipes, ItemRecipe.grid2x2("minecraft:wheat", 9,
                 "minecraft:hay_block", null,
