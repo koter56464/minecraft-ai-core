@@ -5,6 +5,14 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 final class ExecutionAuditTest {
+    @Test void previouslyObservedTableSurvivesGatheringOutsideTheScanCube() {
+        assertTrue(WorkstationManager.reuseObservedTable(19*19, 1, true, false));
+        assertFalse(WorkstationManager.reuseObservedTable(19*19, 1, false, false));
+        assertFalse(WorkstationManager.reuseObservedTable(19*19, 1, true, true));
+        assertFalse(WorkstationManager.reuseObservedTable(33*33, 1, true, false));
+        assertFalse(WorkstationManager.reuseObservedTable(19*19, 15, true, false));
+    }
+
     @Test void reclaimWaitsForContactAndCannotSpinAcrossNewLegIds() {
         assertTrue(UniversalGoalExecution.canRetryTablePickup(0, 0, 0));
         assertFalse(UniversalGoalExecution.canRetryTablePickup(1, 21, 28));

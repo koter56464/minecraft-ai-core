@@ -178,7 +178,10 @@ final class WorkstationManager {
     }
 
     boolean hasNearbyCraftingTable(Function<BlockPos, BlockHitResult> liveHit) {
-        return findNearbyCraftingTable(liveHit) != null;
+        var table = findNearbyCraftingTable(liveHit);
+        if (table != null && knowledge != null)
+            knowledge.rememberCraftingTable(client.level.dimension().identifier().toString(), table);
+        return table != null;
     }
 
     boolean hasNearbyFurnace() {
@@ -251,6 +254,27 @@ final class WorkstationManager {
         return carried && distanceSquared > TABLE_SCAN_RADIUS * TABLE_SCAN_RADIUS;
     }
 
+    static boolean reuseObservedTable(double distanceSq, int elevation, boolean permitted, boolean failed) {
+        return permitted && !failed && elevation <= MAX_VERTICAL_TABLE_REUSE
+                && distanceSq <= 4 * TABLE_SCAN_RADIUS * TABLE_SCAN_RADIUS;
+    }
+
+    /** A plan may count a public table seen before gathering. Never widen the block scan
+     * or infer ownership. Recheck the loaded station and restrictions before approaching it. */
+    private BlockPos observedTable() {
+        if (knowledge == null || client.player == null || client.level == null
+                || world.inventoryCount(RecipeCatalog.CRAFTING_TABLE) > 0) return null;
+        var origin = client.player.blockPosition();
+        String dim = client.level.dimension().identifier().toString();
+        var pos = knowledge.findNearestValidCraftingTable(dim, origin, 2 * TABLE_SCAN_RADIUS,
+                this::isLoaded, cell -> client.level.getBlockState(cell).is(Blocks.CRAFTING_TABLE));
+        if (pos == null) return null;
+        boolean permitted = ExecutionBounds.contains(world.recordedHome(), pos)
+                && !protection.isProtectedForTravel(pos) && !knowledge.isInsideProtectedZone(dim, pos);
+        return reuseObservedTable(pos.distSqr(origin), Math.abs(pos.getY() - origin.getY()),
+                permitted, unreachableTables.contains(pos)) ? pos : null;
+    }
+
     private boolean canRevisitVerifiedTable() {
         if (client.player == null || !isWorkstation(verifiedTable, Blocks.CRAFTING_TABLE)
                 || unreachableTables.contains(verifiedTable)) return false;
@@ -290,6 +314,7 @@ final class WorkstationManager {
                 tablePos = verifiedTable;
                 log.info("MCAICORE workstation_revisit verified={} player={}", tablePos, client.player.blockPosition());
             }
+            if (tablePos == null) tablePos = observedTable();
         }
         if (tablePos == null) {
             return tickEnsureWorkstation(Blocks.CRAFTING_TABLE, RecipeCatalog.CRAFTING_TABLE, tick,
