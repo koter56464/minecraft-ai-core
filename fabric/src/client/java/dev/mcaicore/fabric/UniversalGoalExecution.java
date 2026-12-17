@@ -273,6 +273,8 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
     private boolean bulkOre;
     private long returnStarted = -1;
     private int returnAscentSteps;
+    private final Set<BlockPos> returnRelays = new HashSet<>();
+    private long landingDeadline = -1;
     private final Set<BlockPos> returnDetours = new HashSet<>();
     private final List<BlockPos> stairHistory = new ArrayList<>();
     private int returnAscentStartY = Integer.MIN_VALUE;
@@ -894,6 +896,8 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         if (home == null) return StepTickResult.failed("HOME_UNAVAILABLE");
         if (returnStarted < 0) {
             returnStarted = tick;
+            returnRelays.clear();
+            landingDeadline = -1;
             returnAscentSteps = 0;
             returnAscentStartY = Integer.MIN_VALUE;
             returnWaypoints.clear();
@@ -926,6 +930,12 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         }
         homeArrival.observe(false, false);
         if (tick - returnStarted > 2400) return StepTickResult.failed("RETURN_HOME_TIMEOUT");
+        // A cancelled leg may finish while falling. Do not consume the
+        // remaining trail, or reject every ascent, from an airborne snapshot.
+        if (!client.player.onGround() && !client.player.isInWater()) {
+            if (landingDeadline < 0) landingDeadline = tick + 20;
+            if (tick < landingDeadline) return StepTickResult.RUNNING;
+        } else landingDeadline = -1;
         originAnchor = null;
         if (safeHome && !directHomeRouteFailed) {
             if (tryObstacleTraversal(home, tick)) { directHomeRoute = false; return StepTickResult.RUNNING; }
@@ -953,11 +963,40 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
             returnAscentSteps++;
             return StepTickResult.RUNNING;
         }
+        if (safeHome && returnRelays.size() < 12 && (client.player.onGround() || client.player.isInWater())) {
+            BlockPos relay = returnRelay(player, home, returnRelays, p -> homeTravelAllowed(p)
+                    && standable(toPoint(p)) && world.validateHomeGround(p, true) == null
+                    && !blockCooldowns.isOnCooldown(p, tick) && PickupTerrain.walkable(client, toPoint(p)));
+            if (relay != null) {
+                returnRelays.add(relay);
+                startHomeLeg("GOAL_RETRACE_HOME", relay, tick);
+                return StepTickResult.RUNNING;
+            }
+        }
         // A stationary obstruction or nearby mob can temporarily invalidate the anchor.
         if (!safeHome && isLoaded(home) && tick - returnStarted < 180) return StepTickResult.RUNNING;
         if (!safeHome) world.isSafeAnchor(home, reason -> log.info("MCAICORE return_anchor_rejected reason={}", reason));
         return StepTickResult.failed("RETURN_HOME_ROUTE_FAILED:" + nativeNav.failureOr(
                 safeHome ? "NO_SAFE_ASCENT" : "HOME_UNSAFE"));
+    }
+
+    static BlockPos returnRelay(BlockPos feet, BlockPos home, Set<BlockPos> tried,
+                                java.util.function.Predicate<BlockPos> valid) {
+        BlockPos best = null;
+        double distance = feet.distSqr(home);
+        for (int r : new int[]{6, 4, 2}) {
+            for (int dx = -r; dx <= r; dx += r) for (int dz = -r; dz <= r; dz += r) {
+                if (dx == 0 && dz == 0) continue;
+                for (int dy : new int[]{1, 0, -1, 2}) {
+                    var p = feet.offset(dx, dy, dz);
+                    if (p.equals(home) || p.distSqr(home) >= distance || tried.contains(p) || !valid.test(p)) continue;
+                    best = p;
+                    distance = p.distSqr(home);
+                }
+            }
+            if (best != null) break;
+        }
+        return best;
     }
 
     static boolean ascentReopensHomeRoute(int startY, int currentY, int homeY) {

@@ -6,6 +6,17 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 final class ReturnApproachTest {
+    @Test void exhaustedTrailSelectsOnlyUntriedCloserLoadedRelayWithoutClaimingHome() {
+        var feet = BlockPos.ZERO;
+        var home = feet.north(12);
+        var relay = feet.north(4);
+        var tried = java.util.Set.of(feet.north(6));
+        assertEquals(relay, UniversalGoalExecution.returnRelay(feet, home, tried,
+                p -> p.getY() == 0 && p.getX() == 0));
+        assertNull(UniversalGoalExecution.returnRelay(feet, home, tried, p -> p.getZ() >= 0));
+        assertNull(UniversalGoalExecution.returnRelay(feet, home, tried, p -> false));
+    }
+
     @Test
     void shortFinalAscentRestoresNavigationBeforeTheStairFallbackBecomesIneligible() {
         assertTrue(UniversalGoalExecution.ascentReopensHomeRoute(0, 2, 4));
