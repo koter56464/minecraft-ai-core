@@ -10,6 +10,16 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 final class MiningBudgetTest {
+    @Test void turnBackBeforeSpendingTheRemainingFoodOnAnotherSearch() {
+        var b = MiningBudget.estimate(ToolTier.STONE, 1, true, 48, 36, 14, 129, 149, 15, 12, 0);
+        assertTrue(b.missingExitFood());
+        assertTrue(b.shouldTurnBack());
+        assertFalse(MiningBudget.estimate(ToolTier.STONE, 1, true, 48, 36, 14, 129, 149, 12, 12, 0)
+                .shouldTurnBack());
+        assertFalse(MiningBudget.estimate(ToolTier.STONE, 1, true, 48, 36, 14, 129, 149, 15, 12, 8)
+                .shouldTurnBack());
+    }
+
     @org.junit.jupiter.api.Test void surfaceOreLegCanSupplyLaterDeepWork() {
         var b = MiningBudget.estimate(ItemRecipe.ToolTier.STONE, 3, true, 48, 20, 2, 100, 100, 20, 12, 0);
         org.junit.jupiter.api.Assertions.assertEquals(14, b.departureTarget(true));

@@ -45,6 +45,13 @@ public record MiningBudget(ToolTier tier, int cuts, int tierUses, int totalUses,
                 ? Math.max(14, reserveTarget()) : reserveTarget();
     }
 
+    /** Return without charging future prospecting distance. This permits no mining. */
+    public boolean shouldTurnBack() {
+        if (!missingExitFood() || margin + carriedFood <= 0) return false;
+        int directReturn = Math.ceilDiv(trail + 3 * climb, 40);
+        return (trail >= 48 && climb <= 12) || directReturn <= margin + carriedFood;
+    }
+
     public boolean missingExitFood() {
         return returnFood > 0 && margin + carriedFood < returnFood;
     }

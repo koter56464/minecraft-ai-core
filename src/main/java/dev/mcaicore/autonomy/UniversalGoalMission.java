@@ -602,11 +602,10 @@ public final class UniversalGoalMission {
                             return;
                         }
                         if (budget.missingExitFood()) {
-                            // A long surface detour can consume the margin even after
+                            // A detour can consume the search margin even after
                             // local foraging. Make one real return before committing
                             // any more cuts. Keep the original depth and food checks.
-                            if (!provisioningReturnUsed && budget.trail() >= 48 && budget.climb() <= 12
-                                    && budget.margin() + budget.carriedFood() > 0) {
+                            if (!provisioningReturnUsed && budget.shouldTurnBack()) {
                                 provisioningReturnUsed = provisioningReturn = true;
                                 departureReserve = 0;
                                 reason = "RETURN_FOR_SUPPLIES";
