@@ -11,6 +11,21 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 final class C3PhysicalInputTest {
+    @Test void bowCannotStealFoodOrShieldAndReleasesToPhysicalUse() {
+        var input = new C3PhysicalInput.UseOverride();
+        var key = new java.util.concurrent.atomic.AtomicBoolean();
+        var bow = C3PhysicalInput.UseOwner.BOW;
+        var food = C3PhysicalInput.UseOwner.FOOD;
+        assertTrue(input.claim(food));
+        assertFalse(input.claim(bow));
+        input.release(food, () -> false, key::set);
+        input.hold(bow, key::set);
+        assertFalse(input.claim(C3PhysicalInput.UseOwner.SHIELD));
+        input.release(bow, () -> true, key::set);
+        assertTrue(key.get());
+        assertTrue(input.claim(food));
+    }
+
     @Test
     void readsOnlyTheBoundSdlButtonFromThePhysicalMask() {
         int leftAndRight = 0b101;

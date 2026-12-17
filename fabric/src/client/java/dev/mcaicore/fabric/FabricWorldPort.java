@@ -296,6 +296,7 @@ public final class FabricWorldPort implements GuardPort {
         }
         if (isPlayerDeadOrRespawned() || (isGuiOpen() && !isAutonomousScreen()) || isManualInputDown()) {
             releaseSwimUpOverride();
+            releaseBow(false);
             releaseShieldGuard();
             releaseFoodUseKey();
         } else if (isGuiOpen() || !isWindowActive() || !usingOwnedShield()) {
@@ -665,6 +666,7 @@ public final class FabricWorldPort implements GuardPort {
             try {
                 try {
                     onCancelNativeNav.run();
+                    releaseBow(false);
                     releaseSwimUpOverride();
                 } finally {
                     releaseFoodUseKey();
@@ -700,6 +702,7 @@ public final class FabricWorldPort implements GuardPort {
     }
 
     @Override public void performGuardStep() {
+        releaseBow(false);
         if (client.player == null || client.level == null) return;
         if (retreatRouteActive && guardRouteIssued) {
             if (guardRouteDestination == null || !isSafeAnchor(guardRouteDestination, null)) {
@@ -2042,6 +2045,44 @@ public final class FabricWorldPort implements GuardPort {
 
     boolean ownsFoodInput() {
         return guiFoodUser != null && guiFoodUser == client.player;
+    }
+
+    boolean drawBow() {
+        var p = client.player;
+        if (p == null || p.isUsingItem() || client.gameMode == null || !p.getMainHandItem().is(Items.BOW)
+                || isManualInputDown() || isGuiOpen() || !useInput.claim(UseOwner.BOW)) return false;
+        long call = Flight.attempt("FabricWorldPort.drawBow");
+        client.gameMode.useItem(p, InteractionHand.MAIN_HAND);
+        Flight.returned("FabricWorldPort.drawBow", call);
+        if (!p.isUsingItem() || !p.getUseItem().is(Items.BOW)) {
+            releaseBow(false);
+            return false;
+        }
+        useInput.hold(UseOwner.BOW, client.options.keyUse::setDown);
+        return true;
+    }
+
+    boolean drawingBow() {
+        return useInput.owns(UseOwner.BOW) && client.player != null && client.player.isUsingItem()
+                && client.player.getUsedItemHand() == InteractionHand.MAIN_HAND
+                && client.player.getUseItem().is(Items.BOW);
+    }
+
+    void releaseBow(boolean fire) {
+        if (!useInput.owns(UseOwner.BOW)) return;
+        var key = client.options.keyUse;
+        boolean human = isWindowActive() && !isGuiOpen() && isGameplayKeyDown(key);
+        boolean using = drawingBow();
+        useInput.release(UseOwner.BOW, () -> human, key::setDown);
+        if (!using || human) return;
+        if (fire && client.gameMode != null) {
+            long call = Flight.attempt("FabricWorldPort.releaseArrow");
+            client.gameMode.releaseUsingItem(client.player);
+            Flight.returned("FabricWorldPort.releaseArrow", call);
+        } else {
+            // RELEASE_USE_ITEM would fire the drawn bow during a takeover.
+            client.player.stopUsingItem();
+        }
     }
 
     private void releaseFoodUseKey() {

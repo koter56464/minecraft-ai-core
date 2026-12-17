@@ -41,7 +41,7 @@ final class C3PhysicalInput {
         }
     }
 
-    enum UseOwner { FOOD, SHIELD }
+    enum UseOwner { FOOD, SHIELD, BOW }
 
     static final class UseOverride {
         private UseOwner owner;
