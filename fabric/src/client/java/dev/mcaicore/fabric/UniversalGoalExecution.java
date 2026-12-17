@@ -841,7 +841,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         if (excavationLanding != null) {
             tickExcavation(null, tick);
             if (excavationLanding == null && returnAscentStartY != Integer.MIN_VALUE
-                    && client.player.blockPosition().getY() - returnAscentStartY >= 3) {
+                    && ascentReopensHomeRoute(returnAscentStartY, client.player.blockPosition().getY(), home.getY())) {
                 directHomeRouteFailed = false;
                 returnAscentStartY = Integer.MIN_VALUE;
             }
@@ -894,6 +894,12 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         if (!safeHome) world.isSafeAnchor(home, reason -> log.info("MCAICORE return_anchor_rejected reason={}", reason));
         return StepTickResult.failed("RETURN_HOME_ROUTE_FAILED:" + nativeNav.failureOr(
                 safeHome ? "NO_SAFE_ASCENT" : "HOME_UNSAFE"));
+    }
+
+    static boolean ascentReopensHomeRoute(int startY, int currentY, int homeY) {
+        // The ascent fallback cannot issue another stair once within two levels.
+        // Require an actual rise even at that boundary, never retry from a failed cut.
+        return currentY > startY && (currentY - startY >= 3 || homeY - currentY < 3);
     }
 
     static boolean retraceAllowed(BlockPos home, BlockPos player, BlockPos point) {

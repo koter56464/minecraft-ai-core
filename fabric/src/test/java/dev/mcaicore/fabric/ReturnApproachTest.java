@@ -6,6 +6,15 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 final class ReturnApproachTest {
+    @Test
+    void shortFinalAscentRestoresNavigationBeforeTheStairFallbackBecomesIneligible() {
+        assertTrue(UniversalGoalExecution.ascentReopensHomeRoute(0, 2, 4));
+        assertTrue(UniversalGoalExecution.ascentReopensHomeRoute(0, 1, 3));
+        assertFalse(UniversalGoalExecution.ascentReopensHomeRoute(0, 0, 3));
+        assertFalse(UniversalGoalExecution.ascentReopensHomeRoute(0, 2, 5));
+        assertTrue(UniversalGoalExecution.ascentReopensHomeRoute(0, 3, 10));
+    }
+
     @Test void partialDirectReturnNeverSendsUsBackDownTheAlreadyClimbedStair() {
         var path = new java.util.ArrayDeque<>(List.of(BlockPos.ZERO, BlockPos.ZERO.below(10),
                 BlockPos.ZERO.below(20), BlockPos.ZERO.below(30)));
