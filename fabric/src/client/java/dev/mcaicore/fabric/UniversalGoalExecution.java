@@ -662,6 +662,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
     }
 
     @Override public void beginMission() {
+        tableContact = null;
         loopTrail.clear();
         stairHistory.clear();
         returnDetours.clear();
@@ -3517,7 +3518,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         if (excavationLanding != null) return tickExcavation(null, tick);
         var result = workstations.ensureCraftingTable(tick, stepInitialItemCount, nativeNav, blockCooldowns,
                 travelledFloors, reversedTrailWaypoints(), () -> originAnchor = null,
-                this::approachCellsFor, pos -> liveHit(pos, 0.25),
+                this::tableApproachCells, pos -> liveHit(pos, 0.25),
                 wp -> startHomeLeg("GOAL_FIND_WORKSTATION_SITE", wp, tick),
                 target -> startExcavation(null, tick, target));
         return recoverWorksite(result, tick);
@@ -3558,6 +3559,8 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
             if (client.gui.screen() != null || client.player.containerMenu != client.player.inventoryMenu) {
                 return StepTickResult.RUNNING;
             }
+            if (client.player.onGround() && workstations.ownsPlacedTable(hit.getBlockPos()))
+                tableContact = new TableContact(hit.getBlockPos().immutable(), client.player.blockPosition().immutable());
             crafting.beginCraft(step.recipe(), step.targetAmount(), hit, tick);
             craftBegun = true;
         }
@@ -4666,6 +4669,29 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
 
     static boolean canKeepMining(ItemStack stack) {
         return !stack.isDamageableItem() || stack.getMaxDamage() - stack.getDamageValue() > 2;
+    }
+
+    record TableContact(BlockPos table, BlockPos feet) {
+        boolean applicable(BlockPos target, BlockPos player, boolean owned,
+                           java.util.function.Predicate<BlockPos> safe) {
+            return owned && table.equals(target) && !feet.equals(player) && safe.test(feet);
+        }
+    }
+
+    private TableContact tableContact;
+
+    private List<Point> tableApproachCells(BlockPos target) {
+        var cells = approachCellsFor(target);
+        // A face hit from an off-centre position may have no centre ray.
+        // Revisit that stance only. Actual interaction still requires liveHit.
+        if (cells.isEmpty() && tableContact != null && isLoaded(target)
+                && client.level.getBlockState(target).is(Blocks.CRAFTING_TABLE)
+                && tableContact.applicable(target, client.player.blockPosition(), workstations.ownsPlacedTable(target),
+                    p -> homeTravelAllowed(p) && ExecutionBounds.contains(world.recordedHome(), p)
+                            && PickupTerrain.dryStandable(client, toPoint(p)))) {
+            return List.of(toPoint(tableContact.feet()));
+        }
+        return cells;
     }
 
     private List<Point> approachCellsFor(BlockPos target) {

@@ -5,6 +5,16 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 final class PortableTableTest {
+    @Test void previousContactIsOnlyAnApproachToTheSameOwnedTableFromASafeCell() {
+        var table = net.minecraft.core.BlockPos.ZERO;
+        var contact = new UniversalGoalExecution.TableContact(table, table.east());
+        assertTrue(contact.applicable(table, table.west(), true, table.east()::equals));
+        assertFalse(contact.applicable(table, table.west(), true, p -> false));
+        assertFalse(contact.applicable(table, table.west(), false, p -> true));
+        assertFalse(contact.applicable(table.north(), table.west(), true, p -> true));
+        assertFalse(contact.applicable(table, table.east(), true, p -> true));
+    }
+
     @Test void stationsNeverBlockTheOnlyWayOutOfANarrowGallery() {
         var site = net.minecraft.core.BlockPos.ZERO;
         var floors = java.util.Set.of(site.below());
