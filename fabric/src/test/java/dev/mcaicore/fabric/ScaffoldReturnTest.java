@@ -12,6 +12,19 @@ final class ScaffoldReturnTest {
         assertFalse(UniversalGoalExecution.deepStep(start, start.east().below(2), drop));
     }
 
+    @Test void blockedPillarPermitsOnlyAReversibleShortStep() {
+        assertTrue(UniversalGoalExecution.canTryPickupStair("PICKUP_NO_SAFE_RETURN"));
+        assertTrue(UniversalGoalExecution.canTryPickupStair("PICKUP_NO_SCAFFOLD_BLOCKS"));
+        assertTrue(UniversalGoalExecution.canTryPickupStair("PICKUP_FALL_TOO_DEEP_4"));
+        assertFalse(UniversalGoalExecution.canTryPickupStair("PICKUP_UNSAFE_LANDING"));
+        assertFalse(UniversalGoalExecution.canTryPickupStair("PICKUP_HOSTILE_NEARBY"));
+        assertFalse(UniversalGoalExecution.canTryPickupStair(null));
+        for (int depth : new int[]{2, 3}) {
+            assertFalse(UniversalGoalExecution.canDescendStep(depth, 64, false));
+            assertTrue(UniversalGoalExecution.canDescendStep(depth, 0, true));
+        }
+    }
+
     @Test void noUnprovedDeepDescent() {
         assertFalse(UniversalGoalExecution.canDescendStep(4, 2, false));
         assertTrue(UniversalGoalExecution.canDescendStep(4, 3, false));

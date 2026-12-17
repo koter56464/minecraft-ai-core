@@ -234,7 +234,9 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
     }
 
     static boolean canDescendStep(int remainingDepth, int blocks, boolean reversible) {
-        return reversible || blocks >= Math.max(0, remainingDepth - 1);
+        // A denied short drop has no certified pillar column.
+        return reversible || (remainingDepth > PickupDescentPolicy.MAX_SAFE_NO_DAMAGE_DROP
+                && blocks >= remainingDepth - 1);
     }
 
     static boolean waitForPillarLanding(boolean grounded, int remainingRise, boolean placedBelow) {
@@ -2797,6 +2799,11 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
     }
 
     private boolean startExcavation(ItemRecipe.GatherSource source, long tick, BlockPos pickupTarget) {
+        return startExcavation(source, tick, pickupTarget, false);
+    }
+
+    private boolean startExcavation(ItemRecipe.GatherSource source, long tick, BlockPos pickupTarget,
+                                    boolean stairToDrop) {
         if (excavationLegs >= MAX_EXCAVATION_SAFETY_CEILING || tokenSupplier.get() == null) return false;
         BlockPos player = client.player.blockPosition();
         BlockPos home = world.recordedHome();
@@ -2885,7 +2892,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
                 BlockPos landing = player.relative(side).offset(0, dy, 0);
                 if (oreCut && !OreApproach.productiveStep(player, landing, hints.getFirst())) continue;
                 if (pickupTarget != null && source != null
-                        && player.getY() - pickupTarget.getY() > PickupDescentPolicy.MAX_SAFE_NO_DAMAGE_DROP
+                        && (stairToDrop || player.getY() - pickupTarget.getY() > PickupDescentPolicy.MAX_SAFE_NO_DAMAGE_DROP)
                         && !deepStep(player, landing, pickupTarget)) continue;
                 if (!ExecutionBounds.contains(home, landing)
                         || (pickupTarget == null && !withinOutboundExcavationMargin(home, player, landing))
@@ -4094,12 +4101,18 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         return false;
     }
 
+    static boolean canTryPickupStair(String denial) {
+        // Never reinterpret a hazardous landing or threat as a route issue.
+        return "PICKUP_NO_SAFE_RETURN".equals(denial) || "PICKUP_NO_SCAFFOLD_BLOCKS".equals(denial)
+                || (denial != null && denial.startsWith("PICKUP_FALL_TOO_DEEP_"));
+    }
+
     private boolean recoverDeepDropStaircase(ItemEntity item, ItemRecipe.GatherSource source,
                                              GatherDrops.Pending pending, long tick) {
         BlockPos drop = item.blockPosition();
         BlockPos departure = client.player.blockPosition();
         int depth = departure.getY() - drop.getY();
-        if (depth <= PickupDescentPolicy.MAX_SAFE_NO_DAMAGE_DROP || depth > 6
+        if (depth < 2 || depth > 6
                 || pending.recoveryOutstanding() || pending.excavations >= PickupTerrain.MAX_RECESS_EXCAVATIONS
                 || !item.isAlive() || !item.onGround() || item.isInWater() || world.hasHostileThreat()
                 || departure.distSqr(drop) > 49
@@ -4121,7 +4134,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
             pending.recoveringAt(stance);
             return true;
         }
-        if (!startExcavation(source, tick, drop)) return false;
+        if (!startExcavation(source, tick, drop, true)) return false;
         deepDrop = drop.immutable();
         clearedAt = -1;
         pending.recoveringAt(excavationLanding);
@@ -4264,7 +4277,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
                             && PickupTerrain.walkable(client, toPoint(cell)),
                     cell -> clear(toPoint(cell)));
             if (!descentPlan.allowsDescent()) {
-                if (descentPlan.reason() != null && descentPlan.reason().startsWith("PICKUP_FALL_TOO_DEEP_")
+                if (canTryPickupStair(descentPlan.reason())
                         && recoverDeepDropStaircase(item, source, pending, tick)) {
                     return StepTickResult.RUNNING;
                 }
