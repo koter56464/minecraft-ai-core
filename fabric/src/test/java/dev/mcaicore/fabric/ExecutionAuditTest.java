@@ -5,6 +5,12 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 final class ExecutionAuditTest {
+    @Test void useCarriedBenchInsteadOfReturningToDistantTableAtSimilarHeight() {
+        assertTrue(WorkstationManager.preferCarriedTable(true, 36 * 36));
+        assertFalse(WorkstationManager.preferCarriedTable(false, 36 * 36));
+        assertFalse(WorkstationManager.preferCarriedTable(true, 9));
+    }
+
     @Test void midWaterFailureUsesOnlyRevalidatedUntriedDryFootprints() {
         var here = BlockPos.ZERO;
         var stale = here.west(6);

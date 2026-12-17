@@ -247,6 +247,10 @@ final class WorkstationManager {
                 || (owned && !carried));
     }
 
+    static boolean preferCarriedTable(boolean carried, double distanceSquared) {
+        return carried && distanceSquared > TABLE_SCAN_RADIUS * TABLE_SCAN_RADIUS;
+    }
+
     private boolean canRevisitVerifiedTable() {
         if (client.player == null || !isWorkstation(verifiedTable, Blocks.CRAFTING_TABLE)
                 || unreachableTables.contains(verifiedTable)) return false;
@@ -254,8 +258,10 @@ final class WorkstationManager {
         boolean permitted = ExecutionBounds.contains(world.recordedHome(), verifiedTable)
                 && !protection.isProtectedForTravel(verifiedTable)
                 && (knowledge == null || !knowledge.isInsideProtectedZone(dimension, verifiedTable));
-        return considerVerifiedTable(Math.abs(verifiedTable.getY() - client.player.getBlockY()),
-                world.inventoryCount(RecipeCatalog.CRAFTING_TABLE) > 0, ownsPlacedTable(verifiedTable), permitted);
+        boolean carried = world.inventoryCount(RecipeCatalog.CRAFTING_TABLE) > 0;
+        return !preferCarriedTable(carried, verifiedTable.distSqr(client.player.blockPosition()))
+                && considerVerifiedTable(Math.abs(verifiedTable.getY() - client.player.getBlockY()),
+                        carried, ownsPlacedTable(verifiedTable), permitted);
     }
 
     StepTickResult ensureCraftingTable(
