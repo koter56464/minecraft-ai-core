@@ -4,6 +4,11 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 final class DepartureSupplyTest {
+    @Test void reserveWearMarginForHighTierCutsWithoutRestrictingStoneJobs() {
+        assertEquals(6, UniversalGoalExecution.harvestReserve(3, true));
+        assertEquals(3, UniversalGoalExecution.harvestReserve(3, false));
+    }
+
     @Test void partialFoodDoesNotSuppressTheNextSurfaceOffer() {
         assertTrue(FoodSurvivalCoordinator.lowTravelReserve(0));
         assertTrue(FoodSurvivalCoordinator.lowTravelReserve(2));

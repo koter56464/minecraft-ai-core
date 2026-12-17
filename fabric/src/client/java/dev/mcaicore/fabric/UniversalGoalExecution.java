@@ -462,7 +462,9 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         BlockPos home = world.recordedHome();
         return home != null && client.player != null && client.player.onGround() && !client.player.isInWater()
                 && canResupplyOnRoute(home.getY() - client.player.getBlockY(),
-                    nativeNav.isActive() && (explorationLegActive || !oreApproaches.isEmpty()),
+                    (nativeNav.isActive() && (explorationLegActive || !oreApproaches.isEmpty()))
+                            || (!nativeNav.isActive() && targetBlock == null && excavationLegs > 0
+                            && reclaimTableTarget == null && pendingGatherPickups.isEmpty() && hurdlePlan == null),
                     breaking || activeDescentPlan != null || excavationLanding != null
                             || routedDrop != null || !drops.pendingDrops.isEmpty());
     }
@@ -2994,6 +2996,12 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
                 || state.is(Blocks.TERRACOTTA);
     }
 
+    static int harvestReserve(int cuts, boolean needsHigherTier) {
+        // Keep a small margin for server wear posted after a cut and the last
+        // approach to the vein. Never spend the last harvest cuts on rock.
+        return cuts + (needsHigherTier ? 3 : 0);
+    }
+
     private int totalUsablePickaxeCuts() {
         if (client.player == null) return 0;
         int total = 0;
@@ -4287,6 +4295,8 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
             // Save the last qualifying cuts for the ore. Excavation may use a
             // cheaper pick even when the ore requires iron or better.
             boolean digging = source == EXCAVATION_TOOL && gatherSource != null;
+            int keep = harvestReserve(reservedTierCuts, digging
+                    && gatherSource.requiredPickaxeTier().satisfies(ItemRecipe.ToolTier.IRON));
             int bestHotbar = -1;
             int bestRank = -1;
             var catalog = RecipeCatalog.standard();
@@ -4296,7 +4306,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
                     int rank = catalog.pickaxeTierOf(ClientCraftingExecutor.itemIdOf(st)).rank();
                     if (rank < source.requiredPickaxeTier().rank()) continue;
                     if (digging && rank >= gatherSource.requiredPickaxeTier().rank()
-                            && usableCuts(st) <= reservedTierCuts) continue;
+                            && usableCuts(st) <= keep) continue;
                     // Use the fastest spare cuts first. Keep a contingency for final ore and egress.
                     if (digging && rank >= gatherSource.requiredPickaxeTier().rank()
                             && usableCuts(st) <= reservedTierCuts + 12) rank = source.requiredPickaxeTier().rank();
@@ -4319,7 +4329,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
                 if (st.is(ItemTags.PICKAXES) && st.isCorrectToolForDrops(block) && canKeepMining(st) && yieldsTarget(st, source, block)) {
                     String id = ClientCraftingExecutor.itemIdOf(st);
                     if (digging && catalog.pickaxeTierOf(id).satisfies(gatherSource.requiredPickaxeTier())
-                            && usableCuts(st) <= reservedTierCuts) continue;
+                            && usableCuts(st) <= keep) continue;
                     if (catalog.pickaxeTierOf(id).satisfies(source.requiredPickaxeTier())) {
                         return crafting.selectOrSwapToHotbar(candidate -> candidate == st, 0) >= 0
                                 && client.player.getMainHandItem().isCorrectToolForDrops(block);
