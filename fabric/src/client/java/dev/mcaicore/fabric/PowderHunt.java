@@ -33,6 +33,43 @@ final class PowderHunt {
     private long started = -1, next, idleSince = -1;
     private ItemEntity pickup;
     private Creeper target;
+    private int retreats;
+    private boolean retreating;
+
+    static boolean openingGap(BlockPos step, BlockPos origin, BlockPos threat, int length) {
+        return step.distSqr(threat) >= origin.distSqr(threat) + length * length;
+    }
+
+    private boolean backOff(Creeper mob, long tick) {
+        if (retreats >= 5) return false;
+        var origin = client.player.blockPosition();
+        var enemies = client.level.getEntitiesOfClass(Creeper.class,
+                client.player.getBoundingBox().inflate(15), Creeper::isAlive);
+        BlockPos best = null;
+        double gap = origin.distSqr(mob.blockPosition());
+        for (var dir : net.minecraft.core.Direction.Plane.HORIZONTAL) {
+            for (int i = 1; i <= 7; i++) {
+                var cell = origin.relative(dir, i);
+                var pt = new dev.mcaicore.C4SegmentedRoute.Point(cell.getX(), cell.getY(), cell.getZ());
+                int length = i;
+                if (!inside(cell) || !client.level.getFluidState(cell).isEmpty()
+                        || !PickupTerrain.walkable(client, pt)
+                        || enemies.stream().anyMatch(e -> !openingGap(cell, origin, e.blockPosition(), length))) break;
+                double distance = cell.distSqr(mob.blockPosition());
+                if (i >= 4 && distance > gap) {
+                    best = cell;
+                    gap = distance;
+                }
+            }
+        }
+        if (best == null) return false;
+        var goal = new dev.mcaicore.C4SegmentedRoute.Point(best.getX(), best.getY(), best.getZ());
+        if (!nav.startLeg("GOAL_HUNT_RETREAT", java.util.List.of(goal), goal::equals, tick, 20)) return false;
+        retreating = true;
+        retreats++;
+        target = null;
+        return true;
+    }
 
     PowderHunt(Minecraft client, FabricWorldPort world, ClientWorldProtection protection,
                NativeBaritoneNavigator nav, ClientCraftingExecutor hands, Predicate<BlockPos> permitted, Logger log) {
@@ -91,12 +128,14 @@ final class PowderHunt {
             return StepTickResult.COMPLETED;
         }
         if (nav.isActive()) {
-            if (pickup == null || !pickup.isAlive()) nav.cancelSafe("DROP_GONE");
+            if (retreating) nav.tick(tick);
+            else if (pickup == null || !pickup.isAlive()) nav.cancelSafe("DROP_GONE");
             else nav.tick(tick);
             if (nav.fatalFailure() != null) return StepTickResult.failed(nav.fatalFailure());
             next = tick + 4;
             return StepTickResult.RUNNING;
         }
+        retreating = false;
         if (tick < next || !p.onGround()) return StepTickResult.RUNNING;
         if (target == null || !target.isAlive() || !world.drawingBow()) {
             world.releaseBow(false);
@@ -143,11 +182,17 @@ final class PowderHunt {
             if (part.isDamageableItem()) uses = Math.min(uses, part.getMaxDamage() - part.getDamageValue());
         }
         double range = p.distanceTo(target);
+        if (range < 8) {
+            world.releaseBow(false);
+            return backOff(target, tick) ? StepTickResult.RUNNING : StepTickResult.failed("HUNT_NO_SAFE_DISTANCE");
+        }
         var bow = p.getMainHandItem();
         if (!safeShot(range, p.getHealth(), p.getFoodData().getFoodLevel(), uses)
                 || bow.getMaxDamage() - bow.getDamageValue() < 2 || p.getInventory().countItem(Items.ARROW) < 1)
             return StepTickResult.failed("HUNT_UNSAFE_OR_DEPLETED:" + range);
-        var aim = target.getBoundingBox().getCenter().add(0, compensation(range), 0);
+        // Aim at the upper torso from high ground, correcting for fall over horizontal flight.
+        double horizontal = target.position().subtract(p.position()).horizontalDistance();
+        var aim = target.position().add(0, target.getBbHeight() * .72 + compensation(horizontal), 0);
         long call = Flight.attempt("PowderHunt.lookAt");
         hands.lookAt(aim);
         Flight.returned("PowderHunt.lookAt", call);
@@ -164,7 +209,7 @@ final class PowderHunt {
                 return StepTickResult.RUNNING;
             }
             world.releaseBow(true);
-            log.info("MCAICORE hunt_shot target={} hp={} distance={}", target.getId(), target.getHealth(), range);
+            log.info("MCAICORE hunt_shot target={} hp={} distance={} pos={}", target.getId(), target.getHealth(), range, target.blockPosition());
             next = tick + 8;
             target = null;
         }
