@@ -33,7 +33,23 @@ final class PowderHunt {
     private long started = -1, next, idleSince = -1;
     private ItemEntity pickup;
     private Creeper target;
+    private record Observation(long tick, double range) {}
+    private final Map<Integer,Observation> ranges = new HashMap<>();
     private int retreats;
+
+    static double interceptRange(double range, double previous, long elapsed) {
+        // Rank a closing pursuer ahead of a stationary crowd before drawing.
+        if (range < 8 || elapsed <= 0 || elapsed > 60) return range;
+        double closing = Math.clamp((previous - range) / elapsed, 0.0, .25);
+        return Math.max(8, range - 30 * closing);
+    }
+
+    static boolean safeSeparation(BlockPos step, BlockPos origin, BlockPos threat, int length) {
+        // Distant enemies can block every lateral escape if each must recede.
+        // Never close on a nearby one or enter another one's ten-block buffer.
+        return openingGap(step, origin, threat, length)
+                || (origin.distSqr(threat) >= 100 && step.distSqr(threat) >= 100);
+    }
     private boolean retreating;
 
     static boolean openingGap(BlockPos step, BlockPos origin, BlockPos threat, int length) {
@@ -54,7 +70,8 @@ final class PowderHunt {
                 int length = i;
                 if (!inside(cell) || !client.level.getFluidState(cell).isEmpty()
                         || !PickupTerrain.walkable(client, pt)
-                        || enemies.stream().anyMatch(e -> !openingGap(cell, origin, e.blockPosition(), length))) break;
+                        || !openingGap(cell, origin, mob.blockPosition(), length)
+                        || enemies.stream().anyMatch(e -> !safeSeparation(cell, origin, e.blockPosition(), length))) break;
                 double distance = cell.distSqr(mob.blockPosition());
                 if (i >= 4 && distance > gap) {
                     best = cell;
@@ -142,8 +159,18 @@ final class PowderHunt {
             var box = p.getBoundingBox().inflate(Math.min(radius, 32));
             var mobs = client.level.getEntitiesOfClass(Creeper.class, box, m -> m.isAlive()
                     && m.distanceTo(p) <= Math.min(radius,32) && p.hasLineOfSight(m));
-            target = mobs.stream().filter(m -> obstructed.getOrDefault(m.getId(), 0L) <= tick)
-                    .min(Comparator.comparingDouble(m -> m.distanceToSqr(p))).orElse(null);
+            target = null;
+            double best = Double.POSITIVE_INFINITY;
+            for (var m : mobs) {
+                double d = m.distanceTo(p);
+                var prev = ranges.put(m.getId(), new Observation(tick, d));
+                if (obstructed.getOrDefault(m.getId(), 0L) > tick) continue;
+                double score = prev == null ? d : interceptRange(d, prev.range(), tick - prev.tick());
+                if (score < best) {
+                    best = score;
+                    target = m;
+                }
+            }
             if (target == null && !mobs.isEmpty()) {
                 next = tick + 5;
                 return StepTickResult.RUNNING;
