@@ -216,6 +216,13 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
     private PickupDescentPolicy.Plan activeDescentPlan;
     private long scaffoldReturnStartedTick;
     private boolean scaffoldJump;
+    private ScaffoldSpend scaffoldSpend;
+
+    record ScaffoldSpend(BlockPos cell, int before, long started) {
+        boolean settled(long tick, int held, boolean matchingBlock) {
+            return tick - started >= 3 && matchingBlock && held == before - 1;
+        }
+    }
     private BlockPos deepDrop;
     private long clearedAt;
 
@@ -1460,6 +1467,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
             sweepingClusterDrops = false;
             activeDescentPlan = null;
             temporaryPlacedBlocks.clear();
+            scaffoldSpend = null;
             idleTracker.flush(currentTick);
             routedDrop = null;
             routedCluster = Set.of();
@@ -1638,6 +1646,20 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
                 Flight.event("Rejected", "goal.pickup", "origin", pos, "reason", "SERVER_BREAK_ROLLBACK");
                 return StepTickResult.failed("SERVER_BREAK_ROLLBACK");
             }
+        }
+        if (scaffoldSpend != null) {
+            releaseScaffoldJump();
+            BlockPos placed = scaffoldSpend.cell();
+            if (!token.equals(stepOwner) || !isLoaded(placed) || tick - scaffoldSpend.started() > 40)
+                return StepTickResult.failed("SCAFFOLD_SPEND_UNCONFIRMED");
+            boolean matches = gatherItem.equals(ClientCraftingExecutor.itemIdOf(
+                    new ItemStack(client.level.getBlockState(placed).getBlock().asItem())));
+            if (!scaffoldSpend.settled(tick, world.inventoryCount(gatherItem), matches))
+                return StepTickResult.RUNNING;
+            // A placed unit cannot satisfy the order. The replacement needs its own
+            // linked take AND the original inventory delta, just like any other cut.
+            pickedUp = Math.max(0, pickedUp - 1);
+            scaffoldSpend = null;
         }
         confirmGatherPickups(tick);
         reservedTierCuts = Math.max(0, step.targetAmount() - pickedUp);
@@ -4051,7 +4073,14 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         if (client.player.onGround() && PickupDescentPolicy.countDisposableScaffoldBlocks(client) < rise - 1)
             return StepTickResult.failed("SCAFFOLD_RESERVE_LOST");
         // Step 3: jump-place a disposable solid block beneath feet and record it in temporaryPlacedBlocks.
+        var inventory = client.player.getInventory();
         int slot = PickupDescentPolicy.findHotbarScaffoldSlot(client);
+        if (slot < 0 || gatherItem.equals(ClientCraftingExecutor.itemIdOf(inventory.getItem(slot)))) {
+            int alternative = crafting.selectOrSwapToHotbar(stack ->
+                    PickupDescentPolicy.isDisposableScaffold(stack)
+                            && !gatherItem.equals(ClientCraftingExecutor.itemIdOf(stack)), 7);
+            if (alternative >= 0) slot = alternative;
+        }
         if (slot < 0) {
             if (crafting.selectOrSwapToHotbar(PickupDescentPolicy::isDisposableScaffold, 7) < 0)
                 return StepTickResult.failed("SCAFFOLD_UNAVAILABLE");
@@ -4080,8 +4109,11 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
             Vec3 hitPos = Vec3.atBottomCenterOf(placeAt);
             lookAt(hitPos);
             BlockHitResult hit = new BlockHitResult(hitPos, Direction.UP, support, false);
+            int before = gatherItem.equals(ClientCraftingExecutor.itemIdOf(client.player.getMainHandItem()))
+                    ? world.inventoryCount(gatherItem) : 0;
             var result = crafting.placeSelectedBlock(hit);
             if (result.consumesAction() && client.level.getBlockState(placeAt).isFaceSturdy(client.level, placeAt, Direction.UP)) {
+                if (before > 0) scaffoldSpend = new ScaffoldSpend(placeAt, before, tick);
                 temporaryPlacedBlocks.addLast(placeAt.immutable());
                 Flight.event("PlacementAttempt", "scaffold", "pos", placeAt);
             }
