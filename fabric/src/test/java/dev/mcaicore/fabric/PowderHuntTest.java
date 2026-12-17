@@ -48,6 +48,14 @@ class PowderHuntTest {
         assertFalse(PowderHunt.safeSeparation(feet.east(), feet, feet.east(7), 1));
     }
 
+    @Test void newlyVisibleEnemyInterruptsPickupButNeverAnEscape() {
+        assertTrue(PowderHunt.interruptPickup(false, true, 20, 32));
+        assertFalse(PowderHunt.interruptPickup(true, true, 9, 32));
+        assertFalse(PowderHunt.interruptPickup(false, false, 12, 32));
+        assertFalse(PowderHunt.interruptPickup(false, true, 17, 16));
+        assertFalse(PowderHunt.interruptPickup(false, true, 30, 32));
+    }
+
     @Test void gravityOffsetIncreasesWithFlightTime() {
         assertEquals(2.25, PowderHunt.compensation(29), .001);
         assertTrue(PowderHunt.compensation(10) < PowderHunt.compensation(20));

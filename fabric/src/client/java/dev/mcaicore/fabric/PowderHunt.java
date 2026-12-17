@@ -64,7 +64,8 @@ final class PowderHunt {
         BlockPos best = null;
         double gap = origin.distSqr(mob.blockPosition());
         for (var dir : net.minecraft.core.Direction.Plane.HORIZONTAL) {
-            for (int i = 1; i <= 7; i++) {
+            // Leave enough uninterrupted runway to gain distance on a pursuer.
+            for (int i = 1; i <= 15; i++) {
                 var cell = origin.relative(dir, i);
                 var pt = new dev.mcaicore.C4SegmentedRoute.Point(cell.getX(), cell.getY(), cell.getZ());
                 int length = i;
@@ -131,6 +132,10 @@ final class PowderHunt {
         return true;
     }
 
+    static boolean interruptPickup(boolean retreat, boolean visible, double range, int radius) {
+        return !retreat && visible && range <= Math.min(radius, 28);
+    }
+
     StepTickResult tick(int required, int radius, long tick, CoreEngine.Token token) {
         var p = client.player;
         if (started < 0) started = tick;
@@ -147,7 +152,17 @@ final class PowderHunt {
         if (nav.isActive()) {
             if (retreating) nav.tick(tick);
             else if (pickup == null || !pickup.isAlive()) nav.cancelSafe("DROP_GONE");
-            else nav.tick(tick);
+            else if (!client.level.getEntitiesOfClass(Creeper.class, p.getBoundingBox().inflate(Math.min(radius, 28)),
+                    m -> m.isAlive() && interruptPickup(retreating, p.hasLineOfSight(m), m.distanceTo(p), radius))
+                    .isEmpty()) {
+                // A corner can reveal an enemy that was hidden at dispatch.
+                // Reassess fire or withdrawal from here before continuing the pickup.
+                nav.cancelSafe("HUNT_CONTESTED_DROP");
+                attempts.computeIfPresent(pickup.getUUID(), (id, count) -> Math.max(0, count - 1));
+                pickup = null;
+                next = tick + 1;
+                return StepTickResult.RUNNING;
+            } else nav.tick(tick);
             if (nav.fatalFailure() != null) return StepTickResult.failed(nav.fatalFailure());
             next = tick + 4;
             return StepTickResult.RUNNING;
