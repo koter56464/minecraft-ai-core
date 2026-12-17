@@ -5,6 +5,13 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 final class ExecutionAuditTest {
+    @Test void reclaimWaitsForContactAndCannotSpinAcrossNewLegIds() {
+        assertTrue(UniversalGoalExecution.canRetryTablePickup(0, 0, 0));
+        assertFalse(UniversalGoalExecution.canRetryTablePickup(1, 21, 28));
+        assertTrue(UniversalGoalExecution.canRetryTablePickup(1, 28, 28));
+        assertFalse(UniversalGoalExecution.canRetryTablePickup(2, 100, 38));
+    }
+
     @Test void useCarriedBenchInsteadOfReturningToDistantTableAtSimilarHeight() {
         assertTrue(WorkstationManager.preferCarriedTable(true, 36 * 36));
         assertFalse(WorkstationManager.preferCarriedTable(false, 36 * 36));

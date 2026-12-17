@@ -155,6 +155,8 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
     private BlockPos reclaimTableTarget;
     private long reclaimTableStartedTick;
     private boolean reclaimTableBroken;
+    private int tablePickupAttempts;
+    private long tablePickupSettle;
     private String primaryStepFailure;
     private BlockPos originCatchPos;
     private record Deferred(BlockPos from, long revision, boolean forbidden) {}
@@ -1349,6 +1351,8 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
             reclaimTableTarget = workstations.findReclaimableBotTable();
             if (reclaimTableTarget != null) {
                 reclaimTableStartedTick = tick;
+                tablePickupAttempts = 0;
+                tablePickupSettle = 0;
                 log.info("MCAICORE workstation_reclaim_begin pos={} beforeStep={}",
                         reclaimTableTarget.toShortString(), step.summary());
             }
@@ -2935,6 +2939,10 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         return total;
     }
 
+    static boolean canRetryTablePickup(int attempts, long tick, long settleUntil) {
+        return attempts < 2 && tick >= settleUntil;
+    }
+
     static boolean packTable(ItemRecipe.ToolTier tier, int radius, boolean ore, int tables, boolean space) {
         // Logs and planks may already be committed to handles. Reclaim only a known
         // bot placement, also before long trips for non-ore pickaxe resources.
@@ -3009,10 +3017,18 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
             }
             return true;
         }
-        // Broken: collect the dropped crafting_table item within 40 ticks
+        // The inventory check at entry is authoritative. Give the take packet
+        // time to arrive and bound this optional leg independently of route IDs.
         if (nativeNav.isActive()) {
             var res = nativeNav.tick(tick);
             if (res == NativeBaritoneNavigator.Result.MOVING) return true;
+            tablePickupSettle = tick + 8;
+        }
+        if (tick < tablePickupSettle) return true;
+        if (!canRetryTablePickup(tablePickupAttempts, tick, tablePickupSettle)) {
+            reclaimTableTarget = null;
+            reclaimTableBroken = false;
+            return false;
         }
         var tableDrops = nearbyDrops(RecipeCatalog.CRAFTING_TABLE);
         if (tableDrops.isEmpty()) {
@@ -3045,6 +3061,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         if (!legGoals.isEmpty() && nativeNav.startLeg("GOAL_RECLAIM_TABLE", legGoals,
                 cell -> legGoals.contains(cell) && (!drop.isAlive() || PickupTerrain.touching(client, drop)),
                 tick, 40)) {
+            tablePickupAttempts++;
             return true;
         }
         reclaimTableTarget = null;
