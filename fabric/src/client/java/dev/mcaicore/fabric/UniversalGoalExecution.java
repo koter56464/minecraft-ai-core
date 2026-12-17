@@ -644,6 +644,20 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
                             net.minecraft.world.level.block.LeavesBlock.PERSISTENT, false));
             surveyingHome = candidate != null;
         }
+        // Survey cells aren't homes. The normal canopy search already permits
+        // transit over leaves, including a one-step descent inside the crown.
+        if (candidate == null && client.player.onGround() && !world.hasHostileThreat()
+                && isLoaded(player) && client.level.getBlockState(player.below()).is(BlockTags.LEAVES)) {
+            candidate = lowerCanopyStep(player, rejectedHomeCells,
+                    p -> homeTravelAllowed(p) && homeTransitClear(p),
+                    p -> homeTravelAllowed(p) && client.level.getFluidState(p).isEmpty()
+                            && client.level.getBlockState(p).is(BlockTags.LEAVES)
+                            && client.level.getBlockState(p).isCollisionShapeFullBlock(client.level, p)
+                            && !client.level.getBlockState(p).getValueOrElse(
+                            net.minecraft.world.level.block.LeavesBlock.PERSISTENT, true)
+                            && !protection.inspectHarvestTarget(p, true).protectedCell());
+            surveyingHome = candidate != null;
+        }
         if (candidate == null && leafCuts < 6 && client.player.onGround() && isLoaded(player)
                 && client.level.getBlockState(player.below()).is(BlockTags.LEAVES)) {
             for (var dir : Direction.Plane.HORIZONTAL) {
@@ -673,6 +687,19 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
             homeDestination = null;
         }
         return StepTickResult.RUNNING;
+    }
+
+    static BlockPos lowerCanopyStep(BlockPos start, Set<BlockPos> rejected,
+                                     java.util.function.Predicate<BlockPos> clear,
+                                     java.util.function.Predicate<BlockPos> support) {
+        // Only cardinal steps with known dry support and full head clearance.
+        // Never authorize a free fall, even if a lower ledge is visible.
+        for (var dir : Direction.Plane.HORIZONTAL) {
+            BlockPos step = start.relative(dir).below();
+            if (!rejected.contains(step) && clear.test(step) && clear.test(step.above())
+                    && clear.test(step.above(2)) && support.test(step.below())) return step;
+        }
+        return null;
     }
 
     static BlockPos clearedCanopyStance(BlockPos feet, Set<BlockPos> cleared, Set<BlockPos> rejected,

@@ -5,6 +5,16 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 final class CanopyLandingTest {
+    @Test void descendOneLayerWithFullHeadroomAndNoFallOrRepeatedGoal() {
+        var feet = BlockPos.ZERO;
+        var step = feet.south().below();
+        assertEquals(step, UniversalGoalExecution.lowerCanopyStep(feet, java.util.Set.of(), p -> true, step.below()::equals));
+        assertNull(UniversalGoalExecution.lowerCanopyStep(feet, java.util.Set.of(), p -> true, step.below(2)::equals));
+        assertNull(UniversalGoalExecution.lowerCanopyStep(feet, java.util.Set.of(step), p -> true, step.below()::equals));
+        assertNull(UniversalGoalExecution.lowerCanopyStep(feet, java.util.Set.of(),
+                p -> !step.above(2).equals(p), step.below()::equals));
+    }
+
     @Test void onlyStepOntoRevalidatedAdjacentClearanceOneLevelDown() {
         var feet = BlockPos.ZERO;
         var step = feet.north().below();
