@@ -2561,6 +2561,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
             for (int dy : new int[]{-1, 0, 1}) {
                 if (pickupTarget != null && player.getY() == pickupTarget.getY() && dy != 0) continue;
                 BlockPos landing = player.relative(side).offset(0, dy, 0);
+                if (oreCut && !OreApproach.productiveStep(player, landing, hints.getFirst())) continue;
                 if (pickupTarget != null && source != null
                         && player.getY() - pickupTarget.getY() > PickupDescentPolicy.MAX_SAFE_NO_DAMAGE_DROP
                         && !deepStep(player, landing, pickupTarget)) continue;

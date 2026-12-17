@@ -66,6 +66,12 @@ final class OreApproach {
         return true;
     }
 
+    // When the target is still well below us, don't cut a new uphill tunnel
+    // around a cavity. Backtracking along verified steps remains available.
+    static boolean productiveStep(BlockPos player, BlockPos landing, BlockPos focus) {
+        return landing.getY() <= player.getY() || player.getY() - focus.getY() <= 6;
+    }
+
     static double landingCost(BlockPos player, BlockPos landing, BlockPos focus, BlockPos previous) {
         int dy = Math.abs(focus.getY() - landing.getY());
         int horizontal = landing.distManhattan(focus) - dy;

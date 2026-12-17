@@ -8,6 +8,15 @@ import java.util.Set;
 import static org.junit.jupiter.api.Assertions.*;
 
 final class OreApproachTest {
+    @Test void neverExcavateAnotherUphillBranchToReachDeepOre() {
+        var feet = BlockPos.ZERO;
+        var deep = feet.below(20);
+        assertFalse(OreApproach.productiveStep(feet, feet.above().east(), deep));
+        assertTrue(OreApproach.productiveStep(feet, feet.east(), deep));
+        assertTrue(OreApproach.productiveStep(feet, feet.below().east(), deep));
+        assertTrue(OreApproach.productiveStep(feet, feet.above().east(), feet.above(4)));
+    }
+
     @Test void preferACompactVeinOverDeepSinglesAndFilterDeniedCellsAcrossSlices() {
         var start = BlockPos.ZERO;
         var cluster = start.offset(12, -55, 0);
