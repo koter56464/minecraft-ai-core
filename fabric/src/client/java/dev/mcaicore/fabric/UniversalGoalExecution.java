@@ -3515,18 +3515,38 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
 
     private StepTickResult ensureCraftingTable(long tick) {
         if (excavationLanding != null) return tickExcavation(null, tick);
-        return workstations.ensureCraftingTable(tick, stepInitialItemCount, nativeNav, blockCooldowns,
+        var result = workstations.ensureCraftingTable(tick, stepInitialItemCount, nativeNav, blockCooldowns,
                 travelledFloors, reversedTrailWaypoints(), () -> originAnchor = null,
                 this::approachCellsFor, pos -> liveHit(pos, 0.25),
                 wp -> startHomeLeg("GOAL_FIND_WORKSTATION_SITE", wp, tick),
                 target -> startExcavation(null, tick, target));
+        return recoverWorksite(result, tick);
     }
 
     private StepTickResult tickEnsureWorkstation(Block block, String itemId, long tick) {
-        if (cuttingAlcove && excavationLanding != null) return tickExcavation(null, tick);
-        return workstations.tickEnsureWorkstation(block, itemId, tick, stepInitialItemCount, nativeNav,
+        if (excavationLanding != null) return tickExcavation(null, tick);
+        var result = workstations.tickEnsureWorkstation(block, itemId, tick, stepInitialItemCount, nativeNav,
                 blockCooldowns, travelledFloors, reversedTrailWaypoints(), () -> originAnchor = null,
                 wp -> startHomeLeg("GOAL_FIND_WORKSTATION_SITE", wp, tick));
+        return recoverWorksite(result, tick);
+    }
+
+    static boolean canLeaveWorksite(String failure, int rise, int attempts) {
+        return failure != null && failure.startsWith("NO_SAFE_PLACEMENT_CELL:")
+                && rise > 0 && attempts < 4;
+    }
+
+    private StepTickResult recoverWorksite(StepTickResult result, long tick) {
+        // The workstation search exhausted both local stances and retracing.
+        // Leave a shallow pocket one checked leg at a time before searching again.
+        BlockPos home = world.recordedHome();
+        if (home == null || !canLeaveWorksite(result.detail(), home.getY() - client.player.getBlockY(), excavationLegs)
+                || nativeNav.isActive() || nativeNav.fatalFailure() != null || stepOwner == null
+                || !stepOwner.equals(tokenSupplier.get()) || stairHistory.isEmpty() || breaking
+                || !client.player.onGround() || client.player.isInWater() || !world.hasUsablePickaxe()
+                || world.isManualInputDown() || world.isGuiOpen() || !client.isWindowActive()
+                || world.hasHostileThreat() || !world.isHomeCandidate(home)) return result;
+        return startExcavation(null, tick, home) ? StepTickResult.RUNNING : result;
     }
 
     private StepTickResult tickCraft3x3(PlanStep step, long tick) {

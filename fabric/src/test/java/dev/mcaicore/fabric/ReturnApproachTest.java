@@ -76,6 +76,16 @@ final class ReturnApproachTest {
         assertEquals(24, probes.get());
     }
 
+    @Test void trappedWorksiteCanAscendOnlyOnSiteExhaustionAndWithinBound() {
+        String denied = "NO_SAFE_PLACEMENT_CELL:minecraft:furnace";
+        assertTrue(UniversalGoalExecution.canLeaveWorksite(denied, 4, 0));
+        assertTrue(UniversalGoalExecution.canLeaveWorksite("NO_SAFE_PLACEMENT_CELL:minecraft:crafting_table", 1, 3));
+        assertFalse(UniversalGoalExecution.canLeaveWorksite(denied, 0, 0));
+        assertFalse(UniversalGoalExecution.canLeaveWorksite(denied, 3, 4));
+        assertFalse(UniversalGoalExecution.canLeaveWorksite("WORKSTATION_PLACE_FAILED", 3, 0));
+        assertFalse(UniversalGoalExecution.canLeaveWorksite(null, 3, 0));
+    }
+
     @Test void reconnectsOnlyToLoadedHigherStairsAndIgnoresOldDistantBranches() {
         var feet = BlockPos.ZERO;
         var higher = feet.above(4).east(3);
