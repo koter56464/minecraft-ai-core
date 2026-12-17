@@ -18,7 +18,18 @@ final class ReturnApproachTest {
     }
 
     @Test
-    void shortFinalAscentRestoresNavigationBeforeTheStairFallbackBecomesIneligible() {
+    void failedRouteAcrossLastTwoLevelsRetainsTheBoundedStairFallback() {
+        for (int rise : new int[]{2, 1}) {
+            assertTrue(UniversalGoalExecution.canResumeAscent(rise, 9, true, false));
+            assertFalse(UniversalGoalExecution.canResumeAscent(rise, 24, true, true));
+            assertFalse(UniversalGoalExecution.canResumeAscent(rise, 0, false, false));
+        }
+        assertFalse(UniversalGoalExecution.canResumeAscent(0, 0, true, true));
+        assertFalse(UniversalGoalExecution.canResumeAscent(-2, 1, true, true));
+    }
+
+    @Test
+    void shortFinalAscentRestoresNavigationOnlyAfterAGenuineRise() {
         assertTrue(UniversalGoalExecution.ascentReopensHomeRoute(0, 2, 4));
         assertTrue(UniversalGoalExecution.ascentReopensHomeRoute(0, 1, 3));
         assertFalse(UniversalGoalExecution.ascentReopensHomeRoute(0, 0, 3));

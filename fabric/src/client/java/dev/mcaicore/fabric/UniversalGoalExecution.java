@@ -1156,8 +1156,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         // temporarily unavailable. Arrival still needs the original verified HOME.
         BlockPos reconnect = reconnectStair(player, stairHistory, p -> isLoaded(p) && standable(toPoint(p))
                 && homeTravelAllowed(p) && !blockCooldowns.isOnCooldown(p, tick));
-        if (home.getY() - player.getY() >= 3 && returnAscentSteps < 24
-                && (safeHome || reconnect != null)
+        if (canResumeAscent(home.getY() - player.getY(), returnAscentSteps, safeHome, reconnect != null)
                 && startExcavation(null, tick, reconnect != null ? reconnect : home)) {
             if (returnAscentStartY == Integer.MIN_VALUE) returnAscentStartY = player.getY();
             returnAscentSteps++;
@@ -1199,9 +1198,14 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         return best;
     }
 
+    static boolean canResumeAscent(int remainingRise, int attempts, boolean safeHome, boolean knownStair) {
+        // A two-block lip still needs two verified steps. CALC_FAILED is not evidence
+        // of a walkable surface; retain the bounded ascent until reaching its level.
+        return remainingRise > 0 && attempts < 24 && (safeHome || knownStair);
+    }
+
     static boolean ascentReopensHomeRoute(int startY, int currentY, int homeY) {
-        // The ascent fallback cannot issue another stair once within two levels.
-        // Require an actual rise even at that boundary, never retry from a failed cut.
+        // Probe the direct route after each of the final steps, only on an actual rise.
         return currentY > startY && (currentY - startY >= 3 || homeY - currentY < 3);
     }
 
