@@ -160,7 +160,8 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
     private FoodSurvivalExecutor foodSurvivalExec;
     private FoodSurvivalCoordinator foodSurvival;
     private record PendingGoal(String itemId, int count, int radius, String sessionId, long epoch,
-                               FabricClientCommandSource source) { }
+                               FabricClientCommandSource source, List<UniversalGoalExecution.BoundOrder> orders) { }
+    private List<UniversalGoalExecution.BoundOrder> followingOrders = List.of();
     private PendingGoal pendingGoal;
     private final DevNavHarnessBridge devNavHarness = loadDevNavHarness();
 
@@ -1276,6 +1277,7 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
     }
 
     private boolean cancelActiveMissionLocked(String reason) {
+        followingOrders = List.of();
         boolean cancelled = false;
         if (c4Commands.cancelSequenceForGui(reason)) {
             cancelled = true;
@@ -1343,12 +1345,15 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
             if (!config.autonomyEnabled()) {
                 sendClientChat(client, "MCAICORE goal rejected: AUTONOMY_DISABLED");
             } else if (!stopPressed && !bridgeStopApplied && !clearPressed) {
+                universalGoalExec.selectOrder(req.orders().isEmpty() ? null : req.orders().getFirst());
+                followingOrders = List.of();
                 boolean started = universalGoal.start(req.sessionId(), req.epoch(),
                         req.itemId(), req.count(), req.radius());
                 if (started) {
                     var st = universalGoal.state();
                     if (universalGoal.active()) {
                         onTaskAccepted(client);
+                        if (req.orders().size() > 1) followingOrders = req.orders().subList(1, req.orders().size());
                         LOG.info("MCAICORE goal_started target={} count={} steps={} radius={}",
                                 st.targetItem(), st.targetCount(), st.totalSteps(), req.radius());
                         sendClientChat(client, "MCAICORE goal started: " + st.targetItem() + " x" + st.targetCount()
@@ -1383,6 +1388,17 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
                 sendClientChat(client, "MCAICORE goal " + st.phase() + ": " + st.targetItem()
                         + " " + st.currentCount() + "/" + st.targetCount()
                         + (st.reason() != null ? " (" + st.reason() + ")" : "") + " " + engine.proofLevel());
+                universalGoalExec.selectOrder(null);
+                var remaining = followingOrders;
+                followingOrders = List.of();
+                var settled = engine.statusSnapshot();
+                if (!remaining.isEmpty() && st.phase() == UniversalGoalMission.Phase.SUCCEEDED
+                        && settled.lastTaskOutcome() == dev.mcaicore.TaskOutcome.COMPLETED_CONFIRMED
+                        && settled.hold() == ControlManager.HumanHold.NONE && pendingGoal == null) {
+                    var next = remaining.getFirst().order();
+                    pendingGoal = new PendingGoal(next.item(), next.count(), next.radius(),
+                            settled.sessionId(), settled.controlEpoch(), null, remaining);
+                }
                 if (worldKnowledge != null) worldKnowledge.saveIfDirty();
             }
         } else if (worldKnowledge != null && clientTicks % 200 == 0) {
@@ -1417,7 +1433,7 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
                 snap = engine.statusSnapshot();
             }
             pendingGoal = new PendingGoal(req.itemId(), req.count(), req.radius(),
-                    snap.sessionId(), snap.controlEpoch(), source);
+                    snap.sessionId(), snap.controlEpoch(), source, List.of());
             return "goal queued item=" + req.itemId() + " count=" + req.count() + " radius=" + req.radius();
         });
     }
@@ -1498,6 +1514,27 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
     ClientWorldProtection worldProtection() { return worldProtection; }
 
     WorldKnowledgeStore worldKnowledge() { return worldKnowledge; }
+
+    /** Trusted local client API. Bind the actual loaded chest identities before
+     * queuing any work. No command, world scan or remote message grants access. */
+    public boolean submitExpedition(List<ExpeditionOrder> orders) {
+        if (!Minecraft.getInstance().isSameThread() || engine == null || orders.isEmpty()
+                || orders.size() > 16 || universalGoalExec == null || universalGoal.active()) return false;
+        var snap = engine.statusSnapshot();
+        if (!snap.inputReady() || snap.paused() || snap.manualMovementActive() || snap.threatPresent()
+                || snap.hold() != ControlManager.HumanHold.NONE || snap.owner() != dev.mcaicore.ControlOwner.NONE
+                || snap.status() != CoreEngine.Status.IDLE) return false;
+        var bound = orders.stream().map(universalGoalExec::bindOrder).toList();
+        var first = bound.getFirst().order();
+        if (submitGoalDirect(first.item(), first.count(), first.radius()).startsWith("ERROR:")) return false;
+        pendingGoal = new PendingGoal(first.item(), first.count(), first.radius(), snap.sessionId(),
+                snap.controlEpoch(), null, bound);
+        return true;
+    }
+
+    public boolean expeditionBusy() {
+        return pendingGoal != null || universalGoal != null && universalGoal.active();
+    }
 
     String submitGoalDirect(String item, int count, int radius) {
         return handleGoalCommand(new C3DevCommands.GoalRequest(item, count, radius), null);

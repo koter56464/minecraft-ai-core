@@ -333,9 +333,81 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         return breaking;
     }
 
-    boolean ownsWorkstationScreen() { return smelting.ownsScreen() || crafting.ownsScreen(); }
+    record BoundOrder(ExpeditionOrder order, List<AuthorizedDepot> depots) {}
+    private BoundOrder boundOrder;
+    private int depotIndex;
+    private long equipClick = -1;
+
+    BoundOrder bindOrder(ExpeditionOrder order) {
+        var grants = order.depots().stream().map(g -> new AuthorizedDepot(client, world, g,
+                tokenSupplier, this::homeTravelAllowed)).toList();
+        if (grants.stream().anyMatch(g -> !g.valid())) throw new IllegalArgumentException("Invalid home depot");
+        return new BoundOrder(order, grants);
+    }
+
+    void selectOrder(BoundOrder order) {
+        var depot = depot();
+        if (depot != null) depot.close(false);
+        boundOrder = order;
+        depotIndex = 0;
+        equipClick = -1;
+    }
+
+    private AuthorizedDepot depot() {
+        return boundOrder == null || depotIndex >= boundOrder.depots().size()
+                ? null : boundOrder.depots().get(depotIndex);
+    }
+
+    @Override public boolean supplyRequested() {
+        return boundOrder != null && (!boundOrder.depots().isEmpty() || boundOrder.order().powderStock() > 0);
+    }
+
+    @Override public StepTickResult prepareSupply(long tick) {
+        var depot = depot();
+        if (depot != null) {
+            var result = depot.tick(tick, boundOrder.order().item());
+            if (result != StepTickResult.COMPLETED) return result;
+            depotIndex++;
+            return StepTickResult.RUNNING;
+        }
+        if (boundOrder.order().powderStock() > 0) return StepTickResult.failed("HUNT_UNAVAILABLE");
+        return StepTickResult.COMPLETED;
+    }
+
+    @Override public StepTickResult finalizeEquipment(String target, long tick) {
+        if (boundOrder == null || boundOrder.order().equip() == null) return StepTickResult.COMPLETED;
+        var slot = boundOrder.order().equip();
+        var p = client.player;
+        if (p == null || !target.equals(boundOrder.order().item()) || client.gameMode == null
+                || tokenSupplier.get() == null || p.containerMenu != p.inventoryMenu
+                || !p.inventoryMenu.getCarried().isEmpty() || client.gui.screen() != null)
+            return StepTickResult.failed("EQUIP_CONTEXT");
+        var worn = p.getItemBySlot(slot);
+        if (equipClick >= 0) {
+            if (tick - equipClick < 6) return StepTickResult.RUNNING;
+            return target.equals(ClientCraftingExecutor.itemIdOf(worn)) ? StepTickResult.COMPLETED
+                    : StepTickResult.failed("EQUIP_UNCONFIRMED");
+        }
+        if (!worn.isEmpty()) return StepTickResult.failed("EQUIP_OCCUPIED");
+        for (int i = 9; i <= 44; i++) {
+            var stack = p.inventoryMenu.getSlot(i).getItem();
+            if (!target.equals(ClientCraftingExecutor.itemIdOf(stack)) || p.getEquipmentSlotForItem(stack) != slot) continue;
+            equipClick = tick;
+            var input = net.minecraft.world.inventory.ContainerInput.QUICK_MOVE;
+            long call = Flight.attempt("Equipment.handleContainerInput", "slot", i, "button", 0, "operation", input);
+            client.gameMode.handleContainerInput(p.inventoryMenu.containerId, i, 0, input, p);
+            Flight.returned("Equipment.handleContainerInput", call);
+            return StepTickResult.RUNNING;
+        }
+        return StepTickResult.failed("EQUIP_ITEM_MISSING");
+    }
+
+    boolean ownsWorkstationScreen() {
+        return smelting.ownsScreen() || crafting.ownsScreen() || (depot() != null && depot().ownsScreen());
+    }
 
     void releaseWorkstationScreenToPlayer() {
+        if (depot() != null) depot().close(true);
         smelting.releaseMenuToPlayer();
         crafting.releaseMenuToPlayer();
     }
@@ -1520,6 +1592,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
 
     @Override
     public void pause() {
+        if (depot() != null) depot().close(false);
         releaseScaffoldJump();
         try {
             if (nativeNav.isActive()) nativeNav.cancelHard("GOAL_PAUSED");
