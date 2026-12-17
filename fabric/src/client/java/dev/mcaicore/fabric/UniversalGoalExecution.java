@@ -79,7 +79,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
     private static final int MAX_FAILED_APPROACHES = 6;
     private static final int CLUSTER_DROP_BATCH_CAP = 12;
     private static final int MAX_CHUNKS_PER_TICK = 4;
-    private static final long CHUNK_SCAN_BUDGET_NS = 500_000L;
+    private final GatherScanSlice scanSlice = new GatherScanSlice();
     private static final int MAX_TRANSITIONS_PER_TICK = 3;
     private static final ItemRecipe.GatherSource EXCAVATION_TOOL = new ItemRecipe.GatherSource(
             "minecraft:cobblestone", List.of("minecraft:stone"), ItemRecipe.ToolTier.WOOD, "PICKAXE", false);
@@ -2550,7 +2550,8 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         BlockPos best = null;
         double bestScore = Double.POSITIVE_INFINITY;
         for (BlockPos p : BlockPos.betweenClosed(min, max)) {
-            if (p.equals(previous) || !isValidImmediateTarget(p, source, tick)) continue;
+            if (p.equals(previous) || !GatherScanSlice.inRange(eye, p, range)
+                    || !isValidImmediateTarget(p, source, tick)) continue;
             double score = evaluateBlockCost(p, source, true, tick).total();
             // Equal clamped costs used to pick the first block in coordinate order.
             score += Math.max(0, Math.sqrt(client.player.distanceToSqr(Vec3.atCenterOf(p))) - 1.25)
@@ -3243,8 +3244,8 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         return List.copyOf(offsets);
     }
 
-    private static final long QUARRY_SCAN_BUDGET_NS = 400_000L;
-    private static final long SELECT_CANDIDATE_BUDGET_NS = 600_000L;
+    private static final long QUARRY_SCAN_BUDGET_NS = 300_000L;
+    private static final long SELECT_CANDIDATE_BUDGET_NS = 350_000L;
 
     private boolean seedLocalStoneQuarryHints(ItemRecipe.GatherSource source) {
         if (client.player == null || client.level == null) return false;
@@ -3416,9 +3417,10 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
                     source.itemId(), originAnchor.toShortString(), oreChunks.size());
         }
         if (oreChunks.isEmpty()) return true;
-        // Budgeted multi-chunk scan: up to 8 chunks within 1.5 ms per client tick (25 chunks in 3-4 ticks instead of 25).
+        // Vanilla findBlocks is atomic per chunk. Yield before starting another chunk.
         long scanStartNs = System.nanoTime();
-        long deadlineNs = scanStartNs + CHUNK_SCAN_BUDGET_NS;
+        long deadlineNs = scanSlice.deadline(tick, scanStartNs);
+        if (deadlineNs <= scanStartNs) return false;
         int scanned = 0;
         while (!oreChunks.isEmpty() && scanned < MAX_CHUNKS_PER_TICK) {
             ChunkPos cp = oreChunks.removeFirst();
@@ -3433,7 +3435,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
             scanned++;
             if (System.nanoTime() >= deadlineNs) break;
         }
-        lastScanNs += System.nanoTime() - scanStartNs;
+        lastScanNs += scanSlice.record(scanStartNs, System.nanoTime());
         if (oreChunks.isEmpty()) {
             log.info("MCAICORE autonomy_scan_exposed item={} candidates={}", source.itemId(), oreCandidates.size());
         }
@@ -3729,7 +3731,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
     /**
      * Time-sliced chunk scan for non-ore gather blocks (cobblestone, logs, dirt, etc.).
      * Returns {@code true} when scan is complete (result in {@link #gatherScanBest}),
-     * or {@code false} when yielding after {@link #CHUNK_SCAN_BUDGET_NS} to resume next tick.
+     * or {@code false} when yielding after the shared scan slice to resume next tick.
      */
     private boolean tickFindBestGatherBlock(ItemRecipe.GatherSource source, boolean requireReach, long tick) {
         if (client.player == null || client.level == null || source == null) {
@@ -3760,7 +3762,8 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         BlockPos origin = gatherScanOrigin;
         boolean protect = configSupplier.get().protectStructures();
         long scanStartNs = System.nanoTime();
-        long deadlineNs = scanStartNs + CHUNK_SCAN_BUDGET_NS;
+        long deadlineNs = scanSlice.deadline(tick, scanStartNs);
+        if (deadlineNs <= scanStartNs) return false;
         int scannedChunks = 0;
         while (!gatherScanChunks.isEmpty() && scannedChunks < MAX_CHUNKS_PER_TICK) {
             ChunkPos cp = gatherScanChunks.getFirst();
@@ -3783,8 +3786,8 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
             // Dense stone queries must not enumerate the entire vertical chunk or
             // initialize Baritone's loot-table-backed item lookup on the client tick.
             while (gatherCursor < 15 * 256) {
-                if ((gatherCursor & 31) == 0 && System.nanoTime() >= deadlineNs) {
-                    lastScanNs += System.nanoTime() - scanStartNs;
+                if ((gatherCursor & 7) == 0 && System.nanoTime() >= deadlineNs) {
+                    lastScanNs += scanSlice.record(scanStartNs, System.nanoTime());
                     return false;
                 }
                 BlockPos p = scanCell(cp, origin.getY(), gatherCursor++);
@@ -3813,7 +3816,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
             scannedChunks++;
             if (System.nanoTime() >= deadlineNs) break;
         }
-        lastScanNs += System.nanoTime() - scanStartNs;
+        lastScanNs += scanSlice.record(scanStartNs, System.nanoTime());
         return gatherScanChunks.isEmpty();
     }
 
