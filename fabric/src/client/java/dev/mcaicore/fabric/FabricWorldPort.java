@@ -366,7 +366,18 @@ public final class FabricWorldPort implements GuardPort {
     }
 
     @Override public int inventoryCount(String itemId) {
-        return inventorySnapshot().getOrDefault(itemId, 0);
+        if (client.player == null || itemId == null) return 0;
+        var id = net.minecraft.resources.Identifier.tryParse(itemId);
+        if (id == null || !id.toString().equals(itemId)) return 0;
+        var item = BuiltInRegistries.ITEM.getOptional(id).orElse(null);
+        if (item == null || item == Items.AIR) return 0;
+        var inv = client.player.getInventory();
+        int count = 0;
+        for (int i = 0; i < inv.getContainerSize(); i++) {
+            var stack = inv.getItem(i);
+            if (stack.is(item)) count += stack.getCount();
+        }
+        return count;
     }
 
     @Override public boolean hasUsablePickaxe() {
@@ -404,7 +415,7 @@ public final class FabricWorldPort implements GuardPort {
         // hostile mobs can change after the original observation.
         if (safeAnchor != null && !isSafeAnchor(safeAnchor, null)) safeAnchor = null;
         if (!lavaNear && player.onGround() && player.getAirSupply() > 180
-                && isSafeAnchor(pos, null)) {
+                && validatedAnchor(pos, safeAnchor, p -> isSafeAnchor(p, null))) {
             safeAnchor = pos.immutable();
             if (dryTrail.isEmpty() || dryTrail.peekFirst().distSqr(pos) >= 4) {
                 dryTrail.addFirst(safeAnchor);
@@ -431,7 +442,7 @@ public final class FabricWorldPort implements GuardPort {
             eatTimedOut = false;
         }
         boolean hasFood = !eatTimedOut && selectBestPlayerFood(player, rawFood).found();
-        boolean verifiedHome = home != null && isSafeAnchor(home, null);
+        boolean verifiedHome = validatedAnchor(home, safeAnchor, p -> isSafeAnchor(p, null));
         boolean atHome = verifiedHome && home.distSqr(pos) <= 9;
         int air = FabricAdapterPolicy.sanitizeAir(rawAir);
         int maxAir = FabricAdapterPolicy.sanitizeMaxAir(rawMaxAir);
@@ -440,6 +451,11 @@ public final class FabricWorldPort implements GuardPort {
                 rawFood, hasFood,
                 hasUsablePickaxe(), returnRequested,
                 verifiedHome, atHome, safeAnchor != null || verifiedHome);
+    }
+
+    // Only use a proof freshly obtained inside the same readSafety call.
+    static boolean validatedAnchor(BlockPos cell, BlockPos fresh, Predicate<BlockPos> check) {
+        return cell != null && (cell.equals(fresh) || check.test(cell));
     }
 
     public SurvivalGuard.Reading readSurvival() {

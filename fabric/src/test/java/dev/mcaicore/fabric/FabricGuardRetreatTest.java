@@ -12,6 +12,13 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 final class FabricGuardRetreatTest {
     private static final BlockPos PLAYER = new BlockPos(66, 72, 644);
 
+    @Test void onlyExactFreshAnchorMaySkipDuplicateTerrainProbe() {
+        assertTrue(FabricWorldPort.validatedAnchor(PLAYER, PLAYER, p -> { throw new AssertionError(); }));
+        assertFalse(FabricWorldPort.validatedAnchor(PLAYER, null, p -> false));
+        assertFalse(FabricWorldPort.validatedAnchor(PLAYER, PLAYER.north(), p -> false));
+        assertFalse(FabricWorldPort.validatedAnchor(null, null, p -> true));
+    }
+
     @Test
     void recoveryMustReachTheDryCellEvenWhenTheNormalRadiusAlreadyMatches() {
         BlockPos shore = PLAYER.east(3);
