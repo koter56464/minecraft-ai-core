@@ -2360,7 +2360,15 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
                 return StepTickResult.RUNNING;
             }
             if (targetBlock == null) {
-                // Check the whole interaction volume before chunk scans or bounded route batches.
+                // During a multi-tick chunk scan don't repeat the entire interaction
+                // volume every tick. Refresh before choosing a route, or immediately
+                // for a pending hint. Every actual hit still uses live validation.
+                if (!oreChunks.isEmpty() && preparedNextBlock == null && suspendedResumptionHint == null
+                        && (step.gatherSource().isTreeLog() || isOre(step.gatherSource()))
+                        && !scanOreChunks(step.gatherSource(), tick)) {
+                    idleTracker.idle(tick, IdleReason.CHUNK_SCAN_SLICE, "ore_scan");
+                    return StepTickResult.RUNNING;
+                }
                 targetBlock = nextStationary(step.gatherSource(), null, tick);
                 if (targetBlock != null) {
                     lastBreakProgressTick = tick;
