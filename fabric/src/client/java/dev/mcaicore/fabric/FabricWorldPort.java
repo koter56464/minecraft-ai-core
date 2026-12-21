@@ -1262,6 +1262,19 @@ public final class FabricWorldPort implements GuardPort {
         return blocked >= 4 || (hit && !progress) || unconfirmedTicks >= 8;
     }
 
+    static boolean preferRangedHome(BlockPos player, BlockPos anchor, List<HostileObservation> mobs,
+                                     double openingGain) {
+        if (!localCombatAnchor(player, anchor) || withinGuardArrivalRadius(player, anchor)
+                || openingGain < 0) return false;
+        boolean ranged = false;
+        for (var m : mobs) {
+            if (!m.hasLineOfSight()) continue;
+            if (m.creeper() || !isRangedHostile(m.entityType())) return false;
+            ranged = true;
+        }
+        return ranged;
+    }
+
     static boolean localCombatAnchor(BlockPos player, BlockPos anchor) {
         return player.distSqr(anchor) <= 24 * 24 && Math.abs(player.getY() - anchor.getY()) <= 8;
     }
@@ -1638,7 +1651,14 @@ public final class FabricWorldPort implements GuardPort {
                         || preferScreenedCoverOverDistantHome(homeDistSq, verticalGap, hasVisibleCloseThreat(), false);
                 // Prefer a nearby, revalidated HOME unless getting there would close on the threat.
                 // Long vertical or distant returns try a local exit first.
-                if (preferCover) {
+                // Don't trade a safe, reachable HOME for another exposed spot
+                // just outside a ranged attacker's current observation radius.
+                if (home != null && preferRangedHome(player.blockPosition(), home,
+                        threats.observations(), openingGain(home))
+                        && !isRetreatCooledDown(home, now) && acceptableRetreat(home, "home")) {
+                    escape = home;
+                }
+                if (escape == null && preferCover) {
                     escape = recentExit(player.blockPosition(), dryTrail,
                             p -> !isRetreatCooledDown(p, now) && safeFromThreats(p)
                                     && ExecutionBounds.contains(home, p) && isHomeCandidate(p)

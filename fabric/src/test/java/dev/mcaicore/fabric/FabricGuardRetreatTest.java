@@ -12,6 +12,17 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 final class FabricGuardRetreatTest {
 
+    @Test void preferLocalHomeOnlyWhenOpeningAwayFromVisibleRangedThreats() {
+        var skeleton = new HostileObservation("minecraft:skeleton", 19, false, false, true);
+        var husk = new HostileObservation("minecraft:husk", 8, false, false, true);
+        var anchor = PLAYER.west(20);
+        assertTrue(FabricWorldPort.preferRangedHome(PLAYER, anchor, List.of(skeleton), .2));
+        assertFalse(FabricWorldPort.preferRangedHome(PLAYER, anchor, List.of(skeleton), -.2));
+        assertFalse(FabricWorldPort.preferRangedHome(PLAYER, anchor, List.of(skeleton, husk), 1));
+        assertFalse(FabricWorldPort.preferRangedHome(PLAYER, anchor.above(12), List.of(skeleton), 1));
+    }
+
+
     @Test void visiblePursuitOutlastsFuseButDoesNotFollowThroughCover() {
         var visible = new HostileObservation("minecraft:creeper", 25, true, false, true);
         var hidden = new HostileObservation("minecraft:creeper", 25, true, false, false);
