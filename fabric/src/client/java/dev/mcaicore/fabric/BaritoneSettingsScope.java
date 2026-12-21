@@ -53,6 +53,10 @@ final class BaritoneSettingsScope {
         void chatControl(boolean v);
         boolean chatControlAnyway();
         void chatControlAnyway(boolean v);
+        boolean allowDiagonalDescend();
+        void allowDiagonalDescend(boolean v);
+        boolean allowDiagonalAscend();
+        void allowDiagonalAscend(boolean v);
         boolean allowParkour();
         void allowParkour(boolean v);
         boolean allowParkourAscend();
@@ -131,6 +135,10 @@ final class BaritoneSettingsScope {
         @Override public void chatControl(boolean v) { s.chatControl.value = v; }
         @Override public boolean chatControlAnyway() { return s.chatControlAnyway.value; }
         @Override public void chatControlAnyway(boolean v) { s.chatControlAnyway.value = v; }
+        @Override public boolean allowDiagonalDescend() { return s.allowDiagonalDescend.value; }
+        @Override public void allowDiagonalDescend(boolean v) { s.allowDiagonalDescend.value = v; }
+        @Override public boolean allowDiagonalAscend() { return s.allowDiagonalAscend.value; }
+        @Override public void allowDiagonalAscend(boolean v) { s.allowDiagonalAscend.value = v; }
         @Override public boolean allowParkour() { return s.allowParkour.value; }
         @Override public void allowParkour(boolean v) { s.allowParkour.value = v; }
         @Override public boolean allowParkourAscend() { return s.allowParkourAscend.value; }
@@ -180,7 +188,7 @@ final class BaritoneSettingsScope {
             boolean allowPlaceInFluidsFlow, boolean backfill, boolean autoTool,
             boolean allowInventory, boolean rightClickContainerOnArrival, boolean enterPortal,
             boolean disconnectOnArrival, boolean chatControl, boolean chatControlAnyway,
-            boolean allowParkour, boolean allowParkourAscend, boolean allowParkourPlace,
+            boolean allowDiagonalDescend, boolean allowDiagonalAscend, boolean allowParkour, boolean allowParkourAscend, boolean allowParkourPlace,
             boolean allowWaterBucketFall, boolean allowDownward, boolean allowVines,
             boolean allowSprint, boolean sprintAscends, boolean sprintInWater,
             boolean sprintJumping, boolean allowSwimming, boolean assumeWalkOnWater, boolean assumeWalkOnLava,
@@ -194,7 +202,7 @@ final class BaritoneSettingsScope {
                     s.allowPlaceInFluidsFlow(), s.backfill(), s.autoTool(),
                     s.allowInventory(), s.rightClickContainerOnArrival(), s.enterPortal(),
                     s.disconnectOnArrival(), s.chatControl(), s.chatControlAnyway(),
-                    s.allowParkour(), s.allowParkourAscend(), s.allowParkourPlace(),
+                    s.allowDiagonalDescend(), s.allowDiagonalAscend(), s.allowParkour(), s.allowParkourAscend(), s.allowParkourPlace(),
                     s.allowWaterBucketFall(), s.allowDownward(), s.allowVines(),
                     s.allowSprint(), s.sprintAscends(), s.sprintInWater(), s.sprintJumping(), s.allowSwimming(),
                     s.assumeWalkOnWater(), s.assumeWalkOnLava(),
@@ -217,6 +225,8 @@ final class BaritoneSettingsScope {
             s.disconnectOnArrival(disconnectOnArrival);
             s.chatControl(chatControl);
             s.chatControlAnyway(chatControlAnyway);
+            s.allowDiagonalDescend(allowDiagonalDescend);
+            s.allowDiagonalAscend(allowDiagonalAscend);
             s.allowParkour(allowParkour);
             s.allowParkourAscend(allowParkourAscend);
             s.allowParkourPlace(allowParkourPlace);
@@ -279,7 +289,7 @@ final class BaritoneSettingsScope {
                     snapshot.allowPlaceInFluidsFlow(), snapshot.backfill(), snapshot.autoTool(),
                     snapshot.allowInventory(), snapshot.rightClickContainerOnArrival(), snapshot.enterPortal(),
                     snapshot.disconnectOnArrival(), snapshot.chatControl(), snapshot.chatControlAnyway(),
-                    snapshot.allowParkour(), snapshot.allowParkourAscend(), snapshot.allowParkourPlace(),
+                    snapshot.allowDiagonalDescend(), snapshot.allowDiagonalAscend(), snapshot.allowParkour(), snapshot.allowParkourAscend(), snapshot.allowParkourPlace(),
                     snapshot.allowWaterBucketFall(), snapshot.allowDownward(), snapshot.allowVines(),
                     user.allowSprint(), user.sprintAscends(), user.sprintInWater(), user.sprintJumping(),
                     snapshot.allowSwimming(), snapshot.assumeWalkOnWater(), snapshot.assumeWalkOnLava(),
@@ -424,6 +434,8 @@ final class BaritoneSettingsScope {
         settings.disconnectOnArrival(false);
         settings.chatControl(false);
         settings.chatControlAnyway(false);
+        settings.allowDiagonalDescend(openTravel && !allowSwim);
+        settings.allowDiagonalAscend(openTravel && !allowSwim);
         settings.allowParkour(openTravel);
         settings.allowParkourAscend(openTravel && fallLimit > 1);
         settings.allowParkourPlace(false);
@@ -462,6 +474,8 @@ final class BaritoneSettingsScope {
                 && !settings.disconnectOnArrival()
                 && !settings.chatControl()
                 && !settings.chatControlAnyway()
+                && settings.allowDiagonalDescend() == (openTravel && !allowSwim)
+                && settings.allowDiagonalAscend() == (openTravel && !allowSwim)
                 && settings.allowParkour() == openTravel
                 && settings.allowParkourAscend() == (openTravel && fallLimit > 1)
                 && !settings.allowParkourPlace()

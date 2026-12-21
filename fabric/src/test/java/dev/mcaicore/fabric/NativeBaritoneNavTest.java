@@ -82,6 +82,12 @@ final class NativeBaritoneNavTest {
         @Override public void chatControl(boolean v) { chatControl = v; }
         @Override public boolean chatControlAnyway() { return chatControlAnyway; }
         @Override public void chatControlAnyway(boolean v) { chatControlAnyway = v; }
+        private boolean allowDiagonalDescend;
+        @Override public boolean allowDiagonalDescend() { return allowDiagonalDescend; }
+        @Override public void allowDiagonalDescend(boolean v) { allowDiagonalDescend = v; }
+        private boolean allowDiagonalAscend;
+        @Override public boolean allowDiagonalAscend() { return allowDiagonalAscend; }
+        @Override public void allowDiagonalAscend(boolean v) { allowDiagonalAscend = v; }
         @Override public boolean allowParkour() { return allowParkour; }
         @Override public void allowParkour(boolean v) { allowParkour = v; }
         @Override public boolean allowParkourAscend() { return allowParkourAscend; }
@@ -301,6 +307,21 @@ final class NativeBaritoneNavTest {
     }
 
     // --------------------------------------------------------- tests
+
+    @Test void diagonalStepsAreScopedToDryTravel() {
+        var settings = new FakeSettings();
+        settings.allowDiagonalAscend(true);
+        var scope = new BaritoneSettingsScope(settings);
+        assertTrue(scope.acquireForC4Native(true, true, false));
+        assertTrue(settings.allowDiagonalDescend() && settings.allowDiagonalAscend());
+        assertEquals(1, settings.maxFallHeightNoWater());
+        scope.preemptForGuard();
+        assertTrue(scope.acquireForGuardTraversal());
+        assertFalse(settings.allowDiagonalDescend() || settings.allowDiagonalAscend());
+        scope.releaseGuard();
+        assertFalse(settings.allowDiagonalDescend());
+        assertTrue(settings.allowDiagonalAscend());
+    }
 
     @Test void travelEnablesNonEditingMovesWithoutLeakingToGuard() {
         var settings = new FakeSettings();

@@ -68,6 +68,12 @@ final class AiCoreConfigAndGuiTest {
         @Override public void chatControl(boolean v) { chatControl = v; }
         @Override public boolean chatControlAnyway() { return chatControlAnyway; }
         @Override public void chatControlAnyway(boolean v) { chatControlAnyway = v; }
+        private boolean allowDiagonalDescend;
+        @Override public boolean allowDiagonalDescend() { return allowDiagonalDescend; }
+        @Override public void allowDiagonalDescend(boolean v) { allowDiagonalDescend = v; }
+        private boolean allowDiagonalAscend;
+        @Override public boolean allowDiagonalAscend() { return allowDiagonalAscend; }
+        @Override public void allowDiagonalAscend(boolean v) { allowDiagonalAscend = v; }
         @Override public boolean allowParkour() { return allowParkour; }
         @Override public void allowParkour(boolean v) { allowParkour = v; }
         @Override public boolean allowParkourAscend() { return allowParkourAscend; }
