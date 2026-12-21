@@ -274,7 +274,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
     private BlockPos suspendedResumptionHint;
     private boolean bulkOre;
     private long returnStarted = -1;
-    private int returnAscentSteps;
+    private final AscentBudget returnAscent = new AscentBudget();
     private final Set<BlockPos> returnRelays = new HashSet<>();
     private long landingDeadline = -1;
     private final Set<BlockPos> returnDetours = new HashSet<>();
@@ -1106,7 +1106,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
             returnStarted = tick;
             returnRelays.clear();
             landingDeadline = -1;
-            returnAscentSteps = 0;
+            returnAscent.reset();
             returnAscentStartY = Integer.MIN_VALUE;
             returnWaypoints.clear();
             for (var wp : loopTrail.snapshot()) returnWaypoints.addLast(fromWaypoint(wp));
@@ -1130,6 +1130,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
             return StepTickResult.RUNNING;
         }
         BlockPos player = client.player.blockPosition();
+        returnAscent.observe(player.getY(), client.player.onGround() && !client.player.isInWater());
         boolean safeHome = world.isHomeCandidate(home);
         if (safeHome && home.equals(player) && client.player.onGround()) {
             boolean busy = baritone.getPathingBehavior().isPathing()
@@ -1164,10 +1165,10 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         // temporarily unavailable. Arrival still needs the original verified HOME.
         BlockPos reconnect = reconnectStair(player, stairHistory, p -> isLoaded(p) && standable(toPoint(p))
                 && homeTravelAllowed(p) && !blockCooldowns.isOnCooldown(p, tick));
-        if (canResumeAscent(home.getY() - player.getY(), returnAscentSteps, safeHome, reconnect != null)
+        if (canResumeAscent(home.getY() - player.getY(), returnAscent.attempts, safeHome, reconnect != null)
                 && startExcavation(null, tick, reconnect != null ? reconnect : home)) {
             if (returnAscentStartY == Integer.MIN_VALUE) returnAscentStartY = player.getY();
-            returnAscentSteps++;
+            returnAscent.attempts++;
             return StepTickResult.RUNNING;
         }
         if (safeHome && returnRelays.size() < 12 && (client.player.onGround() || client.player.isInWater())) {
@@ -1204,6 +1205,24 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
             if (best != null) break;
         }
         return best;
+    }
+
+    // Charge unsuccessful or sideways digs. A new dry landing earns back at most
+    // one attempt per new level. Retracing the same steps earns nothing.
+    static final class AscentBudget {
+        private int highestY = Integer.MIN_VALUE;
+        int attempts;
+
+        void observe(int y, boolean dryLanding) {
+            if (!dryLanding || y <= highestY) return;
+            if (highestY != Integer.MIN_VALUE) attempts = Math.max(0, attempts - (y - highestY));
+            highestY = y;
+        }
+
+        void reset() {
+            highestY = Integer.MIN_VALUE;
+            attempts = 0;
+        }
     }
 
     static boolean canResumeAscent(int remainingRise, int attempts, boolean safeHome, boolean knownStair) {
@@ -1818,7 +1837,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
             directHomeRouteFailed = false;
             directHomeRoute = false;
             returnStarted = -1;
-            returnAscentSteps = 0;
+            returnAscent.reset();
             returnAscentStartY = Integer.MIN_VALUE;
             homeStarted = -1;
             lowestLeaf = canopyRelay = null;

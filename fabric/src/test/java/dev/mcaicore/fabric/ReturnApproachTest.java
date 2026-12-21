@@ -6,6 +6,31 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 final class ReturnApproachTest {
+    @Test void longAscentCreditsOnlyNewDryLandings() {
+        var budget = new UniversalGoalExecution.AscentBudget();
+        budget.observe(39, true);
+        for (int y = 40; y <= 63; y++) {
+            budget.attempts++;
+            budget.observe(y, true);
+        }
+        assertEquals(0, budget.attempts);
+        assertTrue(UniversalGoalExecution.canResumeAscent(23, budget.attempts, true, false));
+        for (int i = 0; i < 24; i++) {
+            budget.attempts++;
+            budget.observe(64, false);
+            budget.observe(62, true);
+            budget.observe(63, true);
+        }
+        assertFalse(UniversalGoalExecution.canResumeAscent(23, budget.attempts, true, false));
+        budget.observe(64, true);
+        assertEquals(23, budget.attempts);
+        budget.reset();
+        budget.observe(-40, true);
+        budget.attempts++;
+        budget.observe(-39, true);
+        assertEquals(0, budget.attempts);
+    }
+
     @Test void exhaustedTrailSelectsOnlyUntriedCloserLoadedRelayWithoutClaimingHome() {
         var feet = BlockPos.ZERO;
         var home = feet.north(12);
