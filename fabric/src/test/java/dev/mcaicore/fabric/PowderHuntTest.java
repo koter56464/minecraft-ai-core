@@ -5,6 +5,14 @@ import org.junit.jupiter.api.Test;
 import net.minecraft.core.BlockPos;
 
 class PowderHuntTest {
+
+    @Test void drawMustBeCancelledIfTheTargetLeavesEitherRadius() {
+        assertFalse(PowderHunt.outsideHuntRange(32, 48));
+        assertTrue(PowderHunt.outsideHuntRange(32.01, 48));
+        assertTrue(PowderHunt.outsideHuntRange(20.1, 20));
+        assertFalse(PowderHunt.safeShot(32.01, 20, 20, 8));
+    }
+
     @Test void supplyDetourRetainsVerifiedWayAroundABarrierBeforeTheFirstPlanStep() {
         var trail = dev.mcaicore.autonomy.LoopErasedTrail.standardHomeTrail();
         var home = BlockPos.ZERO;

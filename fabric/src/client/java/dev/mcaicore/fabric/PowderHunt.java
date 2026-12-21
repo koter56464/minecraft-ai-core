@@ -100,6 +100,10 @@ final class PowderHunt {
         this.log = log;
     }
 
+    static boolean outsideHuntRange(double range, int radius) {
+        return range > Math.min(radius, 32);
+    }
+
     static boolean safeShot(double range, float hp, int food, int armorUses) {
         return range >= 8 && range <= 32 && hp >= 14 && food >= 10 && armorUses >= 3;
     }
@@ -173,7 +177,7 @@ final class PowderHunt {
             world.releaseBow(false);
             var box = p.getBoundingBox().inflate(Math.min(radius, 32));
             var mobs = client.level.getEntitiesOfClass(Creeper.class, box, m -> m.isAlive()
-                    && m.distanceTo(p) <= Math.min(radius,32) && p.hasLineOfSight(m));
+                    && !outsideHuntRange(m.distanceTo(p), radius) && p.hasLineOfSight(m));
             target = null;
             double best = Double.POSITIVE_INFINITY;
             for (var m : mobs) {
@@ -229,6 +233,14 @@ final class PowderHunt {
             return backOff(target, tick) ? StepTickResult.RUNNING : StepTickResult.failed("HUNT_NO_SAFE_DISTANCE");
         }
         var bow = p.getMainHandItem();
+        if (outsideHuntRange(range, radius)) {
+            // A moving target may leave the acquisition radius during draw.
+            // Cancel without firing. Keep the original expedition deadline.
+            world.releaseBow(false);
+            target = null;
+            next = tick + 2;
+            return StepTickResult.RUNNING;
+        }
         if (!safeShot(range, p.getHealth(), p.getFoodData().getFoodLevel(), uses)
                 || bow.getMaxDamage() - bow.getDamageValue() < 2 || p.getInventory().countItem(Items.ARROW) < 1)
             return StepTickResult.failed("HUNT_UNSAFE_OR_DEPLETED:" + range);
