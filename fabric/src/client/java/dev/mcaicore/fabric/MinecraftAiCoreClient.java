@@ -422,6 +422,10 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
                 ? CoreEngine.ProvenanceMode.STRICT_INTEGRATED : CoreEngine.ProvenanceMode.HEURISTIC_MULTIPLAYER);
         engine.configureGoalProofs(IntegratedServerProvenance.goalProofs(() -> client.player.getUUID()));
         control = new ControlManager(engine, world);
+        navigation.travelLook = (path, epoch) -> control.runLocked(() -> {
+            if (control.owner() == ControlManager.Authority.AGENT && control.controlEpoch() == epoch
+                    && lastInputReadiness != null && lastInputReadiness.autonomousReady()) world.facePath(path);
+        });
         world.melee = new MeleeExecutor(client, world, control,
                 owner -> lastInputReadiness != null && lastInputReadiness.autonomousReady()
                         && (owner == ControlManager.Authority.GUARD

@@ -1,0 +1,42 @@
+package dev.mcaicore.fabric;
+
+import java.util.List;
+import net.minecraft.core.BlockPos;
+import org.junit.jupiter.api.Test;
+import static org.junit.jupiter.api.Assertions.*;
+
+class TravelLookTest {
+    @Test void avoidsCrossingTheLastChaseWhenChoosingAnAlternativeTree() {
+        var here = BlockPos.ZERO;
+        var mob = here.east(15);
+        assertTrue(UniversalGoalExecution.crossesChase(here, here.east(30), mob));
+        assertFalse(UniversalGoalExecution.crossesChase(here, here.west(20), mob));
+        assertFalse(UniversalGoalExecution.crossesChase(here, here.east(5), mob));
+        assertFalse(UniversalGoalExecution.crossesChase(here, here.east(30), mob.above(10)));
+        assertFalse(UniversalGoalExecution.crossesChase(here, here.east(30), null));
+    }
+
+    @Test void takesShortArcAndLevelsPitchWithoutSnapping() {
+        var path = List.of(BlockPos.ZERO, BlockPos.ZERO.north(), BlockPos.ZERO.north(2));
+        var look = TravelLook.sample(path, 0, .45, 0, .5, 179, 60);
+        assertTrue(look.yaw() > 179 && look.yaw() < 182);
+        assertEquals(52, look.pitch());
+        assertEquals(16, Math.abs(TravelLook.sample(path, 0, .5, 0, .5, 0, 0).yaw()));
+    }
+
+    @Test void looksUpStairsButDoesNotCutCornerOrTurnAfterArrival() {
+        var path = List.of(BlockPos.ZERO, new BlockPos(0, 1, 1), new BlockPos(1, 1, 1));
+        var look = TravelLook.sample(path, 0, .5, 0, .5, 0, 0);
+        assertEquals(0, look.yaw());
+        assertTrue(look.pitch() < 0);
+        assertNull(TravelLook.sample(path, 2, 1.5, 1, 1.5, 0, 0));
+    }
+
+    @Test void doesNotTradeUnansweredHitsOrWaitThroughBlockedAim() {
+        assertTrue(FabricWorldPort.abandonDuel(true, false, 0, 0));
+        assertTrue(FabricWorldPort.abandonDuel(false, false, 4, 0));
+        assertTrue(FabricWorldPort.abandonDuel(false, false, 0, 8));
+        assertFalse(FabricWorldPort.abandonDuel(false, false, 0, 5));
+        assertFalse(FabricWorldPort.abandonDuel(true, true, 0, 0));
+    }
+}

@@ -1707,6 +1707,19 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         var token = tokenSupplier.get();
         if (token == null || token.taskId() == null) return StepTickResult.failed("NO_ACTIVE_TOKEN");
         if (!token.equals(stepOwner)) {
+            // A replaceable tree need not pull us back across the last visible chase.
+            if (gatherSource != null && gatherSource.isTreeLog() && world.recentPursuer() != null
+                    && drops.pendingDrops.isEmpty() && pendingGatherPickups.isEmpty()
+                    && activeDescentPlan == null && !nativeNav.isActive() && !breaking) {
+                targetBlock = null;
+                originAnchor = client.player.blockPosition().immutable();
+                failedLocalRoutes = failedGatherApproaches = 0;
+                switchingApproach = singleTargetRoutes = false;
+                deferred.clear();
+                oreFilter = null;
+                oreChunks.clear();
+                oreCandidates.clear();
+            }
             // FOOD can travel farther than this step. Retrace under the new lease before
             // touching the old workstation, inventory, gathering targets or receipts.
             if (rejoinStarted >= 0 || (originAnchor != null && !workstations.isReturningToVerifiedTable()
@@ -2285,6 +2298,12 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
                             // permitted local alternatives before reporting the boundary.
                             if (ore && startExcavation(step.gatherSource(), tick, null)) return StepTickResult.RUNNING;
                             if (!ore && tryGatherPocketEscape(step, tick)) return StepTickResult.RUNNING;
+                            if (step.gatherSource().isTreeLog() && !deferred.isEmpty()
+                                    && deferred.values().stream().allMatch(Deferred::forbidden)
+                                    && explorationAttempts < MAX_EXPLORE_LEGS) {
+                                // A village full of structural logs is not a forest. Keep protection intact.
+                                return exploreGatherFrontier(tick);
+                            }
                             if (!deferred.isEmpty()) return blockedSource(step,tick);
                             if (rejectedBoundary != null && isLoaded(rejectedBoundary)
                                     && matchesGatherBlock(rejectedBoundary, step.gatherSource()))
@@ -2311,6 +2330,15 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
                         }
                         targetBlock = gatherScanBest;
                         resetGatherBlockScan();
+                        if (targetBlock != null && RecipeCatalog.COBBLESTONE.equals(step.outputItem())
+                                && isWaterAdjacent(targetBlock) && world.miningHit(targetBlock) == null
+                                && !stoneQuarryMode && world.recordedHome() != null
+                                && !quarryStalled(excavationLegs, lastQuarryPickupLeg)
+                                && seedLocalStoneQuarryHints(step.gatherSource()) && !veinHints.isEmpty()) {
+                            stoneQuarryMode = true;
+                            targetBlock = null;
+                            if (startExcavation(step.gatherSource(), tick, null)) return StepTickResult.RUNNING;
+                        }
                         // For cobblestone near HOME, avoid marching 60-90 blocks to hazardous cliff overhangs:
                         // if no safe flat exposed stone exists within 20 blocks, open a clean 2-4 step
                         // local overburden staircase quarry right near HOME.
@@ -2406,6 +2434,13 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
 
             // 5. Select appropriate tool (respecting required pickaxe tier), face block, and mine.
             if (!token.equals(tokenSupplier.get())) return StepTickResult.RUNNING;
+            if (supportsFeet(targetBlock)) {
+                stopBreaking();
+                preparedNextBlock = null;
+                blockCooldowns.recordFailure(targetBlock, tick);
+                targetBlock = null;
+                continue;
+            }
             var state = client.level.getBlockState(targetBlock);
             if (!selectToolFor(step.gatherSource(), state)
                     || !client.player.getMainHandItem().canDestroyBlock(state, client.level, targetBlock, client.player)) {
@@ -2680,8 +2715,15 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
                 depth, horizontalDistanceSq(player, pos), hasMultiStepDropExit(pos, player));
     }
 
+    private boolean supportsFeet(BlockPos block) {
+        var box = client.player.getBoundingBox();
+        return block.getY() == client.player.blockPosition().getY() - 1
+                && box.maxX > block.getX() && box.minX < block.getX() + 1
+                && box.maxZ > block.getZ() && box.minZ < block.getZ() + 1;
+    }
+
     private boolean isValidImmediateTarget(BlockPos pos, ItemRecipe.GatherSource source, long tick) {
-        return pos != null && isLoaded(pos) && matchesGatherBlock(pos, source)
+        return pos != null && !supportsFeet(pos) && isLoaded(pos) && matchesGatherBlock(pos, source)
                 && !drops.nearUnsafeDrop(pos) && ExecutionBounds.possibleContact(world.recordedHome(), pos)
                 && withinHorizontalRadius(pos, searchRadius) && !travelledFloors.contains(pos)
                 && !blockCooldowns.isOnCooldown(pos, tick) && world.miningHit(pos) != null
@@ -3689,6 +3731,16 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         return hit.getType() == HitResult.Type.BLOCK && !hit.getBlockPos().equals(BlockPos.containing(to));
     }
 
+    static boolean crossesChase(BlockPos from, BlockPos to, BlockPos danger) {
+        if (danger == null || Math.abs(danger.getY() - from.getY()) > 6) return false;
+        double dx = to.getX() - from.getX(), dz = to.getZ() - from.getZ();
+        double lengthSq = dx * dx + dz * dz;
+        if (lengthSq < 16) return false;
+        double x = danger.getX() - from.getX(), z = danger.getZ() - from.getZ();
+        double along = Math.min(1, (x * dx + z * dz) / lengthSq);
+        return along > 0 && Math.hypot(x - along * dx, z - along * dz) < 9;
+    }
+
     private boolean selectOrApproachOre(ItemRecipe.GatherSource source, long tick) {
         var player = client.player.blockPosition();
         // Refresh originAnchor when player has moved > 12 blocks away so scan radius stays centered.
@@ -3704,11 +3756,13 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         // Stage-1 expected-cost ranking: pre-sort by cheap geometric score and run full raycast cost
         // only on the closest 32 candidates so large forests/caves never spike connectedTick > 1.5 ms.
         BlockPos returnAnchor = world.recordedHome();
+        BlockPos danger = source.isTreeLog() ? world.recentPursuer() : null;
         if (oreCandidates.size() > 32) {
             oreCandidates.sort(Comparator.comparingDouble(pos -> {
                 if (blockCooldowns.isOnCooldown(pos, tick)) return 1_000_000.0 + player.distSqr(pos);
                 double waterPenalty = isWaterAdjacent(pos) ? 80.0 : 0.0;
-                return combinedTargetScore(Math.sqrt(player.distSqr(pos)) + waterPenalty, pos, returnAnchor);
+                return combinedTargetScore(Math.sqrt(player.distSqr(pos)) + waterPenalty, pos, returnAnchor)
+                        + (crossesChase(player, pos, danger) ? 160 : 0);
             }));
         }
         int rankLimit = Math.min(oreCandidates.size(), 32);
@@ -3717,7 +3771,8 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
             if (blockCooldowns.isOnCooldown(pos, tick)) return 1_000_000.0 + player.distSqr(pos);
             double base = costCache.computeIfAbsent(pos, p -> evaluateBlockCost(p, source, false, tick)).total();
             if (isWaterAdjacent(pos)) base += 80.0;
-            return combinedTargetScore(base, pos, returnAnchor);
+            return combinedTargetScore(base, pos, returnAnchor)
+                    + (crossesChase(player, pos, danger) ? 160 : 0);
         }));
         var goals = new java.util.LinkedHashSet<Point>();
         var ores = new ArrayList<BlockPos>();
@@ -3730,6 +3785,9 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         while (!oreCandidates.isEmpty() && examined < 16 && ores.size() < batchSize) {
             if (examined > 0 && System.nanoTime() >= selectDeadlineNs) break;
             examined++;
+            // Do not mix a cheaper unsafe shortcut back into the same composite goal.
+            if (!ores.isEmpty() && crossesChase(player, oreCandidates.getFirst(), danger)
+                    && !crossesChase(player, ores.getFirst(), danger)) break;
             BlockPos pos = oreCandidates.removeFirst();
             if (blockCooldowns.isOnCooldown(pos, tick)) {
                 if (diag != null && diag.size() < 5) diag.add(new CandidateEval(pos.toShortString(), null, "COOLDOWN_TTL"));
@@ -4003,6 +4061,8 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
                 boolean inReach = world.miningHit(p) != null;
                 if (requireReach && !inReach) continue;
                 double cost = evaluateBlockCost(p, source, inReach, tick).total();
+                if (RecipeCatalog.COBBLESTONE.equals(source.itemId()) && isWaterAdjacent(p))
+                    cost += inReach ? 10 : 80;
                 if (cost >= gatherScanBestCost || !hasMaterialContact(p, source)) continue;
                 if (protection.inspectHarvestTarget(p, protect).protectedCell()) {
                     blockCooldowns.recordFailure(p.immutable(), tick);
@@ -4316,7 +4376,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
             }
             BlockPos departure = client.player.blockPosition();
             Point playerCell = toPoint(departure);
-            // A linked drop in a one-high recess has no usable standing cell yet — either goals is
+            // A linked drop in a one-high recess has no usable standing cell yet вЂ” either goals is
             // empty or it degenerates to playerCell alone (where Baritone's GoalBlock(playerCell)
             // immediately completes as a no-op if the player stopped on the cell boundary).
             // Reuse the verified monotonic excavation step, never a drop or a jump.
@@ -4339,7 +4399,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
                         && recoverDeepDropStaircase(item, source, pending, tick)) {
                     return StepTickResult.RUNNING;
                 }
-                // Fail-fast with explicit diagnostic reason — zero platform pacing!
+                // Fail-fast with explicit diagnostic reason вЂ” zero platform pacing!
                 DecisionDiagnostics.recordDecision("goal.pickup", item.blockPosition().toShortString(),
                         null, descentPlan.reason(),
                         "player=" + departure.toShortString() + ",drop=" + item.blockPosition().toShortString(),
@@ -4442,7 +4502,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
     }
 
     /**
-     * Executes the pre-verified scaffold pillar-up return after descending 2–3 blocks
+     * Executes the pre-verified scaffold pillar-up return after descending 2вЂ“3 blocks
      * without a staircase, tracking all temporary blocks for safe cleanup.
      */
     private StepTickResult tickScaffoldReturn(long tick) {

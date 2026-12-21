@@ -246,6 +246,12 @@ final class FabricBaritonePort implements BaritonePort, NativeBaritoneNavigator.
     @Override public boolean isPathing() { return baritone.getPathingBehavior().isPathing(); }
     @Override public boolean isCalcInProgress() { return baritone.getPathingBehavior().getInProgress().isPresent(); }
     @Override public boolean isCustomGoalActive() { return baritone.getCustomGoalProcess().isActive(); }
+    java.util.function.BiConsumer<IPathExecutor, Long> travelLook;
+
+    @Override public void facePath(IPathExecutor path, long epoch) {
+        if (travelLook != null) travelLook.accept(path, epoch);
+    }
+
     @Override public IPathExecutor currentPath() { return baritone.getPathingBehavior().getCurrent(); }
     @Override public IPathExecutor nextPath() { return baritone.getPathingBehavior().getNext(); }
 

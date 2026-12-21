@@ -82,6 +82,7 @@ final class NativeBaritoneNavigator {
         boolean isCalcInProgress();
         boolean isCustomGoalActive();
         IPathExecutor currentPath();
+        default void facePath(IPathExecutor path, long epoch) { }
         IPathExecutor nextPath();
     }
 
@@ -594,6 +595,7 @@ final class NativeBaritoneNavigator {
                     && current.getPath().getGoal() == activeLeg.goal();
             if (foreignGoal(activeGoal != null, activeGoal == activeLeg.goal(), goalActive, ownsProcess, ownsPath))
                 return failHard("FOREIGN_GOAL_DETECTED");
+            if (pathing && ownsPath) port.facePath(current, activeLeg.controlEpoch());
         }
 
         // 4. Independent arrival verification (never trust AT_GOAL alone).
