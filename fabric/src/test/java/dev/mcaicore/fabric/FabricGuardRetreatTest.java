@@ -1,5 +1,6 @@
 package dev.mcaicore.fabric;
 
+import dev.mcaicore.autonomy.HostileThreatPolicy.HostileObservation;
 import java.util.List;
 import net.minecraft.core.BlockPos;
 import org.junit.jupiter.api.Test;
@@ -10,6 +11,18 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 final class FabricGuardRetreatTest {
+
+    @Test void corneredDefenseCanStrikeTheFrontOfAPackButNeverChaseOrIgnoreACreeper() {
+        var front = new HostileObservation("minecraft:husk", 1, false, false, true);
+        var second = new HostileObservation("minecraft:zombie", 4, false, false, true);
+        var hidden = new HostileObservation("minecraft:husk", .25, false, false, false);
+        var far = new HostileObservation("minecraft:husk", 13, false, false, true);
+        var fuse = new HostileObservation("minecraft:creeper", 9, true, true, true);
+        assertEquals(front, FabricWorldPort.corneredTarget(List.of(second, hidden, front)));
+        assertNull(FabricWorldPort.corneredTarget(List.of(front, fuse)));
+        assertNull(FabricWorldPort.corneredTarget(List.of(hidden, far)));
+    }
+
     private static final BlockPos PLAYER = new BlockPos(66, 72, 644);
 
     @Test void onlyExactFreshAnchorMaySkipDuplicateTerrainProbe() {

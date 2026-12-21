@@ -100,6 +100,7 @@ public final class FabricWorldPort implements GuardPort {
     MeleeExecutor melee;
     private BlockPos lastPursuer;
     private long pursuerSeen;
+    private long packSeen = -1;
     private HostileThreatPolicy.Pursuit pursuit = HostileThreatPolicy.Pursuit.NONE;
     private Snapshot threats = new Snapshot(Long.MIN_VALUE, List.of());
     private LocalEscape.Lane emergencyLane;
@@ -231,6 +232,7 @@ public final class FabricWorldPort implements GuardPort {
         dryTrail.clear();
         nextHostileRetreatProbe = 0;
         lastPursuer = null;
+        packSeen = -1;
         pursuit = HostileThreatPolicy.Pursuit.NONE;
         threats = new Snapshot(Long.MIN_VALUE, List.of());
         if (melee != null) melee.reset();
@@ -1511,6 +1513,15 @@ public final class FabricWorldPort implements GuardPort {
             for (var m : threats.observations()) {
                 if (m.hasLineOfSight() && m.distanceSq() <= 49 && ++attackers >= 2) break;
             }
+            if (attackers >= 2) packSeen = now;
+            // A pack can catch up while we start digging. Seal the narrow approach
+            // before the leading attacker occupies it. Never place into a live route.
+            if (packSeen >= 0 && now >= packSeen && now - packSeen <= 600
+                    && !guardRouteIssued && !inWaterThreat && !isBaritoneDriving()
+                    && player.onGround() && !player.isUsingItem() && now >= nextCaveSealTick
+                    && threats.observations().stream().anyMatch(m -> m.hasLineOfSight()
+                        && !m.creeper() && m.distanceSq() <= 16)
+                    && handleRangedDefenseAndCaveSeal(now, true)) return;
             if (attackers < 2 && (counterStrike(now, inWaterThreat) || holdAfterKnockback(now))) return;
             if (attackers > 1) counterId = -1;
             if (inWaterThreat) {
@@ -1647,16 +1658,25 @@ public final class FabricWorldPort implements GuardPort {
             }
         }
         if (now < nextCounter) return;
-        // Only single visible non-creeper defence is permitted (ignore occluded underground mobs).
-        if (melee == null) return;
-        var visibleNonCreepers = threats.observations().stream()
-                .filter(o -> !o.creeper() && o.hasLineOfSight())
-                .toList();
-        if (visibleNonCreepers.size() != 1) return;
-        var observation = visibleNonCreepers.getFirst();
-        if (client.level.getEntity(observation.entityId()) instanceof LivingEntity target) {
-            melee.defend(target);
+        // A wall or another attacker may block every outward step. Counter
+        // the nearest contact while retrying escape, without chasing the pack.
+        if (melee == null || guardRouteIssued || isBaritoneDriving() || player.isUsingItem()) return;
+        var front = corneredTarget(threats.observations());
+        if (front != null && client.level.getEntity(front.entityId()) instanceof LivingEntity target
+                && melee.reachable(target) && melee.defend(target) == MeleeExecutor.Attempt.STRUCK) {
+            nextCounter = now + 8;
         }
+    }
+
+    static HostileObservation corneredTarget(List<HostileObservation> visible) {
+        HostileObservation nearest = null;
+        for (var m : visible) {
+            if (!m.hasLineOfSight()) continue;
+            if (m.creeper()) return null;
+            if (m.distanceSq() <= HostileThreatPolicy.MELEE_CLOSE_RADIUS_SQ
+                    && (nearest == null || m.distanceSq() < nearest.distanceSq())) nearest = m;
+        }
+        return nearest;
     }
 
     private void logObservations() {
