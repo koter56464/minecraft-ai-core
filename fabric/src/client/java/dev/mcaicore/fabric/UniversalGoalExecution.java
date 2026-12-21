@@ -152,6 +152,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
     private BlockPos gatherScanBest;
     private double gatherScanBestCost = Double.POSITIVE_INFINITY;
     private boolean gatherScanInProgress;
+    private boolean packingForDeparture;
     private BlockPos reclaimTableTarget;
     private long reclaimTableStartedTick;
     private boolean reclaimTableBroken;
@@ -1645,21 +1646,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         resetGatherBlockScan();
         primaryStepFailure = null;
         originCatchPos = null;
-        reclaimTableTarget = null;
-        reclaimTableBroken = false;
-        reclaimTableStartedTick = -1;
-        if (gatherSource != null && packTable(gatherSource.requiredPickaxeTier(), radius,
-                isOre(gatherSource), world.inventoryCount(RecipeCatalog.CRAFTING_TABLE),
-                client.player.getInventory().getFreeSlot() >= 0)) {
-            reclaimTableTarget = workstations.findReclaimableBotTable();
-            if (reclaimTableTarget != null) {
-                reclaimTableStartedTick = tick;
-                tablePickupAttempts = 0;
-                tablePickupSettle = 0;
-                log.info("MCAICORE workstation_reclaim_begin pos={} beforeStep={}",
-                        reclaimTableTarget.toShortString(), step.summary());
-            }
-        }
+        scheduleTablePickup(step, radius, tick);
         failedFrontiers = 0;
         this.excavationVisited.clear();
         this.excavationTrail.clear();
@@ -1768,6 +1755,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
 
     @Override
     public void pause() {
+        packingForDeparture = false;
         world.releaseBow(false);
         if (depot() != null) depot().close(false);
         releaseScaffoldJump();
@@ -1887,6 +1875,9 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
     }
 
     private void resumeGather(long tick) {
+        // Time spent with a different owner is not time spent trying to access this source.
+        blockedSince = -1;
+        resetGatherBlockScan();
         drops.clearInterval();
         // Keep only passive evidence. nextStationary validates any read-only hint against
         // the live block, reach, protection and new owner before issuing a break.
@@ -3320,18 +3311,61 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         return attempts < 2 && tick >= settleUntil;
     }
 
-    static boolean packTable(ItemRecipe.ToolTier tier, int radius, boolean ore, int tables, boolean space) {
+    @Override public void prepareDeparture(PlanStep step, int radius, long tick) {
+        if (client.player.getFoodData().getFoodLevel() <= configSupplier.get().autoEatFoodThreshold()
+                || world.hasHostileThreat() || nativeNav.isActive() || world.isGuiOpen()) return;
+        var owner = tokenSupplier.get();
+        if (owner == null || owner.taskId() == null || nativeNav.fatalFailure() != null) return;
+        scheduleTablePickup(step, radius, tick);
+        if (reclaimTableTarget != null) {
+            stepOwner = owner;
+            packingForDeparture = true;
+        }
+    }
+
+    @Override public boolean packingForDeparture() { return packingForDeparture; }
+
+    @Override public void tickDeparturePacking(long tick) {
+        if (stepOwner == null || !stepOwner.equals(tokenSupplier.get()) || world.isGuiOpen()
+                || client.player.getFoodData().getFoodLevel() <= configSupplier.get().autoEatFoodThreshold()) {
+            pause();
+            return;
+        }
+        currentTick = tick;
+        packingForDeparture = tickReclaimBotTable(tick);
+        if (!packingForDeparture) stepOwner = null;
+    }
+
+    private void scheduleTablePickup(PlanStep step, int radius, long tick) {
+        var source = step.gatherSource();
+        reclaimTableTarget = null;
+        reclaimTableBroken = false;
+        reclaimTableStartedTick = -1;
+        if (source == null || !packTable(source.requiredPickaxeTier(), radius,
+                isOre(source) || (source.isTreeLog() && radius >= 24),
+                world.inventoryCount(RecipeCatalog.CRAFTING_TABLE),
+                client.player.getInventory().getFreeSlot() >= 0)) return;
+        reclaimTableTarget = workstations.findReclaimableBotTable();
+        if (reclaimTableTarget == null) return;
+        reclaimTableStartedTick = tick;
+        tablePickupAttempts = 0;
+        tablePickupSettle = 0;
+        log.info("MCAICORE workstation_reclaim_begin pos={} beforeStep={}",
+                reclaimTableTarget.toShortString(), step.summary());
+    }
+
+    static boolean packTable(ItemRecipe.ToolTier tier, int radius, boolean expedition, int tables, boolean space) {
         // Logs and planks may already be committed to handles. Reclaim only a known
         // bot placement, also before long trips for non-ore pickaxe resources.
-        return tables == 0 && space && (ore || (tier != ItemRecipe.ToolTier.NONE && radius >= 24));
+        return tables == 0 && space && (expedition || (tier != ItemRecipe.ToolTier.NONE && radius >= 24));
     }
 
     private boolean tickReclaimBotTable(long tick) {
         if (reclaimTableTarget == null) return false;
         if (world.inventoryCount(RecipeCatalog.CRAFTING_TABLE) >= 1
                 || tick - reclaimTableStartedTick > 160
-                || world.hasHostileThreat()
-                || !isLoaded(reclaimTableTarget)) {
+                || !isLoaded(reclaimTableTarget)
+                || world.unsafeToPackTable(reclaimTableTarget)) {
             stopBreaking();
             if (nativeNav.isActive() && "GOAL_RECLAIM_TABLE".equals(nativeNav.activeLeg().purpose())) {
                 nativeNav.cancelSafe("RECLAIM_DONE");
@@ -3358,6 +3392,10 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
             }
             BlockHitResult hit = world.miningHit(reclaimTableTarget);
             if (hit == null) {
+                if (world.hasHostileThreat()) {
+                    reclaimTableTarget = null;
+                    return false;
+                }
                 var goals = approachCellsFor(reclaimTableTarget);
                 if (goals.isEmpty() || !nativeNav.startLeg("GOAL_RECLAIM_TABLE", goals,
                         cell -> goals.contains(cell) && world.miningHit(reclaimTableTarget) != null,
@@ -3418,6 +3456,10 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         }
         ItemEntity drop = tableDrops.getFirst();
         if (PickupTerrain.touching(client, drop)) return true;
+        if (world.hasHostileThreat()) {
+            reclaimTableTarget = null;
+            return false;
+        }
         Point playerCell = toPoint(client.player.blockPosition());
         var rawGoals = PickupTerrain.goals(client, drop);
         var goals = rawGoals.size() > 1

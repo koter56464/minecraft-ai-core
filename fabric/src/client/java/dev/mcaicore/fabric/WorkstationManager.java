@@ -275,6 +275,21 @@ final class WorkstationManager {
                 permitted, unreachableTables.contains(pos)) ? pos : null;
     }
 
+    static boolean preferLocalCraft(int height, int planks, int logs) {
+        return height > 24 && (planks >= 4 || logs >= 1);
+    }
+
+    private boolean enoughWoodForLocalTable() {
+        int planks = 0, logs = 0;
+        var inv = client.player.getInventory();
+        for (int i = 0; i < 36; i++) {
+            var stack = inv.getItem(i);
+            if (stack.is(net.minecraft.tags.ItemTags.PLANKS)) planks += stack.getCount();
+            if (stack.is(net.minecraft.tags.ItemTags.LOGS)) logs += stack.getCount();
+        }
+        return preferLocalCraft(Math.abs(verifiedTable.getY()-client.player.getBlockY()), planks, logs);
+    }
+
     private boolean canRevisitVerifiedTable() {
         if (client.player == null || !isWorkstation(verifiedTable, Blocks.CRAFTING_TABLE)
                 || unreachableTables.contains(verifiedTable)) return false;
@@ -283,6 +298,7 @@ final class WorkstationManager {
                 && !protection.isProtectedForTravel(verifiedTable)
                 && (knowledge == null || !knowledge.isInsideProtectedZone(dimension, verifiedTable));
         boolean carried = world.inventoryCount(RecipeCatalog.CRAFTING_TABLE) > 0;
+        if (!carried && enoughWoodForLocalTable()) return false;
         return !preferCarriedTable(carried, verifiedTable.distSqr(client.player.blockPosition()))
                 && considerVerifiedTable(Math.abs(verifiedTable.getY() - client.player.getBlockY()),
                         carried, ownsPlacedTable(verifiedTable), permitted);

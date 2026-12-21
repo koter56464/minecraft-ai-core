@@ -83,6 +83,9 @@ public final class UniversalGoalMission {
         default boolean supplyRequested() { return false; }
         default StepTickResult prepareSupply(long tick) { return StepTickResult.failed("SUPPLY_UNAVAILABLE"); }
         default StepTickResult finalizeEquipment(String target, long tick) { return StepTickResult.COMPLETED; }
+        default void prepareDeparture(PlanStep step, int radius, long tick) { }
+        default boolean packingForDeparture() { return false; }
+        default void tickDeparturePacking(long tick) { }
         default boolean surfaceSearch() { return false; }
         default MiningBudget miningBudget(PlanStep step, int radius) { return null; }
         /** Pure read-only hint preparation while mission is suspended (never mutates inputs/slots/nav). */
@@ -133,7 +136,9 @@ public final class UniversalGoalMission {
                 && actuator.surfaceSearch();
     }
 
-    public int departureReserve() { return active() && !stepStarted ? departureReserve : 0; }
+    public int departureReserve() {
+        return active() && !stepStarted && !actuator.packingForDeparture() ? departureReserve : 0;
+    }
     private boolean homeInitialized;
     private boolean preparing;
     private UUID missionId;
@@ -561,6 +566,10 @@ public final class UniversalGoalMission {
 
             PlanStep current = steps.get(stepIndex);
             if (!stepStarted) {
+                if (actuator.packingForDeparture()) {
+                    actuator.tickDeparturePacking(now);
+                    return;
+                }
                 var prepared = upcoming != null && upcoming.index() == stepIndex && upcoming.step() == current
                         ? upcoming : StepPreparation.at(steps, stepIndex, targetItem);
                 upcoming = null;
@@ -598,6 +607,8 @@ public final class UniversalGoalMission {
                                         && s.gatherSource().requiredPickaxeTier().satisfies(ItemRecipe.ToolTier.IRON));
                         int desiredReserve = budget.departureTarget(deepWorkAhead);
                         if (departureReserve == 0 && budget.carriedFood() < desiredReserve) {
+                            // Finish optional packing under the current lease before FOOD can take it.
+                            if (!budget.missingExitFood()) actuator.prepareDeparture(current, searchRadius, now);
                             departureReserve = desiredReserve;
                             return;
                         }
