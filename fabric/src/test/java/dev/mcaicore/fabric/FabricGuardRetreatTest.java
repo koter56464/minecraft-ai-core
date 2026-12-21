@@ -12,6 +12,15 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 final class FabricGuardRetreatTest {
 
+    @Test void visiblePursuitOutlastsFuseButDoesNotFollowThroughCover() {
+        var visible = new HostileObservation("minecraft:creeper", 25, true, false, true);
+        var hidden = new HostileObservation("minecraft:creeper", 25, true, false, false);
+        var clear = new HostileObservation("minecraft:creeper", 65, true, false, true);
+        assertTrue(FabricWorldPort.keepCreeperDistance(List.of(visible)));
+        assertFalse(FabricWorldPort.keepCreeperDistance(List.of(hidden, clear)));
+    }
+
+
     @Test void corneredDefenseCanStrikeTheFrontOfAPackButNeverChaseOrIgnoreACreeper() {
         var front = new HostileObservation("minecraft:husk", 1, false, false, true);
         var second = new HostileObservation("minecraft:zombie", 4, false, false, true);

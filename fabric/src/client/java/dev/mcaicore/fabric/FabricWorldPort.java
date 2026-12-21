@@ -485,6 +485,13 @@ public final class FabricWorldPort implements GuardPort {
         return cell != null && (cell.equals(fresh) || check.test(cell));
     }
 
+    static boolean keepCreeperDistance(List<HostileObservation> observations) {
+        for (var m : observations) {
+            if (m.creeper() && m.hasLineOfSight() && m.distanceSq() <= 64) return true;
+        }
+        return false;
+    }
+
     private boolean finishingBlastEscape() {
         if (!emergencyForward && !blastRoute) return false;
         for (var m : threats.observations()) {
@@ -530,14 +537,18 @@ public final class FabricWorldPort implements GuardPort {
         // Loss of proximity is expected while escaping. Preserve only a live
         // hostile retreat. performGuardStep revalidates the anchor each tick.
         boolean sheltered = atLocalShelter();
+        // The 4.5 block trigger is not a safe hand-off distance. Once the
+        // fuse stops, keep retreating on a normal path until sight or contact breaks.
         boolean blastMargin = finishingBlastEscape();
+        boolean pursuedByCreeper = "HOSTILE_THREAT".equals(plan.reason())
+                && keepCreeperDistance(threats.observations());
         boolean completingRetreat = guardRouteIssued && retreatRouteActive && !blastRoute
                 && "HOSTILE_THREAT".equals(plan.reason()) && guardRouteDestination != null
                 && !reachedGuardRouteDestination() && hostileRouteBusy(threats.tick())
                 && retainRetreat(guardRouteDestination, home, sheltered, threats.tick() - routeStarted);
         return new SurvivalGuard.Reading(safety, player.isOnFire(),
                 player.isEyeInFluid(FluidTags.WATER), player.getHealth(), criticalTool,
-                verdict.imminentThreat() || lingering || completingRetreat || blastMargin,
+                verdict.imminentThreat() || lingering || completingRetreat || blastMargin || pursuedByCreeper,
                 threats.escapeBudget() != Integer.MAX_VALUE || blastMargin, sheltered);
     }
 
@@ -1795,8 +1806,10 @@ public final class FabricWorldPort implements GuardPort {
             if (emergencyLane == null || threats.escapeBudget() != Integer.MAX_VALUE || !finishingBlastEscape()) {
                 emergencyLane = p.onGround() ? LocalEscape.choose(threats, localTerrain, p.getX(), p.getY(), p.getZ()) : null;
             }
-            if (emergencyLane == null) {
-                traceThreat("reject", "no_loaded_walkable_lane");
+            // A short sideways lane that never clears the blast used to
+            // alternate directions every probe. Seek cover or a path first.
+            if (emergencyLane == null || emergencyLane.travelTicks() >= 1000) {
+                traceThreat("reject", emergencyLane == null ? "no_loaded_walkable_lane" : "no_blast_clearance");
                 if (blockBlast(now)) return;
                 // A flat ray can fail on stairs. Delegate the change in height to
                 // Baritone once, without restarting a calculation each tick.
