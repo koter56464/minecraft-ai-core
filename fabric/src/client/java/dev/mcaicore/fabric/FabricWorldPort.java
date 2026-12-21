@@ -506,6 +506,14 @@ public final class FabricWorldPort implements GuardPort {
         var verdict = threats.assess(player.getHealth());
         boolean close = threats.observations().stream().anyMatch(m -> m.hasLineOfSight()
                 && !m.creeper() && !isRangedHostile(m.entityType()) && m.distanceSq() <= 12.25);
+        if (contact.watching(threats.tick())) {
+            var only = threats.observations().size() == 1 ? threats.observations().getFirst() : null;
+            boolean separated = only != null && only.hasLineOfSight() && !only.creeper()
+                    && !isRangedHostile(only.entityType()) && !verdict.imminentThreat() && !threats.crowded()
+                    && player.onGround() && !player.isInWater() && player.hurtTime == 0 && !pursuit.advancing();
+            contact.checkSeparation(threats.tick(), only == null ? -1 : only.entityId(),
+                    only == null ? 0 : Math.sqrt(only.distanceSq()), separated);
+        }
         boolean lingering = contact.observe(threats.tick(), close || pursuit.active(threats.tick()),
                 player.isInWater(), player.onGround(), player.getX(), player.getZ());
         // Loss of proximity is expected while escaping. Preserve only a live

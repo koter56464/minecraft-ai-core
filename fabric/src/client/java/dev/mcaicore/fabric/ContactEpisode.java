@@ -10,8 +10,31 @@ final class ContactEpisode {
     private static final int WATCH_TICKS = 55;
     private static final int DUEL_TICKS = 26;
     private long watchUntil = -1;
+    private long separationTick = -1;
+    private int separated;
+    private double lastRange;
+
+    // Unknown or occluded is not evidence of separation. Require consecutive
+    // observations on solid ground, with the opponent outside melee and receding.
+    void checkSeparation(long now, int id, double range, boolean safe) {
+        if (!watching(now) || id != opponent || !safe || range < 4.25) {
+            separated = 0;
+            return;
+        }
+        if (now == separationTick) return;
+        separated = now == separationTick + 1 && range >= lastRange ? separated + 1 : 1;
+        lastRange = range;
+        separationTick = now;
+        if (separated >= 6) {
+            watchUntil = -1;
+            engaged = false;
+            progress = -1;
+            retry = failures = 0;
+        }
+    }
 
     void struck(int id, long now) {
+        separated = 0;
         opponent = id;
         watchUntil = now + WATCH_TICKS;
     }
@@ -45,6 +68,8 @@ final class ContactEpisode {
     }
 
     void clear() {
+        separated = 0;
+        separationTick = -1;
         seen = progress = lastTick = -1;
         engaged = false;
         opponent = -1;

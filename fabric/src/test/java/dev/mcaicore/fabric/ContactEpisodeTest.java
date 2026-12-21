@@ -5,6 +5,20 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 class ContactEpisodeTest {
+    @Test void confirmedSeparationReleasesWatchButPreservesFoodCooldown() {
+        var c = new ContactEpisode();
+        c.observe(10,true,false,true,0,0);
+        c.struck(7,10);
+        for (int i=11; i<16; i++) c.checkSeparation(i,7,4.5,true);
+        c.checkSeparation(16,7,4.4,true);
+        c.checkSeparation(17,7,4.6,false);
+        c.checkSeparation(18,9,5,true);
+        assertTrue(c.watching(18));
+        for (int i=19; i<=24; i++) c.checkSeparation(i,7,4.5,true);
+        assertFalse(c.observe(24,false,false,true,0,0));
+        assertTrue(c.recovering(24));
+        assertTrue(c.observe(25,true,false,true,0,0));
+    }
     @Test void costOfReturningIncludesHorizontalDistanceAndAvailableWood() {
         assertTrue(WorkstationManager.cheaperLocalTable(1, 38, 4, 0));
         assertTrue(WorkstationManager.cheaperLocalTable(13, 9, 0, 1));
