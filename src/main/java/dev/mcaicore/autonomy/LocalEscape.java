@@ -20,20 +20,33 @@ public final class LocalEscape {
 
     // Half-block samples keep adjacent footprint checks overlapping. Limit each probe to eight rays.
     public static Lane choose(Snapshot threats, Terrain terrain, double x, double y, double z) {
+        return choose(threats, terrain, x, y, z, false);
+    }
+
+    /** Short fallback for contact when pathfinding has no verified exit. */
+    public static Lane disengage(Snapshot threats, Terrain terrain, double x, double y, double z) {
+        if (threats.crowded() || threats.observations().stream().noneMatch(m -> m.hasLineOfSight()
+                && !m.creeper() && m.distanceSq() <= 36)) return null;
+        return choose(threats, terrain, x, y, z, true);
+    }
+
+    private static Lane choose(Snapshot threats, Terrain terrain, double x, double y, double z, boolean contact) {
         Lane best = null;
         for (int i = 0; i < 8; i++) {
             double dx = Math.sin(i * Math.PI / 4), dz = Math.cos(i * Math.PI / 4);
             double score = 0;
             int clearAt = Integer.MAX_VALUE;
             int steps = 0;
-            for (int step = 1; step <= 28; step++) {
+            for (int step = 1; step <= (contact ? 8 : 28); step++) {
                 double px = x + dx * step / 2, pz = z + dz * step / 2;
                 if (!terrain.canWalk(px, y, pz)) break;
                 double gain = Double.POSITIVE_INFINITY;
                 boolean outside = true;
                 for (var mob : threats.observations()) {
                     double distance = mob.distanceTo(px, y, pz);
-                    if (mob.urgent() || (mob.creeper() && mob.hasLineOfSight()
+                    if (contact && mob.hasLineOfSight() && mob.distanceSq() <= 36) {
+                        gain = Math.min(gain, distance - Math.sqrt(mob.distanceSq()));
+                    } else if (mob.urgent() || (mob.creeper() && mob.hasLineOfSight()
                             && mob.distanceSq() <= HostileThreatPolicy.CREEPER_PROXIMITY_RADIUS_SQ)) {
                         gain = Math.min(gain, distance - Math.sqrt(mob.distanceSq()));
                         outside &= distance > mob.blastRadius() + 0.5;
@@ -52,7 +65,7 @@ public final class LocalEscape {
                 if (step <= 6) score += gain;
                 steps = step;
             }
-            if (steps < 2) continue;
+            if (steps < 2 || (contact && score < .2)) continue;
             int travel = clearAt == Integer.MAX_VALUE ? 1000 : 2 + (int) Math.ceil(clearAt * 0.5 / 0.18);
             score += Math.min(steps, 14) * 0.1 + (clearAt <= steps ? 4 : 0);
             if (best == null || score > best.score()) best = new Lane(dx, dz, steps, travel, score);
