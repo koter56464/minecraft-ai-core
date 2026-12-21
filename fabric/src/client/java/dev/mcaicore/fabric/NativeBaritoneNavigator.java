@@ -125,6 +125,18 @@ final class NativeBaritoneNavigator {
     private long requestTick;
     private int rejectedBounds, rejectedProtection, rejectedUnloaded;
 
+    // A failed long path is not a permanent ban on the physical HOME.
+    // Reopen only this endpoint after a successful short, grounded relay.
+    void reachedHomeRelay(BlockPos feet, BlockPos home, boolean grounded) {
+        if (nearHomeAfterRelay(feet, home, grounded)) {
+            loopTargets.remove(new Point(home.getX(), home.getY(), home.getZ()));
+        }
+    }
+
+    static boolean nearHomeAfterRelay(BlockPos feet, BlockPos home, boolean grounded) {
+        return grounded && feet.getY() == home.getY() && feet.distSqr(home) <= 9;
+    }
+
     void recordProgress() { movement.clear(); swim.clear(); }
 
     void observeWater(long epoch, long tick) {

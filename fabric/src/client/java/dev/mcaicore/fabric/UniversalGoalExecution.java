@@ -1153,7 +1153,11 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         if (nativeNav.isActive()) {
             var result = nativeNav.tick(tick);
             if (result == NativeBaritoneNavigator.Result.FAILED && directHomeRoute) directHomeRouteFailed = true;
-            if (result == NativeBaritoneNavigator.Result.REACHED && !directHomeRoute) directHomeRouteFailed = false;
+            if (result == NativeBaritoneNavigator.Result.REACHED && !directHomeRoute) {
+                nativeNav.reachedHomeRelay(client.player.blockPosition(), home,
+                        client.player.onGround() && !client.player.isInWater());
+                directHomeRouteFailed = false;
+            }
             return StepTickResult.RUNNING;
         }
         BlockPos player = client.player.blockPosition();

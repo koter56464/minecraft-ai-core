@@ -42,6 +42,15 @@ import static org.junit.jupiter.api.Assertions.*;
 
 final class NativeBaritoneNavTest {
 
+    @Test void onlyNearbyGroundedRelaysCanReopenTheHomeEndpoint() {
+        var home = new BlockPos(-7, 42, 18);
+        assertTrue(NativeBaritoneNavigator.nearHomeAfterRelay(home.east().north(), home, true));
+        assertFalse(NativeBaritoneNavigator.nearHomeAfterRelay(home.below(), home, true));
+        assertFalse(NativeBaritoneNavigator.nearHomeAfterRelay(home.east(4), home, true));
+        assertFalse(NativeBaritoneNavigator.nearHomeAfterRelay(home.west(), home, false));
+    }
+
+
     // --------------------------------------------------------- test doubles
 
     private static class FakeSettings implements BaritoneSettingsScope.SettingsAccess {
