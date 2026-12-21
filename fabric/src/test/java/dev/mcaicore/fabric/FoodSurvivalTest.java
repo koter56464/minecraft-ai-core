@@ -28,6 +28,22 @@ import org.slf4j.helpers.NOPLogger;
 import static org.junit.jupiter.api.Assertions.*;
 
 final class FoodSurvivalTest {
+    @Test
+    void suspendedHuntDoesNotRestartOnTheBankButRealHungerAndBackoffSurvive() {
+        var policy = new FoodChainPolicy();
+        var request = new FoodChainPolicy.Observation(true,true,false,false,20,20,12,6,0,false,4,4,2119);
+        var bank = new FoodChainPolicy.Observation(true,true,false,false,20,17,12,6,0,false,0,0,2270);
+        var hungry = new FoodChainPolicy.Observation(true,true,false,false,10,17,12,6,0,false,0,0,2271);
+        assertTrue(policy.evaluate(request).shouldAcquire());
+        assertFalse(FoodSurvivalCoordinator.evaluateSupply(policy, bank, true).shouldAcquire());
+        assertFalse(policy.needsFood());
+        assertTrue(FoodSurvivalCoordinator.evaluateSupply(policy, hungry, true).shouldAcquire());
+        policy.noteExhausted(2271, 200);
+        var later = new FoodChainPolicy.Observation(true,true,false,false,20,17,12,6,0,false,0,0,2272);
+        assertTrue(FoodSurvivalCoordinator.evaluateSupply(policy, later, true).inCooldown());
+        assertTrue(policy.isInCooldown(2300));
+    }
+
 
     @Test
     void foodPolicyScoresCleanSupplyAndConvertiblePotentialLikeAltoClef() {

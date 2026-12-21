@@ -452,7 +452,7 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
             if (foodSurvivalExec != null && foodSurvivalExec.isNativeNavActive()) foodSurvivalExec.onPathEvent(event);
         });
         foodSurvival = new FoodSurvivalCoordinator(engine,
-                FoodSurvivalCoordinator.fabricPort(client, world, foodSurvivalExec),
+                FoodSurvivalCoordinator.fabricPort(client, world, foodSurvivalExec, universalGoalExec::rejoiningStep),
                 () -> config,
                 () -> !c4Commands.sequenceReserved() && !oakMission.active(),
                 () -> onTaskAccepted(client),

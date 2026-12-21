@@ -33,6 +33,9 @@ final class FoodSurvivalCoordinator {
     /** Minimal client world adapter for deterministic unit testing and Fabric execution. */
     interface Port {
         boolean isEatingFood();
+        default boolean recentlyThreatened() { return false; }
+        default boolean inWater() { return false; }
+        default boolean rejoining() { return false; }
         int foodLevel();
         float health();
         int cleanFoodScore();
@@ -220,7 +223,11 @@ final class FoodSurvivalCoordinator {
                 requested = 14;
             }
         }
-        boolean localSupply = requested > 0 && minReserve == 0
+        // Eating existing food is still allowed. Reserve shopping must not interrupt a disengagement.
+        boolean deferReserve = deferReserve(port.recentlyThreatened() || port.rejoining(), port.inWater(),
+                port.foodLevel(), cfg.autoEatFoodThreshold());
+        if (deferReserve) minReserve = targetReserve = 0;
+        boolean localSupply = !deferReserve && requested > 0 && minReserve == 0
                 && port.foodLevel() > cfg.autoEatFoodThreshold()
                 && port.health() > cfg.lowHealthRetreatThreshold() + 4
                 && (universalGoal.suspended() || (universalGoal.owns(snapshot)
@@ -245,7 +252,7 @@ final class FoodSurvivalCoordinator {
                 minReserve,
                 targetReserve,
                 clientTick);
-        var decision = policy.evaluate(reading);
+        var decision = evaluateSupply(policy, reading, deferReserve);
         if (Flight.enabled()) Flight.plan("food.evaluate", "phase", phase, "food", reading.foodLevel(),
                 "health", reading.health(), "score", reading.cleanFoodScore(), "hasClean", reading.hasCleanFood(),
                 "danger", reading.inDanger(), "eating", reading.eatingActive(), "minReserve", minReserve,
@@ -427,8 +434,25 @@ final class FoodSurvivalCoordinator {
     }
 
     /** Adapter wiring {@link FoodSurvivalExecutor} and {@link FabricWorldPort} to {@link Port}. */
-    static Port fabricPort(net.minecraft.client.Minecraft client, FabricWorldPort world, FoodSurvivalExecutor exec) {
+    static FoodChainPolicy.Decision evaluateSupply(FoodChainPolicy policy, FoodChainPolicy.Observation reading,
+                                                   boolean reserveDeferred) {
+        // The coordinator already zeroed both reserve targets. FoodChainPolicy
+        // normally latches a previous hunt until at least one item is obtained.
+        // Re-evaluate current hunger without that optional job, preserving backoff.
+        if (reserveDeferred && policy.needsFood() && !policy.isInCooldown(reading.tick())) policy.reset();
+        return policy.evaluate(reading);
+    }
+
+    static boolean deferReserve(boolean recovering, boolean wet, int food, int threshold) {
+        return (recovering || wet) && food > threshold;
+    }
+
+    static Port fabricPort(net.minecraft.client.Minecraft client, FabricWorldPort world, FoodSurvivalExecutor exec,
+                           BooleanSupplier rejoining) {
         return new Port() {
+            @Override public boolean rejoining() { return rejoining.getAsBoolean(); }
+            @Override public boolean recentlyThreatened() { return world.recoveringFromContact(); }
+            @Override public boolean inWater() { return client.player != null && client.player.isInWater(); }
             @Override public boolean isEatingFood() { return world.isEatingFood(); }
             @Override public int foodLevel() {
                 return client.player != null ? client.player.getFoodData().getFoodLevel() : 20;

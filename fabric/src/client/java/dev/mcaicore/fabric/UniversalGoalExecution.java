@@ -102,7 +102,9 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
     private BlockPos originAnchor;
     private CoreEngine.Token stepOwner;
     private BlockPos lastStepFooting;
-    private long rejoinStarted = -1;
+    private int rejoinTicks;
+
+    boolean rejoiningStep() { return rejoinTicks > 0; }
     private int stepInitialItemCount;
     private BlockPos targetBlock;
     private final GatherDrops drops = new GatherDrops();
@@ -1709,7 +1711,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
             }
             // FOOD can travel farther than this step. Retrace under the new lease before
             // touching the old workstation, inventory, gathering targets or receipts.
-            if (rejoinStarted >= 0 || (originAnchor != null && !workstations.isReturningToVerifiedTable()
+            if (rejoiningStep() || (originAnchor != null && !workstations.isReturningToVerifiedTable()
                     && !withinHorizontalRadius(client.player.blockPosition(), searchRadius + 8))) {
                 return rejoinStep(tick);
             }
@@ -1736,8 +1738,9 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
                 || !standable(toPoint(target)) || protection.isProtectedForTravel(target)) {
             return StepTickResult.failed("STEP_REJOIN_UNSAFE");
         }
-        if (rejoinStarted < 0) rejoinStarted = tick;
-        if (tick - rejoinStarted > 1200) return StepTickResult.failed("STEP_REJOIN_TIMEOUT");
+        // Only ticks actually assigned to this rejoin consume its route budget.
+        // Guard or emergency food can suspend it but cannot reset or exhaust it.
+        if (++rejoinTicks > 1201) return StepTickResult.failed("STEP_REJOIN_TIMEOUT");
         if (!nativeNav.isActive()) {
             if (!startHomeLeg("GOAL_REJOIN_STEP", target, tick)) {
                 return StepTickResult.failed(nativeNav.lastFailure());
@@ -1748,7 +1751,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
             }
             var result = nativeNav.tick(tick);
             if (result == NativeBaritoneNavigator.Result.FAILED) return StepTickResult.failed(nativeNav.lastFailure());
-            if (result == NativeBaritoneNavigator.Result.REACHED) rejoinStarted = -1;
+            if (result == NativeBaritoneNavigator.Result.REACHED) rejoinTicks = 0;
         }
         return StepTickResult.RUNNING;
     }
@@ -1790,7 +1793,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
             workstations.onStop();
             cuttingAlcove = false;
             lastStepFooting = null;
-            rejoinStarted = -1;
+            rejoinTicks = 0;
             stepOwner = null;
             targetBlock = null;
             reclaimTableTarget = null;
@@ -4951,7 +4954,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         public boolean isWithinTravelBounds(BlockPos pos) {
             BlockPos home = world.recordedHome();
             if (!ExecutionBounds.contains(home, pos)) return false;
-            if (originAnchor == null || workstations.isReturningToVerifiedTable() || rejoinStarted >= 0) return true;
+            if (originAnchor == null || workstations.isReturningToVerifiedTable() || rejoiningStep()) return true;
             return withinStepOrHomeBound(home, originAnchor, pos, searchRadius);
         }
 
