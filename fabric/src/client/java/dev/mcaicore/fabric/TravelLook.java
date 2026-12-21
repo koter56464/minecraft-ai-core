@@ -1,0 +1,50 @@
+package dev.mcaicore.fabric;
+
+import java.util.List;
+import net.minecraft.core.BlockPos;
+
+/** Visual steering only. The path executor retains ownership of movement and action targets. */
+record TravelLook(float yaw, float pitch) {
+    static TravelLook sample(List<? extends BlockPos> path, int cursor, double x, double y, double z,
+                             float yaw, float pitch) {
+        if (cursor < 0 || cursor + 1 >= path.size()) return null;
+        var start = path.get(cursor);
+        var next = path.get(cursor + 1);
+        double ax = next.getX()-start.getX(), az = next.getZ()-start.getZ();
+        // Follow the corridor, not every staircase edge. A pair of alternating X/Z steps
+        // represents a diagonal descent; a sustained right turn is an actual corner.
+        var aim = next;
+        for (int i = cursor+2; i < path.size() && i <= cursor+6; i++) {
+            var step = path.get(i);
+            double forward = (step.getX()-aim.getX())*ax + (step.getZ()-aim.getZ())*az;
+            if (forward < 0) break;
+            if (forward == 0) {
+                if (i+1 >= path.size()) break;
+                var after = path.get(i+1);
+                if ((after.getX()-step.getX())*ax + (after.getZ()-step.getZ())*az <= 0) break;
+            }
+            double sx = step.getX()-start.getX(), sz = step.getZ()-start.getZ();
+            double len = Math.hypot(sx,sz);
+            boolean bend = false;
+            for (int k = cursor+1; k < i; k++) {
+                var cell = path.get(k);
+                if (Math.abs((cell.getX()-start.getX())*sz-(cell.getZ()-start.getZ())*sx) > len*1.1) {
+                    bend = true;
+                    break;
+                }
+            }
+            if (bend) break;
+            aim = step;
+        }
+        double dx = aim.getX()+.5-x, dz = aim.getZ()+.5-z;
+        double distance = Math.hypot(dx,dz);
+        if (distance < .45) return null;
+        double error = Math.IEEEremainder(Math.toDegrees(Math.atan2(-dx, dz)) - yaw, 360);
+        double slope = Math.clamp(Math.toDegrees(Math.atan2(y - aim.getY(), distance)), -22, 27);
+        return new TravelLook(yaw + turn(error, 16), pitch + turn(6 + slope - pitch, 8));
+    }
+
+    private static float turn(double degrees, double limit) {
+        return Math.abs(degrees) < 2 ? 0 : (float) Math.clamp((Math.abs(degrees) > 40 ? .4 : .22) * degrees, -limit, limit);
+    }
+}

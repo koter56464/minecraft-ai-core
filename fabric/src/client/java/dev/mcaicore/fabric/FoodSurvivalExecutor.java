@@ -147,6 +147,7 @@ final class FoodSurvivalExecutor {
     private BlockPos targetBlock;
     private record Prey(LivingEntity entity, UUID uuid) {}
     private Prey targetPrey;
+    private int blockedPicks;
     private boolean breaking;
     private long breakStartedTick;
     private long dropWaitUntil;
@@ -1035,6 +1036,7 @@ final class FoodSurvivalExecutor {
         hudActivity = "Hunting";
         hudTarget = BuiltInRegistries.ENTITY_TYPE.getKey(prey.getType()).getPath();
         if (targetPrey == null) {
+            blockedPicks = 0;
             targetPrey = new Prey(prey, prey.getUUID());
             nextPreyRerankTick = tick + 8;
         } else if (tick >= nextPreyRerankTick && !world.melee.reachable(prey)) {
@@ -1048,6 +1050,7 @@ final class FoodSurvivalExecutor {
                             "mob#" + prey.getId(), "mob#" + better.getId(),
                             curCost, newCost, "HYSTERESIS_BETTER");
                     if (nativeNav.isActive()) nativeNav.cancelSafe("FOOD_PREY_SWITCH");
+                    blockedPicks = 0;
                     prey = better;
                     targetPrey = new Prey(prey, prey.getUUID());
                 }
@@ -1069,7 +1072,16 @@ final class FoodSurvivalExecutor {
 
         var token = tokenSupplier.get();
         if (token == null) return StepTickResult.RUNNING;
-        world.melee.hunt(prey, targetPrey.uuid(), token.controlEpoch(), nativeNav, baritone);
+        var attempt = world.melee.hunt(prey, targetPrey.uuid(), token.controlEpoch(), nativeNav, baritone);
+        blockedPicks = attempt == MeleeExecutor.Attempt.BLOCKED && world.melee.reachable(prey)
+                ? blockedPicks + 1 : 0;
+        if (blockedPicks >= 8) {
+            if (nativeNav.isActive()) nativeNav.cancelSafe("FOOD_PICK_OCCLUDED");
+            entityCooldowns.recordFailure(prey.getUUID(), tick, prey.getX(), prey.getY(), prey.getZ());
+            world.traceThreat("hunt_blocked", "target=" + prey.getId());
+            targetPrey = null;
+            return StepTickResult.RUNNING;
+        }
         if (nativeNav.isActive() || world.melee.reachable(prey)) return StepTickResult.RUNNING;
         final LivingEntity activePrey = prey;
         Goal followGoal = new GoalFollowEntity(snapshot(activePrey));

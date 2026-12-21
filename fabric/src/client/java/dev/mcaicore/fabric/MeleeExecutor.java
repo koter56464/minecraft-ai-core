@@ -14,10 +14,16 @@ import net.minecraft.core.component.DataComponents;
 import net.minecraft.tags.ItemTags;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.entity.EquipmentSlot;
+import net.minecraft.world.entity.ai.attributes.Attributes;
+import net.minecraft.world.item.component.ItemAttributeModifiers;
 import net.minecraft.world.entity.monster.Creeper;
 import net.minecraft.world.entity.monster.Enemy;
 import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.level.ClipContext;
 import net.minecraft.world.phys.EntityHitResult;
+import net.minecraft.world.phys.HitResult;
+import net.minecraft.world.phys.Vec3;
 
 /** Synchronous, client-thread melee. Preparation grants no authority on a later tick. */
 final class MeleeExecutor {
@@ -47,23 +53,36 @@ final class MeleeExecutor {
         this.ready = ready;
     }
 
+    private static double damage(ItemStack stack) {
+        return stack.getOrDefault(DataComponents.ATTRIBUTE_MODIFIERS, ItemAttributeModifiers.EMPTY)
+                .compute(Attributes.ATTACK_DAMAGE, 1, EquipmentSlot.MAINHAND);
+    }
+
+    // Prefer a quick knockback with good sustained damage. Do not spend the last uses of a tool.
+    static double weaponScore(double damage, double speed) {
+        return damage * (.6 + .4 * Math.clamp(speed, .2, 2.0));
+    }
+
     private int weaponSlot() {
         var inv = client.player.getInventory();
-        int axe = -1;
-        int pickaxe = -1;
-        int shovel = -1;
+        int best = inv.getSelectedSlot();
+        double score = 0;
         for (int slot = 0; slot < 9; slot++) {
             var stack = inv.getItem(slot);
-            if (stack.is(ItemTags.SWORDS)) return slot;
-            if (axe < 0 && stack.is(ItemTags.AXES)) axe = slot;
-            if (stack.is(ItemTags.PICKAXES) && UniversalGoalExecution.canKeepMining(stack)
-                    && (pickaxe < 0 || stack.getMaxDamage() > inv.getItem(pickaxe).getMaxDamage()))
-                pickaxe = slot;
-            if (shovel < 0 && stack.is(ItemTags.SHOVELS)) shovel = slot;
+            if (stack.isEmpty() || !stack.isItemEnabled(client.level.enabledFeatures())
+                    || !UniversalGoalExecution.canKeepMining(stack)
+                    || stack.has(DataComponents.PIERCING_WEAPON) || client.player.getCooldowns().isOnCooldown(stack))
+                continue;
+            if (!stack.is(ItemTags.SWORDS) && !stack.is(ItemTags.AXES)
+                    && !stack.is(ItemTags.PICKAXES) && !stack.is(ItemTags.SHOVELS)) continue;
+            var mods = stack.getOrDefault(DataComponents.ATTRIBUTE_MODIFIERS, ItemAttributeModifiers.EMPTY);
+            double candidate = weaponScore(damage(stack), mods.compute(Attributes.ATTACK_SPEED, 4, EquipmentSlot.MAINHAND));
+            if (candidate > score || (candidate == score && slot == inv.getSelectedSlot())) {
+                best = slot;
+                score = candidate;
+            }
         }
-        if (axe >= 0) return axe;
-        if (pickaxe >= 0) return pickaxe;
-        return shovel >= 0 ? shovel : inv.getSelectedSlot();
+        return best;
     }
 
     private ItemStack weapon() {
@@ -71,13 +90,7 @@ final class MeleeExecutor {
     }
 
     double estimatedWeaponDamage() {
-        if (client.player == null) return 4.0;
-        ItemStack stack = weapon();
-        if (stack.is(ItemTags.SWORDS)) return 6.0;
-        if (stack.is(ItemTags.AXES)) return 7.0;
-        if (stack.is(net.minecraft.world.item.Items.IRON_PICKAXE)) return 4.0;
-        if (stack.is(net.minecraft.world.item.Items.STONE_PICKAXE)) return 3.0;
-        return 2.0;
+        return client.player == null ? 1 : damage(weapon());
     }
 
     double followDistance() {
@@ -89,6 +102,27 @@ final class MeleeExecutor {
         var player = client.player;
         return player.isWithinAttackRange(weapon(), target.getBoundingBox(), 0)
                 && player.hasLineOfSight(target);
+    }
+
+    // A collision ray alone misses grass and other selectable outlines. Try an exposed
+    // part of this same hitbox. Only the real client pick can authorize the strike.
+    private Vec3 aimPoint(LivingEntity target) {
+        var box = target.getBoundingBox();
+        Vec3 center = box.getCenter();
+        if (clearPick(center)) return center;
+        Vec3 eyes = target.getEyePosition();
+        if (box.contains(eyes) && clearPick(eyes)) return eyes;
+        Vec3 side = center.subtract(client.player.getEyePosition()).cross(new Vec3(0, 1, 0))
+                .normalize().scale(Math.min(box.getXsize(), box.getZsize()) * .35);
+        Vec3 upper = center.add(0, box.getYsize() * .28, 0);
+        if (clearPick(upper.add(side))) return upper.add(side);
+        if (clearPick(upper.subtract(side))) return upper.subtract(side);
+        return center;
+    }
+
+    private boolean clearPick(Vec3 point) {
+        return client.level.clip(new ClipContext(client.player.getEyePosition(), point,
+                ClipContext.Block.OUTLINE, ClipContext.Fluid.NONE, client.player)).getType() == HitResult.Type.MISS;
     }
 
     private boolean withinPreAimRange(LivingEntity target) {
@@ -110,7 +144,7 @@ final class MeleeExecutor {
             return;
         }
         var p = client.player;
-        var center = aimed.getBoundingBox().getCenter();
+        var center = aimPoint(aimed);
         if (aimedHunt != null && aimedBaritone != null && aimedHunt.ownsHunt(aimEpoch)) {
             var rotation = RotationUtils.calcRotationFromVec3d(p.getEyePosition(), center,
                     aimedBaritone.getPlayerContext().playerRotations());
@@ -137,35 +171,41 @@ final class MeleeExecutor {
                 && (!world.isGuiOpen() || world.isAutonomousScreen());
     }
 
-    void defend(LivingEntity target) {
-        control.runLocked(() -> attackLocked(target, target.getUUID(), Authority.GUARD,
+    boolean hasAim(int tick) {
+        return aimed != null && tick - aimTick <= 1;
+    }
+
+    enum Attempt { BLOCKED, PREPARING, COOLING, STRUCK }
+
+    Attempt defend(LivingEntity target) {
+        return control.tick(() -> attackLocked(target, target.getUUID(), Authority.GUARD,
                 control.controlEpoch(), null, null));
     }
 
-    void hunt(LivingEntity target, UUID id, long epoch, NativeBaritoneNavigator hunt, IBaritone baritone) {
-        control.runLocked(() -> attackLocked(target, id, Authority.AGENT, epoch, hunt, baritone));
+    Attempt hunt(LivingEntity target, UUID id, long epoch, NativeBaritoneNavigator hunt, IBaritone baritone) {
+        return control.tick(() -> attackLocked(target, id, Authority.AGENT, epoch, hunt, baritone));
     }
 
-    private void attackLocked(LivingEntity target, UUID id, Authority owner, long epoch,
+    private Attempt attackLocked(LivingEntity target, UUID id, Authority owner, long epoch,
                               NativeBaritoneNavigator hunt, IBaritone baritone) {
         long intent = Flight.plan("melee.check", "owner", owner, "epoch", epoch);
         if (!valid(target, id, owner, epoch, hunt) || (owner == Authority.GUARD && !reachable(target))) {
             Flight.linked("ActionDenied", "melee.check", intent, "reason", "INVALID_OR_UNREACHABLE");
-            return;
+            return Attempt.BLOCKED;
         }
         var p = client.player;
         int now = p.tickCount;
-        if (!prepareWeapon(target, now)) return;
+        if (!prepareWeapon(target, now)) return Attempt.PREPARING;
         boolean inPreAim = withinPreAimRange(target);
         boolean inReach = reachable(target);
-        if (!inPreAim && !inReach) return;
+        if (!inPreAim && !inReach) return Attempt.BLOCKED;
         int slot = p.getInventory().getSelectedSlot();
         ItemStack held = p.getMainHandItem();
-        if (held.has(DataComponents.PIERCING_WEAPON) || !held.isItemEnabled(client.level.enabledFeatures())) return;
+        if (held.has(DataComponents.PIERCING_WEAPON) || !held.isItemEnabled(client.level.enabledFeatures())) return Attempt.BLOCKED;
         boolean readyToHit = now - switchedAt >= p.getCurrentItemAttackStrengthDelay()
                 && p.getAttackStrengthScale(.5f) >= .95f && !p.cannotAttackWithItem(held, 0)
                 && !p.getCooldowns().isOnCooldown(held) && (pending != target || now - attemptedAt >= 10);
-        if (owner == Authority.GUARD && !readyToHit && !inPreAim) return;
+        if (owner == Authority.GUARD && !readyToHit && !inPreAim) return Attempt.BLOCKED;
         boolean prepared = aimed == target && aimEpoch == epoch && (aimTick == now - 1 || preAimTick == now);
         aimed = target;
         aimedUuid = id;
@@ -174,7 +214,7 @@ final class MeleeExecutor {
         aimedBaritone = baritone;
         aimEpoch = epoch;
         aimTick = now;
-        var center = target.getBoundingBox().getCenter();
+        var center = aimPoint(target);
         if (hunt != null && hunt.ownsHunt(epoch)) {
             var rotation = RotationUtils.calcRotationFromVec3d(p.getEyePosition(), center,
                     baritone.getPlayerContext().playerRotations());
@@ -185,14 +225,18 @@ final class MeleeExecutor {
         long call2 = Flight.attempt("MeleeExecutor.lookAt");
         p.lookAt(Anchor.EYES, center);
         Flight.returned("MeleeExecutor.lookAt", call2);
-        if (!inReach || !readyToHit || !prepared || !(client.hitResult instanceof EntityHitResult hit) || hit.getEntity() != target
+        if (!inReach) return Attempt.BLOCKED;
+        if (!readyToHit) return Attempt.COOLING;
+        if (!prepared) return Attempt.PREPARING;
+        if (!(client.hitResult instanceof EntityHitResult hit) || hit.getEntity() != target
                 || !p.getAttackRangeWith(held).isInRange(p, hit.getLocation())
-                || !valid(target, id, owner, epoch, hunt) || !reachable(target)) return;
+                || !valid(target, id, owner, epoch, hunt) || !reachable(target)) return Attempt.BLOCKED;
         if (owner == Authority.AGENT && hunt.isActive()) {
             double range = p.getAttackRangeWith(held).effectiveMaxRange(p) - .15;
-            if (target.getBoundingBox().distanceToSqr(p.getEyePosition()) > range * range) return;
+            if (target.getBoundingBox().distanceToSqr(p.getEyePosition()) > range * range) return Attempt.BLOCKED;
         }
         strike(target, slot, held);
+        return Attempt.STRUCK;
     }
 
     private boolean prepareWeapon(LivingEntity target, int now) {
@@ -228,6 +272,7 @@ final class MeleeExecutor {
         long call4 = Flight.attempt("MeleeExecutor.swing");
         p.swing(InteractionHand.MAIN_HAND, animation, false);
         Flight.returned("MeleeExecutor.swing", call4);
+        if (control.owner() == Authority.GUARD) world.noteDefensiveStrike(target.getId());
         trace("attempt", target);
     }
 
@@ -244,7 +289,10 @@ final class MeleeExecutor {
                 health = pending.getHealth();
                 trace("damage_observed", pending);
             }
-            if (pending.isDeadOrDying()) trace("death_confirmed", pending);
+            if (pending.isDeadOrDying()) {
+                world.noteDefensiveKill(pending.getId());
+                trace("death_confirmed", pending);
+            }
             else if (client.player.tickCount - attemptedAt < 12) return;
             else if (!damageObserved) trace("unconfirmed", pending);
         }
