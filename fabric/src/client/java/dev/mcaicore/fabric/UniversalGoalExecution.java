@@ -281,6 +281,9 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
     private long returnStarted = -1;
     private final AscentBudget returnAscent = new AscentBudget();
     private final Set<BlockPos> returnRelays = new HashSet<>();
+    private final Set<BlockPos> triedHomeLinks = new HashSet<>();
+    private boolean underOpenSky;
+    private long nextExitProbe;
     private long landingDeadline = -1;
     private final Set<BlockPos> returnDetours = new HashSet<>();
     private final List<BlockPos> stairHistory = new ArrayList<>();
@@ -1105,11 +1108,15 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
     }
 
     @Override public StepTickResult returnHome(long tick) {
+        currentTick = tick;
         BlockPos home = world.recordedHome();
         if (home == null) return StepTickResult.failed("HOME_UNAVAILABLE");
         if (returnStarted < 0) {
             returnStarted = tick;
             returnRelays.clear();
+            triedHomeLinks.clear();
+            underOpenSky = false;
+            nextExitProbe = tick;
             landingDeadline = -1;
             returnAscent.reset();
             returnAscentStartY = Integer.MIN_VALUE;
@@ -1151,6 +1158,9 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
             if (tick < landingDeadline) return StepTickResult.RUNNING;
         } else landingDeadline = -1;
         originAnchor = null;
+        boolean sky = isLoaded(player) && client.level.canSeeSky(player.above());
+        if (sky && !underOpenSky) directHomeRouteFailed = false;
+        underOpenSky = sky;
         if (safeHome && !directHomeRouteFailed) {
             if (tryObstacleTraversal(home, tick)) { directHomeRoute = false; return StepTickResult.RUNNING; }
             directHomeRoute = true;
@@ -1159,6 +1169,16 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         }
         directHomeRoute = false;
         discardRetracedTail(player, returnWaypoints);
+        if (safeHome && tick >= nextExitProbe && client.player.onGround() && !client.player.isInWater()
+                && triedHomeLinks.size() < 12 && home.getY() > player.getY()) {
+            nextExitProbe = tick + 20;
+            var link = cheaperHomeLink(player, home, sky);
+            if (link != null) {
+                triedHomeLinks.add(link);
+                log.info("MCAICORE return_link from={} to={} sky={}", player.toShortString(), link.toShortString(), sky);
+                if (startHomeLeg("GOAL_RETRACE_HOME", link, tick)) return StepTickResult.RUNNING;
+            }
+        }
         while (!returnWaypoints.isEmpty()) {
             BlockPos waypoint = returnWaypoints.removeLast();
             if (!retraceAllowed(home, player, waypoint)) continue;
@@ -1253,6 +1273,49 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
             while (!point.equals(waypoints.removeLast())) { }
             return;
         }
+    }
+
+    // Compare walking an existing link with opening a two-block-high stair
+    // for the same elevation. Distances are in walking-block equivalents.
+    static double linkSaving(BlockPos feet, BlockPos home, BlockPos link) {
+        int rise = link.getY() - feet.getY();
+        if (rise < 0 || link.getY() > home.getY()) return Double.NEGATIVE_INFINITY;
+        double approach = Math.sqrt(feet.distSqr(link));
+        double detour = approach + Math.sqrt(link.distSqr(home)) - Math.sqrt(feet.distSqr(home));
+        return 4.0 * rise - detour;
+    }
+
+    private BlockPos cheaperHomeLink(BlockPos feet, BlockPos home, boolean sky) {
+        BlockPos best = null;
+        double saving = 0;
+        for (var link : stairHistory) {
+            if (link.distSqr(feet) > 144 || link.getY() <= feet.getY() || triedHomeLinks.contains(link)) continue;
+            double score = linkSaving(feet, home, link);
+            if (score > saving && validHomeLink(link)) { saving = score; best = link; }
+        }
+        // Check the lip of an opening without searching unloaded columns.
+        if (sky || home.getY() - feet.getY() <= 24) {
+            for (int dx = -4; dx <= 4; dx += 2) for (int dz = -4; dz <= 4; dz += 2) {
+                var column = feet.offset(dx,0,dz);
+                if (!isLoaded(column)) continue;
+                int y = client.level.getHeight(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, column.getX(), column.getZ());
+                if (y < feet.getY() || y > feet.getY()+4) continue;
+                var lip = column.atY(y);
+                if (lip.equals(feet) || triedHomeLinks.contains(lip) || lip.distSqr(home) >= feet.distSqr(home)) continue;
+                double score = linkSaving(feet, home, lip) + 2;
+                if (score > saving && validHomeLink(lip) && client.level.canSeeSky(lip)) {
+                    saving = score;
+                    best = lip;
+                }
+            }
+        }
+        return best;
+    }
+
+    private boolean validHomeLink(BlockPos link) {
+        return ExecutionBounds.contains(world.recordedHome(), link) && homeTravelAllowed(link)
+                && world.validateHomeGround(link, true) == null && PickupTerrain.dryStandable(client,toPoint(link))
+                && !blockCooldowns.isOnCooldown(link, currentTick);
     }
 
     static BlockPos reconnectStair(BlockPos feet, List<BlockPos> history, java.util.function.Predicate<BlockPos> valid) {

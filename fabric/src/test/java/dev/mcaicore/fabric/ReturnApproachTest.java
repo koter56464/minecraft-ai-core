@@ -6,6 +6,13 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 final class ReturnApproachTest {
+    @Test void preferUsefulStairsOverDiggingButAvoidLongLevelDetours() {
+        var feet = new BlockPos(0,40,0);
+        var home = new BlockPos(12,65,0);
+        assertTrue(UniversalGoalExecution.linkSaving(feet, home, new BlockPos(3,43,0)) > 0);
+        assertTrue(UniversalGoalExecution.linkSaving(feet, home, new BlockPos(-11,41,0)) < 0);
+        assertTrue(UniversalGoalExecution.linkSaving(feet, home, new BlockPos(1,39,0)) < 0);
+    }
     @Test void longAscentCreditsOnlyNewDryLandings() {
         var budget = new UniversalGoalExecution.AscentBudget();
         budget.observe(39, true);
