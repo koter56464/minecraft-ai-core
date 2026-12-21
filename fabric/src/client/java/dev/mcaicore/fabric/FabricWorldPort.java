@@ -570,6 +570,10 @@ public final class FabricWorldPort implements GuardPort {
     void noteDefensiveStrike(int id) { contact.struck(id, threats.tick()); }
     void noteDefensiveKill(int id) { contact.confirmedDead(id); }
 
+    boolean recentPack() {
+        return packSeen >= 0 && threats.tick() >= packSeen && threats.tick() - packSeen <= 600;
+    }
+
     boolean recoveringFromContact() {
         return contact.recovering(threats.tick()) || recentPursuer() != null;
     }
@@ -1540,7 +1544,7 @@ public final class FabricWorldPort implements GuardPort {
             if (attackers >= 2) packSeen = now;
             // A pack can catch up while we start digging. Seal the narrow approach
             // before the leading attacker occupies it. Never place into a live route.
-            if (packSeen >= 0 && now >= packSeen && now - packSeen <= 600
+            if (recentPack()
                     && !guardRouteIssued && !inWaterThreat && !isBaritoneDriving()
                     && player.onGround() && !player.isUsingItem() && now >= nextCaveSealTick
                     && threats.observations().stream().anyMatch(m -> m.hasLineOfSight()

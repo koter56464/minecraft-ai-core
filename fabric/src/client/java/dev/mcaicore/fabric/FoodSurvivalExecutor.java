@@ -944,11 +944,17 @@ final class FoodSurvivalExecutor {
                 && isValidPrey(prey, configSupplier.get().protectStructures()) ? prey : null;
     }
 
+    private boolean exposedDescent(LivingEntity prey) {
+        if (!world.recentPack() || client.player.getFoodData().getFoodLevel() <= 6) return false;
+        int drop = client.player.blockPosition().getY() - prey.blockPosition().getY();
+        return drop >= 2 || (drop > 0 && !client.level.canSeeSky(prey.blockPosition().above()));
+    }
+
     private boolean isValidPrey(LivingEntity prey, boolean protect) {
         return withinFoodBounds(prey.blockPosition()) && prey.isAlive() && !prey.isBaby()
                 && !entityCooldowns.isOnCooldown(prey.getUUID(), currentTick,
                         prey.getX(), prey.getY(), prey.getZ(), 3.0)
-                && isLoaded(prey.blockPosition()) && edibleMobCookedNutrition(prey) > 0
+                && isLoaded(prey.blockPosition()) && !exposedDescent(prey) && edibleMobCookedNutrition(prey) > 0
                 && !protection.inspectEntityTarget(prey, protect).protectedCell();
     }
 
@@ -981,7 +987,8 @@ final class FoodSurvivalExecutor {
         List<CandidateEval> diag = Flight.enabled() ? new ArrayList<>() : null;
         for (LivingEntity prey : client.level.getEntitiesOfClass(LivingEntity.class, area,
                 entity -> entity.isAlive() && !entity.isBaby() && edibleMobCookedNutrition(entity) > 0)) {
-            if (!withinFoodBounds(prey.blockPosition()) || !isLoaded(prey.blockPosition())) continue;
+            if (!withinFoodBounds(prey.blockPosition()) || !isLoaded(prey.blockPosition())
+                    || exposedDescent(prey)) continue;
             if (entityCooldowns.isOnCooldown(prey.getUUID(), currentTick, prey.getX(), prey.getY(), prey.getZ(), 3.0)) {
                 if (diag != null && diag.size() < 5) diag.add(new CandidateEval("mob#" + prey.getId(), null, "COOLDOWN_TTL"));
                 continue;
