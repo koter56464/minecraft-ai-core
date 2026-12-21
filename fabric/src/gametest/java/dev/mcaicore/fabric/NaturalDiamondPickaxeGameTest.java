@@ -25,6 +25,11 @@ public final class NaturalDiamondPickaxeGameTest implements FabricClientGameTest
     }
 
     static void run(ClientGameTestContext context, long seed, boolean ordinary, boolean observeLate) {
+        run(context, seed, ordinary, observeLate, null);
+    }
+
+    static void run(ClientGameTestContext context, long seed, boolean ordinary, boolean observeLate,
+                    MobTrialGameTest trial) {
         var core = GameplayTestSupport.core();
         var log = LoggerFactory.getLogger(NaturalDiamondPickaxeGameTest.class);
         try (var world = context.worldBuilder().setUseConsistentSettings(!ordinary).adjustSettings(settings -> {
@@ -72,6 +77,7 @@ public final class NaturalDiamondPickaxeGameTest implements FabricClientGameTest
             context.waitFor(c -> {
                 var snap = core.taskSnapshot();
                 long elapsed = snap.activeWorldTick() - start;
+                if (trial != null) trial.tick(c, elapsed, core.recordedMissionHome());
                 if (!firstLog[0] && c.player != null && c.player.getInventory().contains(
                         stack -> stack.is(net.minecraft.tags.ItemTags.LOGS))) {
                     firstLog[0] = true;
