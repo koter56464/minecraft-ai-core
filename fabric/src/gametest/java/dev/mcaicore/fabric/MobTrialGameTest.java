@@ -26,6 +26,7 @@ public final class MobTrialGameTest implements FabricClientGameTest {
         try (var capture = new TrialVideo("field" + scene.name())) {
             video = capture;
             NaturalDiamondPickaxeGameTest.run(context, seed, true, false, this);
+            if (!underground) throw new AssertionError("No suitable site for " + scene);
         }
     }
 
@@ -46,10 +47,11 @@ public final class MobTrialGameTest implements FabricClientGameTest {
             var center = Vec3.atBottomCenterOf(pos);
             var delta = center.subtract(c.player.position());
             if (delta.length() < 2.4 || delta.length() > (cave || count > 1 ? 4.25 : 3.35)
-                    || (!cave && pos.getY() != feet.getY())
+                    || (!cave && Math.abs(pos.getY() - feet.getY()) > (count > 1 ? 1 : 0))
                     || (!cave && scene == DefenseTrial.Scene.REAR && delta.dot(facing) > -1.9)
                     || (cave && c.level.canSeeSky(pos))
-                    || !c.level.isEmptyBlock(pos) || !c.level.isEmptyBlock(pos.above())
+                    || !c.level.getBlockState(pos).getCollisionShape(c.level, pos).isEmpty()
+                    || !c.level.getFluidState(pos).isEmpty() || !c.level.isEmptyBlock(pos.above())
                     || !c.level.getBlockState(pos.below()).isFaceSturdy(c.level, pos.below(), Direction.UP)
                     || sites.stream().anyMatch(other -> other.distSqr(pos) < 3)) continue;
             if (c.level.clip(new ClipContext(c.player.getEyePosition(), center.add(0, 1.55, 0),
