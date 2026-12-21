@@ -125,7 +125,7 @@ final class MeleeExecutor {
                 ClipContext.Block.OUTLINE, ClipContext.Fluid.NONE, client.player)).getType() == HitResult.Type.MISS;
     }
 
-    private boolean withinPreAimRange(LivingEntity target) {
+    boolean withinPreAimRange(LivingEntity target) {
         var player = client.player;
         double range = player.getAttackRangeWith(weapon()).effectiveMaxRange(player) + 1.5;
         return target.getBoundingBox().distanceToSqr(player.getEyePosition()) <= range * range
@@ -189,7 +189,8 @@ final class MeleeExecutor {
     private Attempt attackLocked(LivingEntity target, UUID id, Authority owner, long epoch,
                               NativeBaritoneNavigator hunt, IBaritone baritone) {
         long intent = Flight.plan("melee.check", "owner", owner, "epoch", epoch);
-        if (!valid(target, id, owner, epoch, hunt) || (owner == Authority.GUARD && !reachable(target))) {
+        if (!valid(target, id, owner, epoch, hunt) || (owner == Authority.GUARD
+                && !reachable(target) && !withinPreAimRange(target))) {
             Flight.linked("ActionDenied", "melee.check", intent, "reason", "INVALID_OR_UNREACHABLE");
             return Attempt.BLOCKED;
         }
@@ -225,7 +226,7 @@ final class MeleeExecutor {
         long call2 = Flight.attempt("MeleeExecutor.lookAt");
         p.lookAt(Anchor.EYES, center);
         Flight.returned("MeleeExecutor.lookAt", call2);
-        if (!inReach) return Attempt.BLOCKED;
+        if (!inReach) return owner == Authority.GUARD && inPreAim ? Attempt.PREPARING : Attempt.BLOCKED;
         if (!readyToHit) return Attempt.COOLING;
         if (!prepared) return Attempt.PREPARING;
         if (!(client.hitResult instanceof EntityHitResult hit) || hit.getEntity() != target

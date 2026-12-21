@@ -483,6 +483,15 @@ public final class FabricWorldPort implements GuardPort {
         return cell != null && (cell.equals(fresh) || check.test(cell));
     }
 
+    private boolean finishingBlastEscape() {
+        if (!emergencyForward && !blastRoute) return false;
+        for (var m : threats.observations()) {
+            double margin = m.blastRadius() + 2;
+            if (m.creeperIgnitedOrSwelling() && m.distanceSq() <= margin * margin) return true;
+        }
+        return false;
+    }
+
     public SurvivalGuard.Reading readSurvival() {
         SafetyReading safety = readSafety();
         if (!safety.connected()) return new SurvivalGuard.Reading(safety, false, false, 0, false, false);
@@ -519,14 +528,15 @@ public final class FabricWorldPort implements GuardPort {
         // Loss of proximity is expected while escaping. Preserve only a live
         // hostile retreat. performGuardStep revalidates the anchor each tick.
         boolean sheltered = atLocalShelter();
+        boolean blastMargin = finishingBlastEscape();
         boolean completingRetreat = guardRouteIssued && retreatRouteActive && !blastRoute
                 && "HOSTILE_THREAT".equals(plan.reason()) && guardRouteDestination != null
                 && !reachedGuardRouteDestination() && hostileRouteBusy(threats.tick())
                 && retainRetreat(guardRouteDestination, home, sheltered, threats.tick() - routeStarted);
         return new SurvivalGuard.Reading(safety, player.isOnFire(),
                 player.isEyeInFluid(FluidTags.WATER), player.getHealth(), criticalTool,
-                verdict.imminentThreat() || lingering || completingRetreat,
-                threats.escapeBudget() != Integer.MAX_VALUE, sheltered);
+                verdict.imminentThreat() || lingering || completingRetreat || blastMargin,
+                threats.escapeBudget() != Integer.MAX_VALUE || blastMargin, sheltered);
     }
 
     static boolean retainRetreat(BlockPos destination, BlockPos home, boolean sheltered, long age) {
@@ -1325,11 +1335,14 @@ public final class FabricWorldPort implements GuardPort {
         if (melee == null || client.player.isUsingItem() || now < nextCounter || blastRoute) return false;
         HostileObservation nearest = null;
         for (var m : threats.observations()) {
-            if (!m.hasLineOfSight() || m.creeper() || m.distanceSq() > 13) continue;
+            if (!m.hasLineOfSight() || m.creeper() || m.distanceSq() > 16) continue;
             if (nearest == null || m.distanceSq() < nearest.distanceSq()) nearest = m;
         }
         if (nearest == null || !(client.level.getEntity(nearest.entityId()) instanceof LivingEntity mob)
-                || !melee.reachable(mob)) {
+                || (!melee.reachable(mob) && (wet || guardRouteIssued || !client.player.onGround()
+                    || client.player.getHealth() < 14 || melee.estimatedWeaponDamage() < 3
+                    || !("minecraft:husk".equals(nearest.entityType()) || "minecraft:zombie".equals(nearest.entityType()))
+                    || !melee.withinPreAimRange(mob)))) {
             counterId = -1;
             return false;
         }
@@ -1338,7 +1351,9 @@ public final class FabricWorldPort implements GuardPort {
             if (!wet && !contact.stalled(now) && p.hurtTime == 0
                     && (melee.estimatedWeaponDamage() < 3 || guardRouteIssued)) return false;
             counterId = mob.getId();
-            counterUntil = now + (wet ? 24 : 18);
+            // Switching to an axe resets attack strength. Allow one full
+            // vanilla wind-up plus aim confirmation, never renew on cooldown.
+            counterUntil = now + (wet ? 24 : 28);
         }
         if (now >= counterUntil) {
             counterId = -1;
@@ -1481,7 +1496,7 @@ public final class FabricWorldPort implements GuardPort {
         }
         int budget = threats.escapeBudget();
         boolean urgent = budget != Integer.MAX_VALUE;
-        boolean approachingBlast = threats.observations().stream().anyMatch(m -> m.creeper()
+        boolean approachingBlast = finishingBlastEscape() || threats.observations().stream().anyMatch(m -> m.creeper()
                 && m.hasLineOfSight() && m.distanceSq() <= HostileThreatPolicy.CREEPER_PROXIMITY_RADIUS_SQ);
         boolean inWaterThreat = shouldPreferDryShoreInWater(player.isInWater(), true);
         if (useInput.owns(UseOwner.SHIELD) && now >= shieldUntilTick) {
@@ -1492,7 +1507,12 @@ public final class FabricWorldPort implements GuardPort {
             counterId = -1;
         } else if ("HOSTILE_THREAT".equals(plan.reason())) {
             // Give a reachable attacker a bounded strike window before selecting another route.
-            if (counterStrike(now, inWaterThreat) || holdAfterKnockback(now)) return;
+            int attackers = 0;
+            for (var m : threats.observations()) {
+                if (m.hasLineOfSight() && m.distanceSq() <= 49 && ++attackers >= 2) break;
+            }
+            if (attackers < 2 && (counterStrike(now, inWaterThreat) || holdAfterKnockback(now))) return;
+            if (attackers > 1) counterId = -1;
             if (inWaterThreat) {
                 swimToBank(now);
                 return;
@@ -1750,7 +1770,11 @@ public final class FabricWorldPort implements GuardPort {
             if (home != null && withinGuardArrivalRadius(p.blockPosition(), home) && !safeFromThreats(home)) {
                 traceThreat("reject", "home exposed " + home.toShortString());
             }
-            emergencyLane = p.onGround() ? LocalEscape.choose(threats, localTerrain, p.getX(), p.getY(), p.getZ()) : null;
+            // Past the damage radius keep the outward lane. Re-scoring an
+            // already cleared blast can turn us sideways into a wall.
+            if (emergencyLane == null || threats.escapeBudget() != Integer.MAX_VALUE || !finishingBlastEscape()) {
+                emergencyLane = p.onGround() ? LocalEscape.choose(threats, localTerrain, p.getX(), p.getY(), p.getZ()) : null;
+            }
             if (emergencyLane == null) {
                 traceThreat("reject", "no_loaded_walkable_lane");
                 if (blockBlast(now)) return;
