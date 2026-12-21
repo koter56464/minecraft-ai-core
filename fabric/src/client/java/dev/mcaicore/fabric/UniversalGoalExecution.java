@@ -159,6 +159,8 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
     private long reclaimTableStartedTick;
     private boolean reclaimTableBroken;
     private int tablePickupAttempts;
+    private final Set<Point> tableStances = new HashSet<>();
+    private boolean tableWasRouted;
     private long tablePickupSettle;
     private String primaryStepFailure;
     private BlockPos originCatchPos;
@@ -1758,6 +1760,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
 
     @Override
     public void pause() {
+        if (reclaimTableTarget != null) finishPacking("INTERRUPTED");
         packingForDeparture = false;
         world.releaseBow(false);
         if (depot() != null) depot().close(false);
@@ -3341,7 +3344,9 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
 
     private void scheduleTablePickup(PlanStep step, int radius, long tick) {
         var source = step.gatherSource();
-        reclaimTableTarget = null;
+        if (reclaimTableTarget != null) finishPacking("STEP_CHANGED");
+        tableStances.clear();
+        tableWasRouted = false;
         reclaimTableBroken = false;
         reclaimTableStartedTick = -1;
         if (source == null || !packTable(source.requiredPickaxeTier(), radius,
@@ -3363,25 +3368,57 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         return tables == 0 && space && (expedition || (tier != ItemRecipe.ToolTier.NONE && radius >= 24));
     }
 
+    private boolean finishPacking(String reason) {
+        log.info("MCAICORE workstation_reclaim_end pos={} reason={} broken={} routes={} pickups={}",
+                reclaimTableTarget.toShortString(), reason, reclaimTableBroken, tableStances.size(), tablePickupAttempts);
+        stopBreaking();
+        if (nativeNav.isActive() && "GOAL_RECLAIM_TABLE".equals(nativeNav.activeLeg().purpose()))
+            nativeNav.cancelSafe("RECLAIM_" + reason);
+        if (reclaimTableBroken) workstations.forgetReclaimedTable(reclaimTableTarget);
+        reclaimTableTarget = null;
+        reclaimTableBroken = false;
+        return false;
+    }
+
+    private boolean routeTable(List<Point> options, ItemEntity drop, long tick) {
+        if (world.hasHostileThreat()) return finishPacking("HOSTILE_ROUTE");
+        Point here = toPoint(client.player.blockPosition());
+        var candidates = options.stream().filter(g -> !here.equals(g) && !tableStances.contains(g))
+                .filter(g -> isLoaded(blockPos(g)) && homeTravelAllowed(blockPos(g))
+                        && PickupTerrain.dryStandable(client, g) && PickupTerrain.walkable(client, g)
+                        && ExecutionBounds.contains(world.recordedHome(), blockPos(g)))
+                .sorted(Comparator.comparingDouble(g -> blockPos(g).distSqr(client.player.blockPosition())
+                        + (drop != null && !PickupTerrain.touchesThroughoutCell(client, g, drop) ? 64 : 0)))
+                .toList();
+        if (tableStances.size() >= 2 || candidates.isEmpty())
+            return finishPacking(tableStances.size() >= 2 ? "STANCES_EXHAUSTED" : "NO_DRY_STANCE");
+        Point goal = candidates.getFirst();
+        tableStances.add(goal);
+        tableWasRouted = true;
+        if (drop != null) tablePickupAttempts++;
+        if (!nativeNav.startLeg("GOAL_RECLAIM_TABLE", List.of(goal),
+                cell -> goal.equals(cell) && (drop == null ? world.miningHit(reclaimTableTarget) != null
+                        : !drop.isAlive() || PickupTerrain.touching(client, drop)), tick, 40)) {
+            log.info("MCAICORE workstation_stance_rejected cell={} reason={}", goal, nativeNav.lastFailure());
+            if (nativeNav.fatalFailure() != null || tableStances.size() >= 2)
+                return finishPacking("ROUTE_REJECTED");
+        }
+        return true;
+    }
+
     private boolean tickReclaimBotTable(long tick) {
         if (reclaimTableTarget == null) return false;
-        if (world.inventoryCount(RecipeCatalog.CRAFTING_TABLE) >= 1
-                || tick - reclaimTableStartedTick > 160
-                || !isLoaded(reclaimTableTarget)
-                || world.unsafeToPackTable(reclaimTableTarget)) {
-            stopBreaking();
-            if (nativeNav.isActive() && "GOAL_RECLAIM_TABLE".equals(nativeNav.activeLeg().purpose())) {
-                nativeNav.cancelSafe("RECLAIM_DONE");
-            }
-            if (reclaimTableBroken) workstations.forgetReclaimedTable(reclaimTableTarget);
-            reclaimTableTarget = null;
-            reclaimTableBroken = false;
-            return false;
-        }
+        if (world.inventoryCount(RecipeCatalog.CRAFTING_TABLE) >= 1) return finishPacking("INVENTORY_OBSERVED");
+        if (stepOwner == null || !stepOwner.equals(tokenSupplier.get())) return finishPacking("STALE_LEASE");
+        if (tick - reclaimTableStartedTick > 160) return finishPacking("TIMEOUT");
+        if (!isLoaded(reclaimTableTarget)) return finishPacking("UNLOADED");
+        if (world.unsafeToPackTable(reclaimTableTarget)) return finishPacking("UNSAFE");
+        if (tableWasRouted && world.hasHostileThreat()) return finishPacking("HOSTILE_ROUTE");
         if (!reclaimTableBroken) {
             if (!client.level.getBlockState(reclaimTableTarget).is(Blocks.CRAFTING_TABLE)) {
                 stopBreaking();
                 reclaimTableBroken = true;
+                tableStances.clear();
                 workstations.forgetReclaimedTable(reclaimTableTarget);
                 return true;
             }
@@ -3389,24 +3426,14 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
                 var res = nativeNav.tick(tick);
                 if (res == NativeBaritoneNavigator.Result.MOVING) return true;
                 if (res == NativeBaritoneNavigator.Result.FAILED) {
-                    reclaimTableTarget = null;
-                    return false;
+                    log.info("MCAICORE workstation_stance_failed reason={}", nativeNav.lastFailure());
+                    if (nativeNav.fatalFailure() != null) return finishPacking("ROUTE_FATAL");
                 }
             }
             BlockHitResult hit = world.miningHit(reclaimTableTarget);
             if (hit == null) {
-                if (world.hasHostileThreat()) {
-                    reclaimTableTarget = null;
-                    return false;
-                }
-                var goals = approachCellsFor(reclaimTableTarget);
-                if (goals.isEmpty() || !nativeNav.startLeg("GOAL_RECLAIM_TABLE", goals,
-                        cell -> goals.contains(cell) && world.miningHit(reclaimTableTarget) != null,
-                        tick, 40)) {
-                    reclaimTableTarget = null;
-                    return false;
-                }
-                return true;
+                stopBreaking();
+                return routeTable(approachCellsFor(reclaimTableTarget), null, tick);
             }
             if (stepOwner == null || !stepOwner.equals(tokenSupplier.get()) || !world.miningAllowed(reclaimTableTarget)
                     || protection.inspectHarvestTarget(reclaimTableTarget,
@@ -3414,8 +3441,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
                     || !selectToolFor(new ItemRecipe.GatherSource(RecipeCatalog.CRAFTING_TABLE,
                     List.of(RecipeCatalog.CRAFTING_TABLE), ItemRecipe.ToolTier.NONE, "AXE", false),
                     client.level.getBlockState(reclaimTableTarget))) {
-                reclaimTableTarget = null;
-                return false;
+                return finishPacking("MINING_DENIED_OR_TOOL");
             }
             lookAt(hit.getLocation());
             if (client.getSingleplayerServer() != null) {
@@ -3430,6 +3456,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
             if (!client.level.getBlockState(reclaimTableTarget).is(Blocks.CRAFTING_TABLE)) {
                 stopBreaking();
                 reclaimTableBroken = true;
+                tableStances.clear();
                 workstations.forgetReclaimedTable(reclaimTableTarget);
                 log.info("MCAICORE workstation_reclaim_broken pos={}", reclaimTableTarget.toShortString());
             }
@@ -3443,52 +3470,18 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
             tablePickupSettle = tick + 8;
         }
         if (tick < tablePickupSettle) return true;
-        if (!canRetryTablePickup(tablePickupAttempts, tick, tablePickupSettle)) {
-            reclaimTableTarget = null;
-            reclaimTableBroken = false;
-            return false;
-        }
-        var tableDrops = nearbyDrops(RecipeCatalog.CRAFTING_TABLE);
-        if (tableDrops.isEmpty()) {
-            if (tick - reclaimTableStartedTick > 100) {
-                reclaimTableTarget = null;
-                reclaimTableBroken = false;
-                return false;
-            }
+        if (!canRetryTablePickup(tablePickupAttempts, tick, tablePickupSettle))
+            return finishPacking("PICKUP_EXHAUSTED");
+        var drop = nearbyDrops(RecipeCatalog.CRAFTING_TABLE).stream()
+                .filter(item -> item.isAlive() && item.blockPosition().distSqr(reclaimTableTarget) <= 16)
+                .min(Comparator.comparingDouble(item -> item.blockPosition().distSqr(reclaimTableTarget)))
+                .orElse(null);
+        if (drop == null) {
+            if (tick - reclaimTableStartedTick > 100) return finishPacking("DROP_NOT_OBSERVED");
             return true;
         }
-        ItemEntity drop = tableDrops.getFirst();
         if (PickupTerrain.touching(client, drop)) return true;
-        if (world.hasHostileThreat()) {
-            reclaimTableTarget = null;
-            return false;
-        }
-        Point playerCell = toPoint(client.player.blockPosition());
-        var rawGoals = PickupTerrain.goals(client, drop);
-        var goals = rawGoals.size() > 1
-                ? rawGoals.stream().filter(g -> !g.equals(playerCell)).toList()
-                : rawGoals;
-        if (goals.isEmpty()) goals = rawGoals;
-        var reliable = goals.stream()
-                .filter(g -> !g.equals(playerCell) && PickupTerrain.touchesThroughoutCell(client, g, drop))
-                .toList();
-        if (!reliable.isEmpty()) goals = reliable;
-        if (goals.size() == 1 && goals.getFirst().equals(playerCell)) {
-            Point dropCell = toPoint(drop.blockPosition());
-            if (!dropCell.equals(playerCell) && PickupTerrain.walkable(client, dropCell)) {
-                goals = List.of(dropCell);
-            }
-        }
-        final List<Point> legGoals = goals;
-        if (!legGoals.isEmpty() && nativeNav.startLeg("GOAL_RECLAIM_TABLE", legGoals,
-                cell -> legGoals.contains(cell) && (!drop.isAlive() || PickupTerrain.touching(client, drop)),
-                tick, 40)) {
-            tablePickupAttempts++;
-            return true;
-        }
-        reclaimTableTarget = null;
-        reclaimTableBroken = false;
-        return false;
+        return routeTable(PickupTerrain.goals(client, drop), drop, tick);
     }
 
     // Geometry only. Keep the candidate cap independent of the scan origin

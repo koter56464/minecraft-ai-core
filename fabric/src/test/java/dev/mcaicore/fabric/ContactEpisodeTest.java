@@ -5,6 +5,12 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 class ContactEpisodeTest {
+    @Test void costOfReturningIncludesHorizontalDistanceAndAvailableWood() {
+        assertTrue(WorkstationManager.cheaperLocalTable(1, 38, 4, 0));
+        assertTrue(WorkstationManager.cheaperLocalTable(13, 9, 0, 1));
+        assertFalse(WorkstationManager.cheaperLocalTable(13, 9, 3, 0));
+        assertFalse(WorkstationManager.cheaperLocalTable(2, 4, 4, 0));
+    }
     @Test void noCaveSealDuringFinalCooldownEvenAfterKnockbackOnStairs() {
         var c = new ContactEpisode();
         c.struck(1014,6764);

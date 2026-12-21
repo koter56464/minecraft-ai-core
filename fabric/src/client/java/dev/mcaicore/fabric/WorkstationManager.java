@@ -279,6 +279,13 @@ final class WorkstationManager {
         return height > 24 && (planks >= 4 || logs >= 1);
     }
 
+    static boolean cheaperLocalTable(int height, double horizontal, int planks, int logs) {
+        // A round trip includes the climb back to the worksite. Keep nearby tables
+        // and always retain a verified fallback if there is no replacement wood.
+        return preferLocalCraft(height, planks, logs)
+                || ((planks >= 4 || logs >= 1) && 2 * horizontal + 4 * height > 64);
+    }
+
     private boolean enoughWoodForLocalTable() {
         int planks = 0, logs = 0;
         var inv = client.player.getInventory();
@@ -287,7 +294,9 @@ final class WorkstationManager {
             if (stack.is(net.minecraft.tags.ItemTags.PLANKS)) planks += stack.getCount();
             if (stack.is(net.minecraft.tags.ItemTags.LOGS)) logs += stack.getCount();
         }
-        return preferLocalCraft(Math.abs(verifiedTable.getY()-client.player.getBlockY()), planks, logs);
+        return cheaperLocalTable(Math.abs(verifiedTable.getY()-client.player.getBlockY()),
+                Math.hypot(verifiedTable.getX()-client.player.getBlockX(), verifiedTable.getZ()-client.player.getBlockZ()),
+                planks, logs);
     }
 
     private boolean canRevisitVerifiedTable() {
