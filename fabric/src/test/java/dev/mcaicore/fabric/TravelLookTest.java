@@ -6,6 +6,13 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 class TravelLookTest {
+    @Test void explorationPrefersClosingDistanceToLoadedWood() {
+        var p = BlockPos.ZERO;
+        assertTrue(UniversalGoalExecution.frontierCost(p,p.east(24),p.east(52))
+                < UniversalGoalExecution.frontierCost(p,p.west(8),p.east(52)));
+        assertTrue(UniversalGoalExecution.frontierCost(p,p.east(24),null)
+                > UniversalGoalExecution.frontierCost(p,p.west(8),null));
+    }
     @Test void avoidsCrossingTheLastChaseWhenChoosingAnAlternativeTree() {
         var here = BlockPos.ZERO;
         var mob = here.east(15);

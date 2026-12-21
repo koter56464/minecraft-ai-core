@@ -256,6 +256,21 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
     private BlockPos confirmedOrigin;
     private boolean craftBegun;
     private final Set<ChunkPos> exploredChunks = new HashSet<>();
+    private final Map<BlockPos, Long> rejectedLogs = new java.util.LinkedHashMap<>();
+    private BlockPos woodFrontier;
+    private java.lang.ref.WeakReference<net.minecraft.client.multiplayer.ClientLevel> woodLevel = new java.lang.ref.WeakReference<>(null);
+
+    private void rejectLog(BlockPos block, long duration) {
+        if (rejectedLogs.size() >= 512) rejectedLogs.remove(rejectedLogs.keySet().iterator().next());
+        rejectedLogs.put(block.immutable(), client.level.getGameTime() + duration);
+    }
+
+    static double frontierCost(BlockPos player, BlockPos center, BlockPos hint) {
+        if (hint == null) return center.distSqr(player);
+        double approach = Math.sqrt(horizontalDistanceSq(player, center));
+        double remaining = Math.sqrt(horizontalDistanceSq(center, hint));
+        return approach + 2 * remaining;
+    }
     private final Set<BlockPos> rejectedHomeCells = new HashSet<>();
     private final Set<BlockPos> travelledFloors = new HashSet<>();
     private final LoopErasedTrail loopTrail = LoopErasedTrail.standardHomeTrail();
@@ -1569,7 +1584,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         chunks.sort(Comparator.comparingDouble(chunk -> {
             BlockPos mid = chunk.getMiddleBlockPosition(player.getY());
             double penalty = home != null && horizontalDistanceSq(home, mid) > 68L * 68L ? 4096.0 : 0.0;
-            return mid.distSqr(player) + penalty;
+            return frontierCost(player, mid, underground ? null : woodFrontier) + penalty;
         }));
         for (ChunkPos chunk : chunks) {
             var goals = new ArrayList<Point>();
@@ -1612,6 +1627,13 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
     @Override public Predicate<ItemRecipe.GatherSource> availableSources(int radius) {
         if (client.level == null || client.player == null) return source -> true;
         var pos = client.player.blockPosition();
+        if (woodLevel.get() != client.level) {
+            rejectedLogs.clear();
+            woodLevel = new java.lang.ref.WeakReference<>(client.level);
+        }
+        woodFrontier = null;
+        long now = client.level.getGameTime();
+        rejectedLogs.values().removeIf(until -> until <= now);
         Map<String, List<BlockPos>> visibleLogs = new HashMap<>();
         for (int x = SectionPos.blockToSectionCoord(pos.getX() - radius);
              x <= SectionPos.blockToSectionCoord(pos.getX() + radius); x++) {
@@ -1632,10 +1654,34 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
             var logs = entry.getValue();
             logs.sort(Comparator.comparingDouble(pos::distSqr));
             for (BlockPos log : logs) {
-                if (!permittedResource(log)) continue;
-                if (world.miningHit(log) == null && !hasLogApproach(pos, log)) continue;
+                if (rejectedLogs.containsKey(log)) continue;
+                if (!permittedResource(log)) { rejectLog(log, 400); continue; }
+                if (world.miningHit(log) == null && !hasLogApproach(pos, log)) {
+                    rejectLog(log, 60);
+                    continue;
+                }
                 distances.put(entry.getKey(), Math.sqrt(pos.distSqr(log)));
                 break;
+            }
+        }
+        if (distances.isEmpty() && radius >= 24) {
+            // A loaded log beyond the harvest radius may guide exploration only.
+            // Replan and validate the resource again after reaching a new chunk.
+            int halo = radius + 16;
+            for (int x = SectionPos.blockToSectionCoord(pos.getX()-halo); x <= SectionPos.blockToSectionCoord(pos.getX()+halo); x++) {
+                for (int z = SectionPos.blockToSectionCoord(pos.getZ()-halo); z <= SectionPos.blockToSectionCoord(pos.getZ()+halo); z++) {
+                    if (Math.abs(x*16 + 8 - pos.getX()) + 8 <= radius * .7
+                            && Math.abs(z*16 + 8 - pos.getZ()) + 8 <= radius * .7) continue;
+                    var chunk = client.level.getChunkSource().getChunkNow(x, z);
+                    if (chunk == null) continue;
+                    chunk.findBlocks(state -> state.is(BlockTags.LOGS), (block, state) -> {
+                        double d = horizontalDistanceSq(pos, block);
+                        if (d <= radius*radius || d > halo*halo || rejectedLogs.containsKey(block)
+                                || (woodFrontier != null && d >= horizontalDistanceSq(pos, woodFrontier))) return;
+                        if (!permittedResource(block)) { rejectLog(block,400); return; }
+                        woodFrontier = block.immutable();
+                    });
+                }
             }
         }
         return new dev.mcaicore.autonomy.ResourceDependencyPlanner.ObservedLogs(distances);
@@ -2860,6 +2906,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
     }
 
     private void defer(BlockPos pos, long tick, boolean forbidden) {
+        if (gatherSource != null && gatherSource.isTreeLog()) rejectLog(pos, forbidden ? 400 : 60);
         if (deferred.containsKey(pos)) return;
         if (deferred.size() >= 64) deferred.pollFirstEntry();
         var from = client.player.blockPosition();

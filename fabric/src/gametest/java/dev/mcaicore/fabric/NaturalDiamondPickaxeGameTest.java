@@ -68,9 +68,16 @@ public final class NaturalDiamondPickaxeGameTest implements FabricClientGameTest
             long[] sampled = {-200};
             long[] lastEpoch = {-1};
             boolean[] exceeded = {false};
+            boolean[] firstLog = {false};
             context.waitFor(c -> {
                 var snap = core.taskSnapshot();
                 long elapsed = snap.activeWorldTick() - start;
+                if (!firstLog[0] && c.player != null && c.player.getInventory().contains(
+                        stack -> stack.is(net.minecraft.tags.ItemTags.LOGS))) {
+                    firstLog[0] = true;
+                    log.info("NATURAL_FIRST_LOG spawnTicks={} elapsed={} worldTick={}",
+                            c.player.tickCount, elapsed, snap.activeWorldTick());
+                }
                 var home = core.recordedMissionHome();
                 if (firstHome[0] == null) firstHome[0] = home;
                 if (firstHome[0] != null && !firstHome[0].equals(home)) throw new AssertionError("HOME changed");
