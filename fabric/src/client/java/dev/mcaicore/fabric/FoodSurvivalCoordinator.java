@@ -266,7 +266,8 @@ final class FoodSurvivalCoordinator {
             return;
         }
         if (phase == Phase.ACQUIRING) {
-            long budget = localSupply ? 600 : (!standalone && port.foodLevel() > cfg.autoEatFoodThreshold() ? 800 : Long.MAX_VALUE);
+            long budget = acquisitionBudgetTicks(localSupply, standalone, port.foodLevel(),
+                    cfg.autoEatFoodThreshold(), cleanScore);
             if (owns(snapshot) && !snapshot.paused()
                     && snapshot.activeWorldTick() - supplyStarted >= budget && decision.shouldAcquire()) {
                 policy.noteExhausted(clientTick, FoodChainPolicy.DEFAULT_EXHAUSTION_COOLDOWN_TICKS);
@@ -441,6 +442,18 @@ final class FoodSurvivalCoordinator {
         // Re-evaluate current hunger without that optional job, preserving backoff.
         if (reserveDeferred && policy.needsFood() && !policy.isInCooldown(reading.tick())) policy.reset();
         return policy.evaluate(reading);
+    }
+
+    static long acquisitionBudgetTicks(boolean localSupply, boolean standalone,
+                                       int foodLevel, int eatThreshold, int cleanFoodScore) {
+        if (localSupply) return 600L;
+        if (standalone) return Long.MAX_VALUE;
+        if (foodLevel > eatThreshold) return 800L;
+        // Under a suspended mission, always bound foraging well below MAX_SUSPENDED_TICKS (2400)
+        // so partial hunger progress (e.g. food 6 -> 9 in sparse snow biomes) returns control cleanly.
+        if (foodLevel > 6 && (cleanFoodScore >= 4 || foodLevel >= 10)) return 900L;
+        if (foodLevel > 6) return 1300L;
+        return 1700L;
     }
 
     static boolean deferReserve(boolean recovering, boolean wet, int food, int threshold) {

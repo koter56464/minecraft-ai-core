@@ -1811,8 +1811,11 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         var token = tokenSupplier.get();
         if (token == null || token.taskId() == null) return StepTickResult.failed("NO_ACTIVE_TOKEN");
         if (!token.equals(stepOwner)) {
-            // A replaceable tree need not pull us back across the last visible chase.
-            if (gatherSource != null && gatherSource.isTreeLog() && world.recentPursuer() != null
+            // A replaceable surface/cave target need not pull us back across the last visible chase.
+            BlockPos recentDanger = world.recentPursuer();
+            if (gatherSource != null && recentDanger != null
+                    && (gatherSource.isTreeLog()
+                        || (targetBlock != null && crossesChase(client.player.blockPosition(), targetBlock, recentDanger)))
                     && drops.pendingDrops.isEmpty() && pendingGatherPickups.isEmpty()
                     && activeDescentPlan == null && !nativeNav.isActive() && !breaking) {
                 targetBlock = null;
@@ -3916,7 +3919,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         // Stage-1 expected-cost ranking: pre-sort by cheap geometric score and run full raycast cost
         // only on the closest 32 candidates so large forests/caves never spike connectedTick > 1.5 ms.
         BlockPos returnAnchor = world.recordedHome();
-        BlockPos danger = source.isTreeLog() ? world.recentPursuer() : null;
+        BlockPos danger = world.recentPursuer();
         if (oreCandidates.size() > 32) {
             oreCandidates.sort(Comparator.comparingDouble(pos -> {
                 if (blockCooldowns.isOnCooldown(pos, tick)) return 1_000_000.0 + player.distSqr(pos);

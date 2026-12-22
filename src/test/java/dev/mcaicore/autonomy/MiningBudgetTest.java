@@ -18,6 +18,10 @@ final class MiningBudgetTest {
                 .shouldTurnBack());
         assertFalse(MiningBudget.estimate(ToolTier.STONE, 1, true, 48, 36, 14, 129, 149, 15, 12, 8)
                 .shouldTurnBack());
+        // Healthy underground miner on a winding trail (food=17, trail=171, climb=31) can still turn back.
+        var winding = MiningBudget.estimate(ToolTier.IRON, 3, true, 48, 171, 31, 248, 310, 17, 12, 0);
+        assertTrue(winding.missingExitFood());
+        assertTrue(winding.shouldTurnBack());
     }
 
     @org.junit.jupiter.api.Test void surfaceOreLegCanSupplyLaterDeepWork() {

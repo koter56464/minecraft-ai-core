@@ -326,6 +326,16 @@ final class FoodSurvivalTest {
         assertEquals("Food [SUSPENDED] 2/16", coordinator.hudSummary());
     }
 
+    @Test
+    void nonStandaloneFoodAcquisitionStaysBoundedBelowMissionSuspensionTimeout() {
+        assertEquals(600L, FoodSurvivalCoordinator.acquisitionBudgetTicks(true, false, 16, 12, 0));
+        assertEquals(Long.MAX_VALUE, FoodSurvivalCoordinator.acquisitionBudgetTicks(false, true, 6, 12, 0));
+        assertEquals(800L, FoodSurvivalCoordinator.acquisitionBudgetTicks(false, false, 14, 12, 0));
+        assertEquals(900L, FoodSurvivalCoordinator.acquisitionBudgetTicks(false, false, 9, 12, 4));
+        assertEquals(1300L, FoodSurvivalCoordinator.acquisitionBudgetTicks(false, false, 9, 12, 0));
+        assertTrue(FoodSurvivalCoordinator.acquisitionBudgetTicks(false, false, 4, 12, 0) < 2400L);
+    }
+
     private static void tickEngine(CoreEngine engine, boolean threat) {
         engine.observeWorldTick("sess-food", new CoreEngine.WorldTick(
                 true, false, true, true, true, true, threat, false, StatusSnapshot.BaritoneStatus.INACTIVE));

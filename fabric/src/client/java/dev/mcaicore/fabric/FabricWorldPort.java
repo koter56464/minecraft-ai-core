@@ -99,7 +99,11 @@ public final class FabricWorldPort implements GuardPort {
     private long nextHostileRetreatProbe;
     MeleeExecutor melee;
     private BlockPos lastPursuer;
+    private int lastPursuerEntityId = -1;
     private long pursuerSeen;
+    private float lastObservedHealth = Float.NaN;
+    private long rearHitTick = Long.MIN_VALUE;
+    private int lastRearAttackerId = -1;
     private long packSeen = -1;
     private HostileThreatPolicy.Pursuit pursuit = HostileThreatPolicy.Pursuit.NONE;
     private Snapshot threats = new Snapshot(Long.MIN_VALUE, List.of());
@@ -238,6 +242,10 @@ public final class FabricWorldPort implements GuardPort {
         dryTrail.clear();
         nextHostileRetreatProbe = 0;
         lastPursuer = null;
+        lastPursuerEntityId = -1;
+        lastObservedHealth = Float.NaN;
+        rearHitTick = Long.MIN_VALUE;
+        lastRearAttackerId = -1;
         packSeen = -1;
         pursuit = HostileThreatPolicy.Pursuit.NONE;
         threats = new Snapshot(Long.MIN_VALUE, List.of());
@@ -517,17 +525,45 @@ public final class FabricWorldPort implements GuardPort {
         boolean criticalTool = mining && !UniversalGoalExecution.canKeepMining(tool);
         var previous = threats;
         threats = observeHostiles(player);
+        long nowTick = threats.tick();
+        var look = player.getLookAngle();
+        var rearAttacker = detectRearHit(lastObservedHealth, player.getHealth(), player.hurtTime,
+                look.x, look.z, player.getX(), player.getZ(), threats.observations());
+        lastObservedHealth = player.getHealth();
+        if (rearAttacker != null) {
+            rearHitTick = nowTick;
+            lastRearAttackerId = rearAttacker.entityId();
+            lastPursuer = BlockPos.containing(rearAttacker.x(), rearAttacker.y(), rearAttacker.z());
+            lastPursuerEntityId = rearAttacker.entityId();
+            pursuerSeen = nowTick;
+            if (pursuit.id() < 0 && !rearAttacker.creeper() && !isRangedHostile(rearAttacker.entityType())) {
+                pursuit = new HostileThreatPolicy.Pursuit(rearAttacker.entityId(), nowTick + 30, true, true);
+            }
+        }
         pursuit = pursuit.update(previous, threats, player.getX(), player.getZ());
-        if (pursuit.active(threats.tick())) {
+        if (pursuit.active(nowTick)) {
             for (var mob : threats.observations()) {
                 if (mob.entityId() == pursuit.id() && mob.hasLineOfSight()) {
                     lastPursuer = BlockPos.containing(mob.x(), mob.y(), mob.z());
-                    pursuerSeen = threats.tick();
+                    lastPursuerEntityId = mob.entityId();
+                    pursuerSeen = nowTick;
+                    break;
+                }
+            }
+        } else if ("HOSTILE_THREAT".equals(plan.reason())) {
+            for (var mob : threats.observations()) {
+                if (mob.hasLineOfSight() && mob.distanceSq() <= 64.0) {
+                    lastPursuer = BlockPos.containing(mob.x(), mob.y(), mob.z());
+                    lastPursuerEntityId = mob.entityId();
+                    pursuerSeen = nowTick;
                     break;
                 }
             }
         }
         var verdict = threats.assess(player.getHealth());
+        boolean recentRearThreat = rearHitTick >= 0 && nowTick - rearHitTick <= 15
+                && threats.observations().stream().anyMatch(m -> m.entityId() == lastRearAttackerId
+                        && m.distanceSq() <= 144.0);
         boolean close = threats.observations().stream().anyMatch(m -> m.hasLineOfSight()
                 && !m.creeper() && !isRangedHostile(m.entityType()) && m.distanceSq() <= 12.25);
         if (contact.watching(threats.tick())) {
@@ -554,7 +590,7 @@ public final class FabricWorldPort implements GuardPort {
                 && retainRetreat(guardRouteDestination, home, sheltered, threats.tick() - routeStarted);
         return new SurvivalGuard.Reading(safety, player.isOnFire(),
                 player.isEyeInFluid(FluidTags.WATER), player.getHealth(), criticalTool,
-                verdict.imminentThreat() || lingering || completingRetreat || blastMargin || pursuedByCreeper,
+                verdict.imminentThreat() || recentRearThreat || lingering || completingRetreat || blastMargin || pursuedByCreeper,
                 threats.escapeBudget() != Integer.MAX_VALUE || blastMargin, sheltered);
     }
 
@@ -573,8 +609,40 @@ public final class FabricWorldPort implements GuardPort {
                 && threats.observations().stream().noneMatch(HostileObservation::hasLineOfSight);
     }
 
+    static HostileObservation detectRearHit(float prevHp, float curHp, int hurtTime,
+                                            double lookX, double lookZ, double playerX, double playerZ,
+                                            List<HostileObservation> observations) {
+        boolean tookHit = (Float.isFinite(prevHp) && curHp < prevHp - 0.1f) || hurtTime >= 7;
+        if (!tookHit || observations == null || observations.isEmpty()) return null;
+        double lookLen = Math.hypot(lookX, lookZ);
+        if (lookLen < 1e-4) return null;
+        double lx = lookX / lookLen, lz = lookZ / lookLen;
+        HostileObservation best = null;
+        for (var mob : observations) {
+            if (mob.distanceSq() > 36.0) continue;
+            double dx = mob.x() - playerX, dz = mob.z() - playerZ;
+            double d = Math.hypot(dx, dz);
+            if (d < 1e-4) continue;
+            double dot = (dx * lx + dz * lz) / d;
+            if (dot < 0.2 && (best == null || mob.distanceSq() < best.distanceSq())) {
+                best = mob;
+            }
+        }
+        return best;
+    }
+
     void noteDefensiveStrike(int id) { contact.struck(id, threats.tick()); }
-    void noteDefensiveKill(int id) { contact.confirmedDead(id); }
+    void noteDefensiveKill(int id) {
+        contact.confirmedDead(id);
+        if (id == lastPursuerEntityId) {
+            lastPursuer = null;
+            lastPursuerEntityId = -1;
+        }
+        if (id == lastRearAttackerId) {
+            lastRearAttackerId = -1;
+            rearHitTick = Long.MIN_VALUE;
+        }
+    }
 
     boolean recentPack() {
         return packSeen >= 0 && threats.tick() >= packSeen && threats.tick() - packSeen <= 600;
@@ -586,7 +654,7 @@ public final class FabricWorldPort implements GuardPort {
 
     BlockPos recentPursuer() {
         long age = threats.tick() - pursuerSeen;
-        return age >= 0 && age <= 220 ? lastPursuer : null;
+        return lastPursuer != null && age >= 0 && age <= 400 ? lastPursuer : null;
     }
 
     private Snapshot observeHostiles(LocalPlayer player) {
@@ -1011,6 +1079,8 @@ public final class FabricWorldPort implements GuardPort {
                 && ExecutionBounds.contains(home, p) && safeFromThreats(p) && isSafeAnchor(p, null);
         BlockPos target = recentExit(feet, dryTrail, safe);
         if (target == null) target = selectRetreatAnchor(feet, home, safeAnchor, false, safe);
+        if (target == null) target = findHostileEscape(feet, now, true);
+        if (target == null) target = findHostileEscape(feet, now, false);
         if (target == null) alertNoSafeRoute("no verified dry recovery anchor");
         else startHostileRoute(target, false);
     }
@@ -1496,17 +1566,24 @@ public final class FabricWorldPort implements GuardPort {
             if (!m.hasLineOfSight() || m.creeper() || m.distanceSq() > 16) continue;
             if (nearest == null || m.distanceSq() < nearest.distanceSq()) nearest = m;
         }
-        if (nearest == null || !(client.level.getEntity(nearest.entityId()) instanceof LivingEntity mob)
-                || (!melee.reachable(mob) && (wet || guardRouteIssued || !client.player.onGround()
+        if (nearest == null || !(client.level.getEntity(nearest.entityId()) instanceof LivingEntity mob)) {
+            counterId = -1;
+            return false;
+        }
+        boolean rearCounter = rearHitTick >= 0 && now - rearHitTick <= 15
+                && mob.getId() == lastRearAttackerId && client.player.getHealth() >= 12
+                && melee.estimatedWeaponDamage() >= 2;
+        if (!melee.reachable(mob) && (!rearCounter || !melee.withinPreAimRange(mob))
+                && (wet || guardRouteIssued || !client.player.onGround()
                     || client.player.getHealth() < 14 || melee.estimatedWeaponDamage() < 3
                     || !("minecraft:husk".equals(nearest.entityType()) || "minecraft:zombie".equals(nearest.entityType()))
-                    || !melee.withinPreAimRange(mob)))) {
+                    || !melee.withinPreAimRange(mob))) {
             counterId = -1;
             return false;
         }
         var p = client.player;
         if (counterId != mob.getId()) {
-            if (!wet && !contact.stalled(now) && p.hurtTime == 0
+            if (!wet && !rearCounter && !contact.stalled(now) && p.hurtTime == 0
                     && (melee.estimatedWeaponDamage() < 3 || guardRouteIssued)) return false;
             counterId = mob.getId();
             // Switching to an axe resets attack strength. Allow one full
@@ -1667,7 +1744,7 @@ public final class FabricWorldPort implements GuardPort {
             // Give a reachable attacker a bounded strike window before selecting another route.
             int attackers = 0;
             for (var m : threats.observations()) {
-                if (m.hasLineOfSight() && m.distanceSq() <= 49 && ++attackers >= 2) break;
+                if (m.hasLineOfSight() && m.distanceSq() <= 49 && ++attackers >= 3) break;
             }
             if (attackers >= 2) packSeen = now;
             // A pack can catch up while we start digging. Seal the narrow approach
@@ -1678,8 +1755,14 @@ public final class FabricWorldPort implements GuardPort {
                     && threats.observations().stream().anyMatch(m -> m.hasLineOfSight()
                         && !m.creeper() && m.distanceSq() <= 16)
                     && handleRangedDefenseAndCaveSeal(now, true)) return;
-            if (attackers < 2 && (counterStrike(now, inWaterThreat) || holdAfterKnockback(now))) return;
-            if (attackers > 1) counterId = -1;
+            // In an enclosed cavern (!canSeeSky), running laps from 2 melee mobs never breaks LOS.
+            // When healthy with a real weapon, allow bounded hit-and-kite counterstrikes on the lead mob.
+            boolean cavePairKite = attackers == 2 && !inWaterThreat && player.onGround()
+                    && !client.level.canSeeSky(player.blockPosition().above())
+                    && player.getHealth() >= 14 && melee != null && melee.estimatedWeaponDamage() >= 4
+                    && threats.observations().stream().noneMatch(m -> m.hasLineOfSight() && m.creeper());
+            if ((attackers < 2 || cavePairKite) && (counterStrike(now, inWaterThreat) || (attackers < 2 && holdAfterKnockback(now)))) return;
+            if (attackers > 1 && !cavePairKite) counterId = -1;
             if (inWaterThreat) {
                 swimToBank(now);
                 return;

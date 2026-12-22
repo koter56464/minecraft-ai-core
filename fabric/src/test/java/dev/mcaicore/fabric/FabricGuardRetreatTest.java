@@ -177,4 +177,14 @@ final class FabricGuardRetreatTest {
         assertTrue(FabricWorldPort.hasSecondRangedAngle(skelEast, List.of(skelEast, skelSouth), PLAYER.getX(), PLAYER.getZ()));
         assertTrue(FabricWorldPort.preserveWeaponOverBlock(64.0, 20.0f, 4.0, 0.9f, true));
     }
+
+    @Test
+    void detectsRealRearHitBehindCameraAndIgnoresFrontalOrUnhurtMobs() {
+        var behind = new HostileObservation("minecraft:husk", 4.0, false, false, true, 11, 8.0, 100.0, 0.5, false, 0);
+        var front = new HostileObservation("minecraft:husk", 4.0, false, false, true, 12, 12.0, 100.0, 0.5, false, 0);
+        // Facing +X (lookX=1, lookZ=0) at x=10: behind is at x=8 (dot=-1.0), front is at x=12 (dot=+1.0).
+        assertNull(FabricWorldPort.detectRearHit(20f, 20f, 0, 1.0, 0.0, 10.0, 0.5, List.of(behind)));
+        assertEquals(behind, FabricWorldPort.detectRearHit(20f, 17f, 10, 1.0, 0.0, 10.0, 0.5, List.of(front, behind)));
+        assertNull(FabricWorldPort.detectRearHit(20f, 17f, 10, 1.0, 0.0, 10.0, 0.5, List.of(front)));
+    }
 }

@@ -49,7 +49,11 @@ public record MiningBudget(ToolTier tier, int cuts, int tierUses, int totalUses,
     public boolean shouldTurnBack() {
         if (!missingExitFood() || margin + carriedFood <= 0) return false;
         int directReturn = Math.ceilDiv(trail + 3 * climb, 40);
-        return (trail >= 48 && climb <= 12) || directReturn <= margin + carriedFood;
+        // When strictly above the auto-eat threshold (margin > 0), reserve sprint headroom
+        // below threshold (down to ~food 8) so a healthy miner returns for supplies instead
+        // of aborting immediately on a winding trail.
+        int returnHeadroom = margin > 0 ? margin + carriedFood + 4 : margin + carriedFood;
+        return (trail >= 48 && climb <= 12) || directReturn <= returnHeadroom;
     }
 
     public boolean missingExitFood() {
