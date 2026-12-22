@@ -6,6 +6,21 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 class TravelLookTest {
+    @Test void boundedTurnsAndStableVerticalAim() {
+        var back = TravelLook.toward(0,0,0,0,-1,42);
+        assertEquals(42f,Math.abs(back.yaw()));
+        assertEquals(123f,TravelLook.toward(123,0,0,-2,0,28).yaw());
+        assertEquals(180f,TravelLook.toward(179,0,0,0,-1,28).yaw());
+        assertNull(TravelLook.sample(List.of(BlockPos.ZERO,BlockPos.ZERO.east()),0,2.1,0,.5,90,0));
+    }
+    @Test void onlyReserveTheActualOpponentDuringRecovery() {
+        var state = new ContactEpisode();
+        state.struck(7,40);
+        assertTrue(state.exchanging(48,7,12));
+        assertFalse(state.exchanging(48,8,12));
+        assertFalse(state.exchanging(48,7,18));
+        assertFalse(state.exchanging(51,7,12));
+    }
     @Test void explorationPrefersClosingDistanceToLoadedWood() {
         var p = BlockPos.ZERO;
         assertTrue(UniversalGoalExecution.frontierCost(p,p.east(24),p.east(52))

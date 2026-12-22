@@ -311,7 +311,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         return ns;
     }
     private int explorationAttempts;
-    private long homeStarted = -1;
+    private long homeStarted = -1, nextHomeProbe = -1;
     private BlockPos leafCut;
     private long leafStarted;
     private int leafCuts;
@@ -760,7 +760,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         }
         // Wait for spawn/chunk synchronization and falling to settle before selecting a nearby anchor.
         boolean settledOnGround = client.player.onGround() && isLoaded(player) && isLoaded(player.below());
-        if (tick - homeStarted < (settledOnGround ? 6 : 20)
+        if (tick < nextHomeProbe || tick - homeStarted < (settledOnGround ? 6 : 20)
                 || (!client.player.onGround() && !client.player.isInWater())) {
             return StepTickResult.RUNNING;
         }
@@ -826,6 +826,11 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
             }
         }
         if (candidate == null) {
+            // Spawn may settle before nearby blocks and protection data synchronize.
+            if (tick - homeStarted < 40) {
+                nextHomeProbe = tick + 12;
+                return StepTickResult.RUNNING;
+            }
             log.info("MCAICORE initial_home_none start={} feet={} floor={} onGround={}",
                     player.toShortString(),
                     client.level.getBlockState(player).getBlock(),
@@ -1638,6 +1643,10 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
             }
             exploredChunks.add(chunk);
             if (goals.isEmpty()) continue;
+            // The nearest connected landing is a better bridge than a blind drop
+            // to a lower cavern. Retain the other valid endpoints as alternatives.
+            if (underground) goals.sort(Comparator.comparingDouble(pt ->
+                    player.distSqr(blockPos(pt)) + 3.0 * Math.abs(pt.y() - player.getY())));
             var reach = LocalReachabilityFilter.classify(client, player, goals, client.player.isInWater(),
                     pos -> ExecutionBounds.contains(home, pos), protection::isProtectedForTravel);
             if (reach == LocalReachabilityFilter.Verdict.PROVEN_SEALED_TARGET_POCKET) continue;
@@ -1917,13 +1926,31 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         };
     }
 
+    private boolean safeRejoin(BlockPos home, BlockPos cell) {
+        return home != null && cell != null && ExecutionBounds.contains(home, cell)
+                && withinHorizontalRadius(cell, searchRadius + 8)
+                && homeTravelAllowed(cell) && standable(toPoint(cell));
+    }
+
     private StepTickResult rejoinStep(long tick) {
         BlockPos target = lastStepFooting;
         BlockPos home = world.recordedHome();
-        if (home == null || target == null || !ExecutionBounds.contains(home, target)
-                || !withinHorizontalRadius(target, searchRadius + 8) || !isLoaded(target)
-                || !standable(toPoint(target)) || protection.isProtectedForTravel(target)) {
-            return StepTickResult.failed("STEP_REJOIN_UNSAFE");
+        if (!safeRejoin(home, target)) {
+            // A food trip can interrupt before the first stance is recorded or
+            // after its support was mined. Keep the step anchor and receipts.
+            if (nativeNav.isActive() || home == null || originAnchor == null) {
+                return StepTickResult.failed("STEP_REJOIN_UNSAFE");
+            }
+            target = null;
+            for (BlockPos cell : BlockPos.withinManhattan(originAnchor, 3)) {
+                if (safeRejoin(home, cell) && PickupTerrain.walkable(client, toPoint(cell))) {
+                    target = cell.immutable();
+                    break;
+                }
+            }
+            if (target == null) return StepTickResult.failed("STEP_REJOIN_UNSAFE");
+            lastStepFooting = target;
+            log.info("MCAICORE step_rejoin_alternate target={}", target);
         }
         // Only ticks actually assigned to this rejoin consume its route budget.
         // Guard or emergency food can suspend it but cannot reset or exhaust it.
@@ -2031,7 +2058,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
             returnStarted = -1;
             returnAscent.reset();
             returnAscentStartY = Integer.MIN_VALUE;
-            homeStarted = -1;
+            homeStarted = nextHomeProbe = -1;
             lowestLeaf = canopyRelay = null;
             leafCut = null;
             leafCuts = edgeAttempts = 0;
@@ -2638,8 +2665,9 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
             }
             idleTracker.active(tick);
             long aimCall = Flight.attempt("UniversalGoalExecution.lookAt");
-            lookAt(hit.getLocation());
+            boolean aligned = turnForMining(hit.getLocation());
             Flight.returned("UniversalGoalExecution.lookAt", aimCall);
+            if (!aligned) return StepTickResult.RUNNING;
             if (tick - lastBreakProgressTick >= CoreEngine.STUCK_TIMEOUT) {
                 stopBreaking();
                 preparedNextBlock = null;
@@ -3379,8 +3407,9 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
                 return StepTickResult.RUNNING;
             }
             long aimCall = Flight.attempt("UniversalGoalExecution.lookAt");
-            lookAt(hit.getLocation());
+            boolean aligned = turnForMining(hit.getLocation());
             Flight.returned("UniversalGoalExecution.lookAt", aimCall);
+            if (!aligned) return StepTickResult.RUNNING;
             boolean resource = source != null && source.itemId().equals(gatherItem)
                     && matchesGatherBlock(pos, source);
             if (!breaking) {
@@ -3630,10 +3659,10 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
                 return routeTable(approachCellsFor(reclaimTableTarget), null, tick);
             }
             // Verify a dry pickup stance exists before breaking so the dropped table is not stranded.
-            boolean dryPickupReady = PickupTerrain.dryStandable(client, toPoint(reclaimTableTarget));
+            boolean dryPickupReady = PickupTerrain.benchLanding(client, reclaimTableTarget, reclaimTableTarget);
             if (!dryPickupReady) {
                 for (Direction d : Direction.Plane.HORIZONTAL) {
-                    if (PickupTerrain.dryStandable(client, toPoint(reclaimTableTarget.relative(d)))) {
+                    if (PickupTerrain.benchLanding(client, reclaimTableTarget.relative(d), reclaimTableTarget)) {
                         dryPickupReady = true;
                         break;
                     }
@@ -5070,6 +5099,16 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         var fallback = RayTraceUtils.rayTraceTowards(client.player, rotation.get(), reach);
         return fallback instanceof BlockHitResult block && block.getType() == HitResult.Type.BLOCK
                 && block.getBlockPos().equals(pos) ? block : null;
+    }
+
+    private boolean turnForMining(Vec3 target) {
+        var p = client.player;
+        var d = target.subtract(p.getEyePosition());
+        var look = TravelLook.toward(p.getYRot(), p.getXRot(), d.x, d.y, d.z, 28);
+        boolean ready = Math.abs(look.yaw()-p.getYRot()) < 28 && Math.abs(look.pitch()-p.getXRot()) < 21;
+        p.setYRot(look.yaw());
+        p.setXRot(look.pitch());
+        return ready;
     }
 
     private void lookAt(Vec3 target) {

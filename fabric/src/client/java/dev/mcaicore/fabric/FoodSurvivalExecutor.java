@@ -265,12 +265,20 @@ final class FoodSurvivalExecutor {
         return StepTickResult.RUNNING;
     }
 
+    static int resumedSearchAttempts(int attempts, boolean recent) {
+        // Keep rejected chunks, but allow a fresh direction on the next lease.
+        // The enclosing mission still owns the cumulative suspension deadline.
+        if (!recent) return 0;
+        return attempts >= MAX_EXPLORE_LEGS ? MAX_EXPLORE_LEGS - 2 : attempts;
+    }
+
     void begin(long tick) {
         returnDeadline = 0;
         nativeNav.resetFailures();
         boolean recentResume = lastActiveTick > 0 && tick - lastActiveTick <= 200;
         stop();
         startAnchor = client.player != null ? client.player.blockPosition().immutable() : null;
+        explorationAttempts = resumedSearchAttempts(explorationAttempts, recentResume);
         if (!recentResume) {
             exploredChunks.clear();
             blockCooldowns.clear();
@@ -281,7 +289,6 @@ final class FoodSurvivalExecutor {
             // local lease is not new evidence that a failed path is reachable.
             if (!localSupplyOnly) entityCooldowns.clear();
             unreachableStations.clear();
-            explorationAttempts = 0;
             cookCooldownUntil = 0;
         }
         hudActivity = "Searching";
@@ -1192,7 +1199,10 @@ final class FoodSurvivalExecutor {
             BlockPos mid = c.getMiddleBlockPosition(refY);
             int surf = client.level.getHeight(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, mid.getX(), mid.getZ());
             double elevationPenalty = Math.abs(surf - refY) > 16 ? Math.pow(Math.abs(surf - refY) - 16, 2) * 16.0 : 0.0;
-            return mid.distSqr(player) + elevationPenalty;
+            // Rotate back inland before the next frontier leaves execution bounds.
+            double outward = anchor == null ? 0 : Math.max(0,
+                    Math.sqrt(horizontalDistanceSq(anchor, mid)) - MAX_HOME_DISTANCE * .6);
+            return mid.distSqr(player) + elevationPenalty + 2 * outward * outward;
         }));
         for (ChunkPos chunk : chunks) {
             BlockPos center = chunk.getMiddleBlockPosition(player.getY());

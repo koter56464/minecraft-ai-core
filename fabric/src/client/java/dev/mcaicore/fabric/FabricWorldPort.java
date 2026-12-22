@@ -1557,6 +1557,15 @@ public final class FabricWorldPort implements GuardPort {
             nearby++;
             only = m;
         }
+        // Keep the crosshair on a single attacker during the short attack recovery.
+        // Do not restart navigation between punches at a shallow water edge.
+        if (only != null && nearby == 1 && now < nextCounter && p.getHealth() >= 14
+                && p.hurtTime == 0 && p.getAirSupply() >= 250 && !p.isUnderWater()
+                && (p.onGround() || p.isInWater()) && !only.creeper() && !isRangedHostile(only.entityType())
+                && contact.exchanging(now, only.entityId(), only.distanceSq())) {
+            releaseEmergencyStep();
+            return true;
+        }
         if (only == null || !contact.continueDuel(now, only.entityId(), only.distanceSq(), p.getHealth(),
                 nearby, p.onGround() && !p.isInWater(), "minecraft:zombie".equals(only.entityType()) || "minecraft:husk".equals(only.entityType()),
                 p.hurtTime > 0 && !reserveFinishingStrike(now, only))
@@ -1569,7 +1578,7 @@ public final class FabricWorldPort implements GuardPort {
         return true;
     }
 
-    private boolean counterStrike(long now, boolean wet) {
+    private boolean counterStrike(long now, boolean wet, boolean pair) {
         if (melee == null || client.player.isUsingItem() || now < nextCounter || blastRoute) return false;
         HostileObservation nearest = null;
         for (var m : threats.observations()) {
@@ -1584,7 +1593,7 @@ public final class FabricWorldPort implements GuardPort {
                 && mob.getId() == lastRearAttackerId && client.player.getHealth() >= 12
                 && melee.estimatedWeaponDamage() >= 2;
         if (!melee.reachable(mob) && (!rearCounter || !melee.withinPreAimRange(mob))
-                && (wet || guardRouteIssued || !client.player.onGround()
+                && (wet || (guardRouteIssued && !pair) || !client.player.onGround()
                     || client.player.getHealth() < 14 || melee.estimatedWeaponDamage() < 3
                     || !("minecraft:husk".equals(nearest.entityType()) || "minecraft:zombie".equals(nearest.entityType()))
                     || !melee.withinPreAimRange(mob))) {
@@ -1593,7 +1602,7 @@ public final class FabricWorldPort implements GuardPort {
         }
         var p = client.player;
         if (counterId != mob.getId()) {
-            if (!wet && !rearCounter && !contact.stalled(now) && p.hurtTime == 0
+            if (!wet && !rearCounter && !pair && !contact.stalled(now) && p.hurtTime == 0
                     && (melee.estimatedWeaponDamage() < 3 || guardRouteIssued)) return false;
             counterId = mob.getId();
             // Switching to an axe resets attack strength. Allow one full
@@ -1770,8 +1779,21 @@ public final class FabricWorldPort implements GuardPort {
             boolean cavePairKite = attackers == 2 && !inWaterThreat && player.onGround()
                     && !client.level.canSeeSky(player.blockPosition().above())
                     && player.getHealth() >= 14 && melee != null && melee.estimatedWeaponDamage() >= 4
-                    && threats.observations().stream().noneMatch(m -> m.hasLineOfSight() && m.creeper());
-            if ((attackers < 2 || cavePairKite) && (counterStrike(now, inWaterThreat) || (attackers < 2 && holdAfterKnockback(now)))) return;
+                    && threats.observations().stream().noneMatch(m -> m.hasLineOfSight()
+                            && (m.creeper() || isRangedHostile(m.entityType())));
+            if ((attackers < 2 || cavePairKite) && (counterStrike(now, inWaterThreat, cavePairKite) || (attackers < 2 && holdAfterKnockback(now)))) return;
+            // A short recovery gap is not a reason to run another full lap.
+            // Only hold while both melee attackers remain outside contact.
+            if (cavePairKite && now < nextCounter && !guardRouteIssued && player.hurtTime == 0
+                    && contact.watching(now) && !isBaritoneDriving()) {
+                for (var m : threats.observations()) {
+                    if (m.hasLineOfSight() && contact.exchanging(now, m.entityId(), m.distanceSq())
+                            && !isRangedHostile(m.entityType()) && m.distanceSq() > 4) {
+                        if (threats.observations().stream().allMatch(o -> !o.hasLineOfSight()
+                                || !isRangedHostile(o.entityType()) && o.distanceSq() > 4)) return;
+                    }
+                }
+            }
             if (attackers > 1 && !cavePairKite) counterId = -1;
             if (inWaterThreat) {
                 swimToBank(now);
@@ -2397,7 +2419,9 @@ public final class FabricWorldPort implements GuardPort {
             // Do not swap the weapon for a block at point-blank range. Even a
             // rejected placement there costs another full weapon cooldown.
             if (chasing != null && chasing.distanceSq() >= 2.5 * 2.5
-                    && !reserveFinishingStrike(now, chasing)) {
+                    && !reserveFinishingStrike(now, chasing)
+                    && !(contact.exchanging(now, chasing.entityId(), chasing.distanceSq())
+                         && visibleRanged == null && !recentPack())) {
                 BlockPos pPos = player.blockPosition();
                 boolean hasCeiling = !client.level.canSeeSky(pPos.above());
                 var sealCells = selectCaveSealCells(pPos, chasing.x(), chasing.y(), chasing.z(),

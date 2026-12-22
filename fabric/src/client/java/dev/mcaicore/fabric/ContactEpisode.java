@@ -63,6 +63,11 @@ final class ContactEpisode {
                 && hp >= 14 && damage >= 3 && remaining > 0 && remaining <= damage * .75;
     }
 
+    boolean exchanging(long now, int id, double distanceSq) {
+        return watching(now) && id == opponent && distanceSq <= 16
+                && now >= watchUntil - WATCH_TICKS && now - (watchUntil - WATCH_TICKS) <= 10;
+    }
+
     boolean watching(long now) {
         return opponent >= 0 && now <= watchUntil;
     }

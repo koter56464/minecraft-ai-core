@@ -28,6 +28,11 @@ import org.slf4j.helpers.NOPLogger;
 import static org.junit.jupiter.api.Assertions.*;
 
 final class FoodSurvivalTest {
+    @Test void exhaustedResumedForageGetsBoundedFreshLegs() {
+        assertEquals(6, FoodSurvivalExecutor.resumedSearchAttempts(9,true));
+        assertEquals(4, FoodSurvivalExecutor.resumedSearchAttempts(4,true));
+        assertEquals(0, FoodSurvivalExecutor.resumedSearchAttempts(9,false));
+    }
     @Test
     void suspendedHuntDoesNotRestartOnTheBankButRealHungerAndBackoffSurvive() {
         var policy = new FoodChainPolicy();

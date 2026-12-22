@@ -150,7 +150,8 @@ final class MeleeExecutor {
                     aimedBaritone.getPlayerContext().playerRotations());
             aimedBaritone.getLookBehavior().updateTarget(rotation, true);
         }
-        p.lookAt(Anchor.EYES, center);
+        if (aimedOwner == Authority.GUARD) track(center);
+        else p.lookAt(Anchor.EYES, center);
         preAimTick = p.tickCount;
     }
 
@@ -169,6 +170,14 @@ final class MeleeExecutor {
         }
         return owner == Authority.AGENT && !(target instanceof Enemy)
                 && (!world.isGuiOpen() || world.isAutonomousScreen());
+    }
+
+    private void track(net.minecraft.world.phys.Vec3 center) {
+        var p = client.player;
+        var delta = center.subtract(p.getEyePosition());
+        var look = TravelLook.toward(p.getYRot(), p.getXRot(), delta.x, delta.y, delta.z, 42);
+        p.setYRot(look.yaw());
+        p.setXRot(look.pitch());
     }
 
     boolean hasAim(int tick) {
@@ -224,11 +233,15 @@ final class MeleeExecutor {
             Flight.returned("MeleeExecutor.updateTarget", look);
         }
         long call2 = Flight.attempt("MeleeExecutor.lookAt");
-        p.lookAt(Anchor.EYES, center);
+        if (owner == Authority.GUARD) {
+            if (preAimTick != now && preAimTick != now - 1) track(center);
+        } else p.lookAt(Anchor.EYES, center);
         Flight.returned("MeleeExecutor.lookAt", call2);
         if (!inReach) return owner == Authority.GUARD && inPreAim ? Attempt.PREPARING : Attempt.BLOCKED;
         if (!readyToHit) return Attempt.COOLING;
         if (!prepared) return Attempt.PREPARING;
+        if (owner == Authority.GUARD && !(client.hitResult instanceof EntityHitResult aligned
+                && aligned.getEntity() == target)) return Attempt.PREPARING;
         if (!(client.hitResult instanceof EntityHitResult hit) || hit.getEntity() != target
                 || !p.getAttackRangeWith(held).isInRange(p, hit.getLocation())
                 || !valid(target, id, owner, epoch, hunt) || !reachable(target)) return Attempt.BLOCKED;

@@ -90,6 +90,27 @@ final class PickupTerrain {
                 && !state.is(Blocks.SWEET_BERRY_BUSH) && !state.is(Blocks.WITHER_ROSE);
     }
 
+    /** The bench itself still occupies the drop column during preflight. */
+    static boolean benchLanding(Minecraft client, BlockPos feet, BlockPos bench) {
+        if (client.level == null || !client.level.hasChunkAt(feet)
+                || !dryClear(client, toPoint(feet.above()))) return false;
+        var level = client.level;
+        var state = level.getBlockState(feet);
+        if (feet.equals(bench)) {
+            if (!state.is(Blocks.CRAFTING_TABLE)) return false;
+        } else if (!dryClear(client, toPoint(feet))) {
+            if (!state.is(Blocks.SNOW) || !state.getFluidState().isEmpty()
+                    || state.getCollisionShape(level, feet).max(Direction.Axis.Y) > .5
+                    || !dryClear(client, toPoint(feet.above(2)))) return false;
+        }
+        var floor = feet.below();
+        var support = level.getBlockState(floor);
+        return support.isFaceSturdy(level, floor, Direction.UP)
+                && support.getFluidState().isEmpty() && !support.is(Blocks.MAGMA_BLOCK)
+                && !support.is(Blocks.POWDER_SNOW) && !support.is(Blocks.CAMPFIRE)
+                && !support.is(Blocks.SOUL_CAMPFIRE);
+    }
+
     static boolean dryStandable(Minecraft client, Point p) {
         if (!dryClear(client, p) || !dryClear(client, p.offset(0, 1, 0))) return false;
         BlockPos floor = new BlockPos(p.x(), p.y() - 1, p.z());
