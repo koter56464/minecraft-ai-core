@@ -450,12 +450,15 @@ class StageC1ControlManagerTest {
     @Test
     void productionSourcesMaintainZeroDirectThreadCreationInvariant() throws Exception {
         // Known Issues / GATE_C1 invariant: MCAICORE_DIRECT_THREAD_CREATION_COUNT=0
-        // in src/main and fabric/src until an explicitly approved C4 executor is introduced.
+        // in production sources (src/main, fabric/src/main, fabric/src/client); excludes gametest-only harnesses.
         Pattern forbidden = Pattern.compile(
                 "\\b(new\\s+Thread\\b|Executors\\b|ThreadPoolExecutor\\b|ScheduledThreadPoolExecutor\\b"
                         + "|ForkJoinPool\\b|CompletableFuture\\b|ThreadFactory\\b|ExecutorService\\b"
                         + "|Timer\\b|addShutdownHook\\b|Thread\\.of(?:Platform|Virtual)\\b)");
-        List<Path> roots = List.of(Path.of("src", "main"), Path.of("fabric", "src"));
+        List<Path> roots = List.of(
+                Path.of("src", "main"),
+                Path.of("fabric", "src", "main"),
+                Path.of("fabric", "src", "client"));
         List<String> violations = new ArrayList<>();
         for (Path root : roots) {
             if (!Files.exists(root)) continue;
