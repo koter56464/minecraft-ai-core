@@ -108,7 +108,10 @@ public final class FabricWorldPort implements GuardPort {
     private long routeStarted;
     private final MovementWindow retreatMovement = new MovementWindow();
     private boolean emergencyForward;
+    private boolean emergencyJump;
     private boolean meleeBackstep;
+    private int blastCoverAttempts;
+    private long blastCoverWindowStart;
     private boolean waterJump;
     private final ContactEpisode contact = new ContactEpisode();
     private long nextShoreProbe, counterUntil, nextCounter;
@@ -1049,11 +1052,19 @@ public final class FabricWorldPort implements GuardPort {
 
     private void releaseEmergencyStep() {
         releaseBackstep();
-        if (emergencyForward) {
+        if (emergencyForward || emergencyJump) {
             var input = baritone.getInputOverrideHandler();
-            input.setInputForceState(Input.MOVE_FORWARD, false);
-            input.setInputForceState(Input.SPRINT, false);
-            emergencyForward = false;
+            if (emergencyForward) {
+                input.setInputForceState(Input.MOVE_FORWARD, false);
+                input.setInputForceState(Input.SPRINT, false);
+                emergencyForward = false;
+            }
+            if (emergencyJump) {
+                if (!waterJump && !seekAirEpisode.isSwimUpOverrideActive()) {
+                    input.setInputForceState(Input.JUMP, false);
+                }
+                emergencyJump = false;
+            }
         }
     }
 
@@ -1082,6 +1093,8 @@ public final class FabricWorldPort implements GuardPort {
             failedFirstSteps.clear();
             failedEscapeSectors.clear();
             failedSectorOrigin = null;
+            blastCoverAttempts = 0;
+            blastCoverWindowStart = 0;
         }
     }
 
@@ -1871,18 +1884,36 @@ public final class FabricWorldPort implements GuardPort {
         return true;
     }
 
+    private boolean isBlastPassable(BlockPos pos) {
+        if (isClearAnchorSpace(pos)) return true;
+        if (!isChunkLoaded(pos)) return false;
+        var state = client.level.getBlockState(pos);
+        // Vanilla thin snow layers (never powder snow) are freely walkable during blast escape.
+        return state.is(Blocks.SNOW) && state.getFluidState().isEmpty()
+                && state.getCollisionShape(client.level, pos).max(Direction.Axis.Y) <= 0.5;
+    }
+
     private final LocalEscape.Terrain localTerrain = new LocalEscape.Terrain() {
         @Override public boolean canWalk(double x, double y, double z) {
             for (int sx : new int[]{-1, 1}) {
                 for (int sz : new int[]{-1, 1}) {
                     BlockPos cell = BlockPos.containing(x + sx * 0.31, y, z + sz * 0.31);
-                    if (validateHomeGround(cell, true) != null || !isClearAnchorSpace(cell)
+                    if (validateHomeGround(cell, true) != null || !isBlastPassable(cell)
                             || !isClearAnchorSpace(cell.above())
                             || ClientWorldProtection.isPortalBlock(client.level.getBlockState(cell))
                             || ClientWorldProtection.isPortalBlock(client.level.getBlockState(cell.above()))) return false;
                 }
             }
             return true;
+        }
+
+        @Override public double stepY(double x, double curY, double z) {
+            if (canWalk(x, curY, z)) return curY;
+            // Allow 1-block step-up onto hills/snowbanks (checking head clearance) and 1-block safe step-down.
+            BlockPos headCheck = BlockPos.containing(x, curY + 2.0, z);
+            if (isClearAnchorSpace(headCheck) && canWalk(x, curY + 1.0, z)) return curY + 1.0;
+            if (canWalk(x, curY - 1.0, z)) return curY - 1.0;
+            return Double.NaN;
         }
 
         @Override public boolean screened(HostileObservation mob, double x, double y, double z) {
@@ -1919,19 +1950,103 @@ public final class FabricWorldPort implements GuardPort {
         return null;
     }
 
+    /** True only when explosion rays from creeper center to player feet and torso are genuinely blocked. */
+    static boolean blastRaysBlocked(Vec3 creeperPos, Vec3 playerFeet, java.util.function.BiPredicate<Vec3, Vec3> rayBlocked) {
+        if (creeperPos == null || playerFeet == null || rayBlocked == null) return false;
+        Vec3 origin = creeperPos.add(0, 0.85, 0);
+        boolean feetBlocked = rayBlocked.test(origin, playerFeet.add(0, 0.15, 0));
+        boolean torsoBlocked = rayBlocked.test(origin, playerFeet.add(0, 0.90, 0));
+        boolean eyesBlocked = rayBlocked.test(origin, playerFeet.add(0, 1.60, 0));
+        return feetBlocked && (torsoBlocked || eyesBlocked);
+    }
+
+    /** True when a 1-block barrier has an open walkable flank the creeper can trivially walk around. */
+    static boolean barrierBypassable(BlockPos barrier, Vec3 creeperPos, Vec3 playerFeet, Predicate<BlockPos> openWalkable) {
+        if (barrier == null || creeperPos == null || playerFeet == null || openWalkable == null) return false;
+        double dx = creeperPos.x - playerFeet.x;
+        double dz = creeperPos.z - playerFeet.z;
+        int px, pz;
+        if (Math.abs(dx) >= Math.abs(dz)) {
+            px = 0;
+            pz = 1;
+        } else {
+            px = 1;
+            pz = 0;
+        }
+        return openWalkable.test(barrier.offset(px, 0, pz)) || openWalkable.test(barrier.offset(-px, 0, -pz));
+    }
+
+    static boolean preserveWeaponOverBlock(double distSq, float enemyHp, double weaponDamage,
+                                           float attackScale, boolean secondRangedAngle) {
+        if (secondRangedAngle) return true;
+        if (distSq <= 16.0 && weaponDamage >= 2.0) {
+            if (enemyHp <= weaponDamage * 1.5) return true;
+            if (attackScale >= 0.55f && enemyHp <= weaponDamage * 2.5) return true;
+        }
+        return false;
+    }
+
+    static boolean hasSecondRangedAngle(HostileObservation primary, List<HostileObservation> all, double px, double pz) {
+        if (primary == null || all == null) return false;
+        double ax = primary.x() - px, az = primary.z() - pz;
+        double alen = Math.hypot(ax, az);
+        if (alen < 0.5) return false;
+        for (var m : all) {
+            if (m.entityId() == primary.entityId() || !m.hasLineOfSight() || !isRangedHostile(m.entityType())) continue;
+            double bx = m.x() - px, bz = m.z() - pz;
+            double blen = Math.hypot(bx, bz);
+            if (blen < 0.5) continue;
+            double dot = (ax * bx + az * bz) / (alen * blen);
+            if (dot < 0.5) return true;
+        }
+        return false;
+    }
+
     private boolean blockBlast(long now) {
         var mob = threats.observations().stream().filter(o -> o.creeper() && (o.urgent()
                         || o.hasLineOfSight() && o.distanceSq() <= HostileThreatPolicy.CREEPER_PROXIMITY_RADIUS_SQ))
                 .min(Comparator.comparingInt((HostileObservation o) -> o.urgent() ? o.fuseBudget() : Integer.MAX_VALUE)
                         .thenComparingDouble(HostileObservation::distanceSq)).orElse(null);
         if (mob == null) return false;
-        releaseEmergencyStep();
+        if (now - blastCoverWindowStart > 60) {
+            blastCoverAttempts = 0;
+            blastCoverWindowStart = now;
+        }
         if (usingOwnedShield()) return true;
+        Vec3 mobPos = new Vec3(mob.x(), mob.y(), mob.z());
+        Vec3 playerFeet = client.player.position();
+        boolean alreadyBlocked = blastRaysBlocked(mobPos, playerFeet, this::screenedRay);
+        if (alreadyBlocked) {
+            // Blast line is already screened; prefer raising shield or keeping retreat over wasting more blocks.
+            return tryRaiseShieldAgainst(mob, now);
+        }
+        // Never repeat 7 futile cover placements in one encounter; cap at 2 and defer to 3D escape or shield.
+        if (blastCoverAttempts >= 2) {
+            traceThreat("reject", "blast_cover_cap_reached");
+            return tryRaiseShieldAgainst(mob, now);
+        }
         var source = new Vec3(mob.x(), mob.y() + .1, mob.z());
-        var cell = blastBarrier(client.player.position(), source, pos -> canPlaceGuardBlockAt(pos)
+        var cell = blastBarrier(playerFeet, source, pos -> canPlaceGuardBlockAt(pos)
                 && client.level.noCollision(client.player, new AABB(pos).deflate(.01))
                 && client.level.getEntities(client.player, new AABB(pos)).isEmpty());
-        if (cell != null && tryPlaceGuardBlock(cell, now)) return true;
+        if (cell != null) {
+            // If this 1-block pillar can be freely flanked in the open and we aren't point-blank cornered,
+            // only place cover when we have no viable 3D escape route.
+            boolean bypassable = barrierBypassable(cell, mobPos, playerFeet,
+                    p -> isChunkLoaded(p) && isBlastPassable(p) && isClearAnchorSpace(p.above()));
+            if (bypassable && mob.distanceSq() > 4.0 && findHostileEscape(client.player.blockPosition(), now, false) != null) {
+                traceThreat("reject", "blast_barrier_bypassable_prefer_escape");
+                return false;
+            }
+            releaseEmergencyStep();
+            blastCoverAttempts++;
+            if (tryPlaceGuardBlock(cell, now)) {
+                boolean nowBlocked = blastRaysBlocked(mobPos, playerFeet, this::screenedRay);
+                if (nowBlocked) return true;
+                // Placement did not fully screen the blast; do not suppress retreat on subsequent ticks.
+                return false;
+            }
+        }
         return tryRaiseShieldAgainst(mob, now);
     }
 
@@ -1997,9 +2112,10 @@ public final class FabricWorldPort implements GuardPort {
                 mob.distanceTo(p.getX() + lane.dx(), p.getY(), p.getZ() + lane.dz())
                         < Math.min(Math.sqrt(mob.distanceSq()), mob.creeper() ? mob.blastRadius() : 3.5) - 0.05);
         if (moreExposed) nextLaneProbe = now + 1;
+        double nextY = lane == null ? Double.NaN : localTerrain.stepY(p.getX() + lane.dx() * 0.5, p.getY(), p.getZ() + lane.dz() * 0.5);
+        double farY = !Double.isFinite(nextY) ? Double.NaN : localTerrain.stepY(p.getX() + lane.dx(), nextY, p.getZ() + lane.dz());
         if (lane == null || moreExposed || isManualInputDown() || !isWindowActive() || isGuiOpen() || !p.onGround() || p.isPassenger()
-                || !localTerrain.canWalk(p.getX() + lane.dx() * 0.5, p.getY(), p.getZ() + lane.dz() * 0.5)
-                || !localTerrain.canWalk(p.getX() + lane.dx(), p.getY(), p.getZ() + lane.dz())) {
+                || !Double.isFinite(nextY) || !Double.isFinite(farY)) {
             releaseEmergencyStep();
             return;
         }
@@ -2011,6 +2127,16 @@ public final class FabricWorldPort implements GuardPort {
         var input = baritone.getInputOverrideHandler();
         input.setInputForceState(Input.MOVE_FORWARD, true);
         input.setInputForceState(Input.SPRINT, p.getFoodData().getFoodLevel() > 6);
+        boolean needJump = nextY > p.getY() + 0.1 || farY > p.getY() + 0.1;
+        if (needJump) {
+            input.setInputForceState(Input.JUMP, true);
+            emergencyJump = true;
+        } else if (emergencyJump) {
+            if (!waterJump && !seekAirEpisode.isSwimUpOverrideActive()) {
+                input.setInputForceState(Input.JUMP, false);
+            }
+            emergencyJump = false;
+        }
         Flight.returned("FabricWorldPort.setInputForceState", call11);
         emergencyForward = true;
     }
@@ -2143,14 +2269,21 @@ public final class FabricWorldPort implements GuardPort {
             boolean pathing = baritone.getPathingBehavior().isPathing();
             long age = guardRouteIssued ? now - routeStarted : 100L;
             if (shouldDeployTacticalCover(true, visibleRanged.distanceSq(), takingDamage, pathing, age)) {
-                if (now >= nextTacticalPlaceTick) {
+                boolean secondAngle = hasSecondRangedAngle(visibleRanged, threats.observations(), player.getX(), player.getZ());
+                float rangedHp = client.level.getEntity(visibleRanged.entityId()) instanceof LivingEntity le ? le.getHealth() : 20f;
+                double wDmg = melee != null ? melee.estimatedWeaponDamage() : 1.0;
+                float atkScale = player.getAttackStrengthScale(0.5f);
+                boolean keepWeapon = preserveWeaponOverBlock(visibleRanged.distanceSq(), rangedHp, wDmg, atkScale, secondAngle);
+                // Offhand shield costs zero mainhand weapon cooldown; check it first when preserving weapon.
+                if (player.getOffhandItem().is(Items.SHIELD) && tryRaiseShieldAgainst(visibleRanged, now)) return true;
+                if (!keepWeapon && now >= nextTacticalPlaceTick) {
                     var cells = selectTacticalCoverCells(player.blockPosition(),
                             visibleRanged.x(), visibleRanged.y(), visibleRanged.z(), this::canPlaceGuardBlockAt);
                     for (BlockPos cell : cells) {
                         if (tryPlaceGuardBlock(cell, now)) return true;
                     }
                 }
-                if (tryRaiseShieldAgainst(visibleRanged, now)) return true;
+                if (!keepWeapon && tryRaiseShieldAgainst(visibleRanged, now)) return true;
             }
         }
         if (allowCaveSeal && now >= nextCaveSealTick && now >= nextTacticalPlaceTick) {

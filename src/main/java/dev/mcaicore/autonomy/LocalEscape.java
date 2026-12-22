@@ -8,6 +8,10 @@ public final class LocalEscape {
     public interface Terrain {
         boolean canWalk(double x, double y, double z);
         boolean screened(HostileObservation mob, double x, double y, double z);
+        /** Returns the resulting floor Y for a half-block step from curY (flat, +1 step-up, or -1 step-down), or NaN if impassable. */
+        default double stepY(double x, double curY, double z) {
+            return canWalk(x, curY, z) ? curY : Double.NaN;
+        }
     }
 
     public record Lane(double dx, double dz, int steps, int travelTicks, double score) {
@@ -37,13 +41,16 @@ public final class LocalEscape {
             double score = 0;
             int clearAt = Integer.MAX_VALUE;
             int steps = 0;
+            double py = y;
             for (int step = 1; step <= (contact ? 8 : 28); step++) {
                 double px = x + dx * step / 2, pz = z + dz * step / 2;
-                if (!terrain.canWalk(px, y, pz)) break;
+                double ny = terrain.stepY(px, py, pz);
+                if (!Double.isFinite(ny)) break;
+                py = ny;
                 double gain = Double.POSITIVE_INFINITY;
                 boolean outside = true;
                 for (var mob : threats.observations()) {
-                    double distance = mob.distanceTo(px, y, pz);
+                    double distance = mob.distanceTo(px, py, pz);
                     if (contact && mob.hasLineOfSight() && mob.distanceSq() <= 36) {
                         gain = Math.min(gain, distance - Math.sqrt(mob.distanceSq()));
                     } else if (mob.urgent() || (mob.creeper() && mob.hasLineOfSight()
@@ -59,7 +66,7 @@ public final class LocalEscape {
                 if (step == 2 || step == 5) {
                     // Cover is a preference, never proof that a blast is harmless.
                     for (var mob : threats.observations()) {
-                        if (mob.urgent() && terrain.screened(mob, px, y, pz)) score += 2;
+                        if (mob.urgent() && terrain.screened(mob, px, py, pz)) score += 2;
                     }
                 }
                 if (step <= 6) score += gain;

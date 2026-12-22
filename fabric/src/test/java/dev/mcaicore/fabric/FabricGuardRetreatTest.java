@@ -153,4 +153,28 @@ final class FabricGuardRetreatTest {
                 PLAYER, PLAYER.getX() + 8.5, PLAYER.getY(), PLAYER.getZ() + 0.5,
                 true, 64.0, pos -> false, pos -> true).isEmpty());
     }
+
+    @Test
+    void blastOcclusionBypassAndRangedWeaponCooldownChecks() {
+        var feet = net.minecraft.world.phys.Vec3.atBottomCenterOf(PLAYER);
+        var creeper = feet.add(2.5, 0, 0);
+        assertTrue(FabricWorldPort.blastRaysBlocked(creeper, feet, (a, b) -> true));
+        // Only feet blocked while torso & eyes open is not full blast occlusion.
+        assertFalse(FabricWorldPort.blastRaysBlocked(creeper, feet, (a, b) -> b.y < feet.y + 0.5));
+        // Open flanks make a 1-block barrier bypassable; walled flanks do not.
+        assertTrue(FabricWorldPort.barrierBypassable(PLAYER.east(), creeper, feet, p -> true));
+        assertFalse(FabricWorldPort.barrierBypassable(PLAYER.east(), creeper, feet, p -> false));
+
+        // Close low-HP skeleton (0.5 HP vs 4 dmg pickaxe): preserve weapon instead of swapping to block.
+        assertTrue(FabricWorldPort.preserveWeaponOverBlock(9.0, 0.5f, 4.0, 0.3f, false));
+        // Charged weapon close up against 8 HP target: preserve weapon.
+        assertTrue(FabricWorldPort.preserveWeaponOverBlock(9.0, 8.0f, 4.0, 0.7f, false));
+        // Distant full-HP skeleton with single angle: allow cover swap.
+        assertFalse(FabricWorldPort.preserveWeaponOverBlock(64.0, 20.0f, 4.0, 0.9f, false));
+        // Second ranged angle (crossfire): do not swap to a 1-block pillar facing only one shooter.
+        var skelEast = new HostileObservation("minecraft:skeleton", 49, false, false, true, 1, PLAYER.getX() + 7, PLAYER.getY(), PLAYER.getZ(), false, 0);
+        var skelSouth = new HostileObservation("minecraft:skeleton", 49, false, false, true, 2, PLAYER.getX(), PLAYER.getY(), PLAYER.getZ() + 7, false, 0);
+        assertTrue(FabricWorldPort.hasSecondRangedAngle(skelEast, List.of(skelEast, skelSouth), PLAYER.getX(), PLAYER.getZ()));
+        assertTrue(FabricWorldPort.preserveWeaponOverBlock(64.0, 20.0f, 4.0, 0.9f, true));
+    }
 }
