@@ -187,4 +187,16 @@ final class FabricGuardRetreatTest {
         assertEquals(behind, FabricWorldPort.detectRearHit(20f, 17f, 10, 1.0, 0.0, 10.0, 0.5, List.of(front, behind)));
         assertNull(FabricWorldPort.detectRearHit(20f, 17f, 10, 1.0, 0.0, 10.0, 0.5, List.of(front)));
     }
+
+    @Test
+    void guardPlacementRejectsUnfinishedMiningCellsAndInitialHomePrefersOpenSkyClearing() {
+        assertTrue(FabricWorldPort.canPlaceGuardAtCell(true, false, false, true, true, true));
+        assertFalse(FabricWorldPort.canPlaceGuardAtCell(true, false, true, true, true, true));
+        assertFalse(FabricWorldPort.canPlaceGuardAtCell(true, true, false, true, true, true));
+
+        // Open sky clearing 2 blocks away beats cramped leaf-covered hole 1 block away.
+        double cramped = UniversalGoalExecution.initialHomeScore(1, false, false, 1);
+        double openClearing = UniversalGoalExecution.initialHomeScore(4, true, true, 4);
+        assertTrue(openClearing > cramped);
+    }
 }

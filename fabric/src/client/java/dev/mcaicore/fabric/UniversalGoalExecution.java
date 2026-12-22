@@ -759,7 +759,9 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
             homeDestination = null;
         }
         // Wait for spawn/chunk synchronization and falling to settle before selecting a nearby anchor.
-        if (tick - homeStarted < 20 || (!client.player.onGround() && !client.player.isInWater())) {
+        boolean settledOnGround = client.player.onGround() && isLoaded(player) && isLoaded(player.below());
+        if (tick - homeStarted < (settledOnGround ? 6 : 20)
+                || (!client.player.onGround() && !client.player.isInWater())) {
             return StepTickResult.RUNNING;
         }
         if (rejectedHomeCells.size() >= 5) return StepTickResult.failed("NO_REACHABLE_SAFE_HOME");
@@ -1052,8 +1054,18 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
                 && s.getCollisionShape(client.level, pos).max(Direction.Axis.Y) <= 0.5;
     }
 
+    static double initialHomeScore(int distSq, boolean clearHeadroom2, boolean canSeeSky, int openNeighbors) {
+        return (canSeeSky ? 3.0 : 0.0)
+                + (clearHeadroom2 ? 2.0 : 0.0)
+                + Math.min(4, Math.max(0, openNeighbors)) * 0.5
+                - Math.sqrt(Math.max(0, distSq)) * 0.6;
+    }
+
     private BlockPos findInitialHomeBounded(BlockPos start, int maxHoriz, int maxVert, int maxDepth, int maxNodes) {
-        BlockPos[] result = {null};
+        BlockPos[] best = {null};
+        double[] bestScore = {Double.NEGATIVE_INFINITY};
+        int[] candidatesFound = {0};
+        int[] extraNodesAfterFirst = {0};
         long maxHorizSq = (long) maxHoriz * maxHoriz;
         BlockPos.breadthFirstTraversal(start, maxDepth, maxNodes, (from, enqueue) -> {
             for (var dir : Direction.Plane.HORIZONTAL) {
@@ -1087,6 +1099,9 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
                 }
             }
         }, cell -> {
+            if (candidatesFound[0] > 0 && ++extraNodesAfterFirst[0] > 64) {
+                return BlockPos.TraversalNodeStatus.STOP;
+            }
             if (horizontalDistanceSq(start, cell) > maxHorizSq || Math.abs(start.getY() - cell.getY()) > maxVert
                     || !homeTravelAllowed(cell)) return BlockPos.TraversalNodeStatus.SKIP;
             surveyedStances++;
@@ -1116,10 +1131,24 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
                 return BlockPos.TraversalNodeStatus.SKIP;
             if (rejectedHomeCells.contains(cell) || !world.isHomeCandidate(cell))
                 return BlockPos.TraversalNodeStatus.ACCEPT;
-            result[0] = cell.immutable();
-            return BlockPos.TraversalNodeStatus.STOP;
+            boolean headroom2 = isLoaded(cell.above(2)) && clear(toPoint(cell.above(2)));
+            boolean sky = client.level.canSeeSky(cell.above());
+            int openNeighbors = 0;
+            for (var dir : Direction.Plane.HORIZONTAL) {
+                BlockPos adj = cell.relative(dir);
+                if (isLoaded(adj) && clear(toPoint(adj)) && clear(toPoint(adj.above()))) openNeighbors++;
+            }
+            double score = initialHomeScore((int) start.distSqr(cell), headroom2, sky, openNeighbors);
+            if (score > bestScore[0]) {
+                bestScore[0] = score;
+                best[0] = cell.immutable();
+            }
+            if (++candidatesFound[0] >= 8) {
+                return BlockPos.TraversalNodeStatus.STOP;
+            }
+            return BlockPos.TraversalNodeStatus.ACCEPT;
         });
-        return result[0];
+        return best[0];
     }
 
     @Override public StepTickResult returnHome(long tick) {
@@ -1628,6 +1657,25 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         if (standable(point) && !goals.contains(point)) goals.add(point);
     }
 
+    private static final long AVAILABLE_SOURCES_BUDGET_NS = 550_000L;
+
+    boolean isUnfinishedMiningCell(BlockPos pos) {
+        if (pos == null) return false;
+        if (predictedRemovals.contains(pos) || recentGatherBreaks.containsKey(pos) || pos.equals(targetBlock)) {
+            return true;
+        }
+        for (var pending : drops.pendingDrops.values()) {
+            if (pos.equals(pending.origin)) return true;
+        }
+        return false;
+    }
+
+    void noteGuardBlockSpent(String itemId) {
+        if (itemId != null && itemId.equals(gatherItem) && pickedUp > 0) {
+            pickedUp = Math.max(0, pickedUp - 1);
+        }
+    }
+
     @Override public Predicate<ItemRecipe.GatherSource> availableSources(int radius) {
         if (client.level == null || client.player == null) return source -> true;
         var pos = client.player.blockPosition();
@@ -1637,29 +1685,41 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         }
         woodFrontier = null;
         long now = client.level.getGameTime();
+        long deadlineNs = System.nanoTime() + AVAILABLE_SOURCES_BUDGET_NS;
         rejectedLogs.values().removeIf(until -> until <= now);
         Map<String, List<BlockPos>> visibleLogs = new HashMap<>();
-        for (int x = SectionPos.blockToSectionCoord(pos.getX() - radius);
-             x <= SectionPos.blockToSectionCoord(pos.getX() + radius); x++) {
-            for (int z = SectionPos.blockToSectionCoord(pos.getZ() - radius);
-                 z <= SectionPos.blockToSectionCoord(pos.getZ() + radius); z++) {
-                var chunk = client.level.getChunkSource().getChunkNow(x, z);
-                if (chunk == null) continue;
-                chunk.findBlocks(state -> state.is(BlockTags.LOGS), (block, state) -> {
-                    if (Math.hypot((double) block.getX() - pos.getX(), (double) block.getZ() - pos.getZ()) <= radius) {
-                        String id = BuiltInRegistries.BLOCK.getKey(state.getBlock()).toString();
-                        visibleLogs.computeIfAbsent(id, k -> new ArrayList<>()).add(block.immutable());
-                    }
-                });
+        int pcx = SectionPos.blockToSectionCoord(pos.getX());
+        int pcz = SectionPos.blockToSectionCoord(pos.getZ());
+        int maxRing = Math.max(1, (radius + 15) / 16);
+        int radiusSq = radius * radius;
+        ringLoop:
+        for (int ring = 0; ring <= maxRing; ring++) {
+            for (int dx = -ring; dx <= ring; dx++) {
+                for (int dz = -ring; dz <= ring; dz++) {
+                    if (ring > 0 && Math.abs(dx) != ring && Math.abs(dz) != ring) continue;
+                    if (ring > 1 && System.nanoTime() >= deadlineNs && !visibleLogs.isEmpty()) break ringLoop;
+                    var chunk = client.level.getChunkSource().getChunkNow(pcx + dx, pcz + dz);
+                    if (chunk == null) continue;
+                    chunk.findBlocks(state -> state.is(BlockTags.LOGS), (block, state) -> {
+                        if (horizontalDistanceSq(pos, block) <= radiusSq) {
+                            String id = BuiltInRegistries.BLOCK.getKey(state.getBlock()).toString();
+                            visibleLogs.computeIfAbsent(id, k -> new ArrayList<>()).add(block.immutable());
+                        }
+                    });
+                }
             }
         }
         Map<String, Double> distances = new HashMap<>();
+        long approachDeadlineNs = System.nanoTime() + AVAILABLE_SOURCES_BUDGET_NS;
+        int approachChecks = 0;
         for (var entry : visibleLogs.entrySet()) {
             var logs = entry.getValue();
             logs.sort(Comparator.comparingDouble(pos::distSqr));
             for (BlockPos log : logs) {
                 if (rejectedLogs.containsKey(log)) continue;
                 if (!permittedResource(log)) { rejectLog(log, 400); continue; }
+                if (approachChecks > 0 && !distances.isEmpty() && System.nanoTime() >= approachDeadlineNs) break;
+                approachChecks++;
                 if (world.miningHit(log) == null && !hasLogApproach(pos, log)) {
                     rejectLog(log, 60);
                     continue;
@@ -1672,19 +1732,28 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
             // A loaded log beyond the harvest radius may guide exploration only.
             // Replan and validate the resource again after reaching a new chunk.
             int halo = radius + 16;
-            for (int x = SectionPos.blockToSectionCoord(pos.getX()-halo); x <= SectionPos.blockToSectionCoord(pos.getX()+halo); x++) {
-                for (int z = SectionPos.blockToSectionCoord(pos.getZ()-halo); z <= SectionPos.blockToSectionCoord(pos.getZ()+halo); z++) {
-                    if (Math.abs(x*16 + 8 - pos.getX()) + 8 <= radius * .7
-                            && Math.abs(z*16 + 8 - pos.getZ()) + 8 <= radius * .7) continue;
-                    var chunk = client.level.getChunkSource().getChunkNow(x, z);
-                    if (chunk == null) continue;
-                    chunk.findBlocks(state -> state.is(BlockTags.LOGS), (block, state) -> {
-                        double d = horizontalDistanceSq(pos, block);
-                        if (d <= radius*radius || d > halo*halo || rejectedLogs.containsKey(block)
-                                || (woodFrontier != null && d >= horizontalDistanceSq(pos, woodFrontier))) return;
-                        if (!permittedResource(block)) { rejectLog(block,400); return; }
-                        woodFrontier = block.immutable();
-                    });
+            int haloSq = halo * halo;
+            int haloRing = (halo + 15) / 16;
+            long haloDeadlineNs = System.nanoTime() + AVAILABLE_SOURCES_BUDGET_NS;
+            haloLoop:
+            for (int ring = Math.max(1, maxRing - 1); ring <= haloRing; ring++) {
+                for (int dx = -ring; dx <= ring; dx++) {
+                    for (int dz = -ring; dz <= ring; dz++) {
+                        if (Math.abs(dx) != ring && Math.abs(dz) != ring) continue;
+                        if (woodFrontier != null && System.nanoTime() >= haloDeadlineNs) break haloLoop;
+                        int cx = pcx + dx, cz = pcz + dz;
+                        if (Math.abs(cx * 16 + 8 - pos.getX()) + 8 <= radius * .7
+                                && Math.abs(cz * 16 + 8 - pos.getZ()) + 8 <= radius * .7) continue;
+                        var chunk = client.level.getChunkSource().getChunkNow(cx, cz);
+                        if (chunk == null) continue;
+                        chunk.findBlocks(state -> state.is(BlockTags.LOGS), (block, state) -> {
+                            double d = horizontalDistanceSq(pos, block);
+                            if (d <= radiusSq || d > haloSq || rejectedLogs.containsKey(block)
+                                    || (woodFrontier != null && d >= horizontalDistanceSq(pos, woodFrontier))) return;
+                            if (!permittedResource(block)) { rejectLog(block, 400); return; }
+                            woodFrontier = block.immutable();
+                        });
+                    }
                 }
             }
         }
@@ -3560,6 +3629,28 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
                 stopBreaking();
                 return routeTable(approachCellsFor(reclaimTableTarget), null, tick);
             }
+            // Verify a dry pickup stance exists before breaking so the dropped table is not stranded.
+            boolean dryPickupReady = PickupTerrain.dryStandable(client, toPoint(reclaimTableTarget));
+            if (!dryPickupReady) {
+                for (Direction d : Direction.Plane.HORIZONTAL) {
+                    if (PickupTerrain.dryStandable(client, toPoint(reclaimTableTarget.relative(d)))) {
+                        dryPickupReady = true;
+                        break;
+                    }
+                }
+            }
+            if (!dryPickupReady) {
+                return finishPacking("NO_DRY_PICKUP_STANCE");
+            }
+            // Step closer before breaking if table is at the far edge of reach so pickup is immediate.
+            if (!tableWasRouted && !breaking && reclaimTableTarget.distSqr(client.player.blockPosition()) > 9) {
+                var closeStances = approachCellsFor(reclaimTableTarget).stream()
+                        .filter(pt -> blockPos(pt).distSqr(reclaimTableTarget) <= 4)
+                        .toList();
+                if (!closeStances.isEmpty()) {
+                    return routeTable(closeStances, null, tick);
+                }
+            }
             if (stepOwner == null || !stepOwner.equals(tokenSupplier.get()) || !world.miningAllowed(reclaimTableTarget)
                     || protection.inspectHarvestTarget(reclaimTableTarget,
                             configSupplier.get().protectStructures()).protectedCell()
@@ -3930,13 +4021,28 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         }
         int rankLimit = Math.min(oreCandidates.size(), 32);
         Map<BlockPos, CostBreakdown> costCache = new HashMap<>(rankLimit * 2);
-        oreCandidates.subList(0, rankLimit).sort(Comparator.comparingDouble(pos -> {
-            if (blockCooldowns.isOnCooldown(pos, tick)) return 1_000_000.0 + player.distSqr(pos);
-            double base = costCache.computeIfAbsent(pos, p -> evaluateBlockCost(p, source, false, tick)).total();
-            if (isWaterAdjacent(pos)) base += 80.0;
-            return combinedTargetScore(base, pos, returnAnchor)
-                    + (crossesChase(player, pos, danger) ? 160 : 0);
-        }));
+        long costDeadlineNs = System.nanoTime() + SELECT_CANDIDATE_BUDGET_NS;
+        int scored = 0;
+        for (int i = 0; i < rankLimit; i++) {
+            BlockPos cand = oreCandidates.get(i);
+            if (blockCooldowns.isOnCooldown(cand, tick)) continue;
+            if (scored >= 8 && System.nanoTime() >= costDeadlineNs) {
+                rankLimit = i;
+                break;
+            }
+            costCache.put(cand, evaluateBlockCost(cand, source, false, tick));
+            scored++;
+        }
+        if (rankLimit > 1) {
+            oreCandidates.subList(0, rankLimit).sort(Comparator.comparingDouble(pos -> {
+                if (blockCooldowns.isOnCooldown(pos, tick)) return 1_000_000.0 + player.distSqr(pos);
+                var cached = costCache.get(pos);
+                double base = cached != null ? cached.total() : Math.sqrt(player.distSqr(pos));
+                if (isWaterAdjacent(pos)) base += 80.0;
+                return combinedTargetScore(base, pos, returnAnchor)
+                        + (crossesChase(player, pos, danger) ? 160 : 0);
+            }));
+        }
         var goals = new java.util.LinkedHashSet<Point>();
         var ores = new ArrayList<BlockPos>();
         List<CandidateEval> diag = Flight.enabled() ? new ArrayList<>() : null;

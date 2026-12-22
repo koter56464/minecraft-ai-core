@@ -45,6 +45,16 @@ record TravelLook(float yaw, float pitch) {
     }
 
     private static float turn(double degrees, double limit) {
-        return Math.abs(degrees) < 2 ? 0 : (float) Math.clamp((Math.abs(degrees) > 40 ? .4 : .22) * degrees, -limit, limit);
+        double abs = Math.abs(degrees);
+        if (abs < 2.0) return 0f;
+        double gain;
+        if (abs <= 24.0) {
+            gain = 0.16;
+        } else if (abs <= 60.0) {
+            gain = 0.16 + (abs - 24.0) * (0.12 / 36.0);
+        } else {
+            gain = 0.35;
+        }
+        return (float) Math.clamp(gain * degrees, -limit, limit);
     }
 }

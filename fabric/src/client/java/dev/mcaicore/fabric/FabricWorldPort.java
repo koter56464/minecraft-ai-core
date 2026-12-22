@@ -154,6 +154,8 @@ public final class FabricWorldPort implements GuardPort {
     private BooleanSupplier acquireGuardRouteScope = () -> false;
     private Predicate<Boolean> acquireGuardRouteScopeWithSwim = allowSwim -> acquireGuardRouteScope.getAsBoolean();
     private ClientWorldProtection protection;
+    private Predicate<BlockPos> unfinishedMiningCell = p -> false;
+    private Consumer<String> guardBlockSpendListener = id -> { };
     private int inWaterTicks;
     private InteractionHand shieldHand;
     private LocalPlayer shieldUser;
@@ -196,6 +198,14 @@ public final class FabricWorldPort implements GuardPort {
 
     void configureProtection(ClientWorldProtection protection) {
         this.protection = protection;
+    }
+
+    void configureUnfinishedMiningCheck(Predicate<BlockPos> check) {
+        this.unfinishedMiningCell = check != null ? check : p -> false;
+    }
+
+    void configureGuardBlockSpendListener(Consumer<String> listener) {
+        this.guardBlockSpendListener = listener != null ? listener : id -> { };
     }
 
     /** Called on disconnect and every level transition, even when reusing CoreEngine. */
@@ -2269,14 +2279,23 @@ public final class FabricWorldPort implements GuardPort {
                 && denied != null && !denied.test(target) && !denied.test(support);
     }
 
+    static boolean canPlaceGuardAtCell(boolean mayBuild, boolean protectedCell, boolean unfinishedMining,
+                                       boolean replaceable, boolean entityFree, boolean hasSupport) {
+        return mayBuild && !protectedCell && !unfinishedMining && replaceable && entityFree && hasSupport;
+    }
+
     private boolean canPlaceGuardBlockAt(BlockPos pos) {
-        if (client.player == null || client.level == null || client.gameMode == null
-                || !client.player.mayBuild() || isProtectedForGuardPlace(pos)) return false;
-        if (!client.level.getBlockState(pos).canBeReplaced()) return false;
+        if (client.player == null || client.level == null || client.gameMode == null) return false;
+        boolean mayBuild = client.player.mayBuild();
+        boolean protectedCell = isProtectedForGuardPlace(pos);
+        boolean unfinishedMining = unfinishedMiningCell.test(pos);
+        if (!mayBuild || protectedCell || unfinishedMining) return false;
+        boolean replaceable = client.level.getBlockState(pos).canBeReplaced();
         var box = new AABB(pos);
-        if (client.player.getBoundingBox().intersects(box)
-                || !client.level.getEntities(client.player, box, e -> e instanceof LivingEntity).isEmpty()) return false;
-        return findSupportFaceForPlace(pos) != null;
+        boolean entityFree = !client.player.getBoundingBox().intersects(box)
+                && client.level.getEntities(client.player, box, e -> e instanceof LivingEntity).isEmpty();
+        return canPlaceGuardAtCell(mayBuild, protectedCell, unfinishedMining, replaceable, entityFree,
+                findSupportFaceForPlace(pos) != null);
     }
 
     private BlockHitResult findSupportFaceForPlace(BlockPos target) {
@@ -2314,6 +2333,7 @@ public final class FabricWorldPort implements GuardPort {
             // consumesAction also covers interactions with an existing block.
             // Treat a predicted placement only as a reason to reobserve LOS next tick.
             if (!client.level.getBlockState(target).is(expected)) return false;
+            guardBlockSpendListener.accept(ClientCraftingExecutor.itemIdOf(new ItemStack(expected.asItem())));
             traceThreat("tactical_place", target.toShortString());
             return true;
         }

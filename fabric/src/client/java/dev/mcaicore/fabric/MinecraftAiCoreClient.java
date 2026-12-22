@@ -442,6 +442,8 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
         c4Game.configureProtection(worldProtection, () -> config);
         universalGoalExec = new UniversalGoalExecution(client, baritone, navigation, world, worldProtection,
                 worldKnowledge, engine::currentToken, () -> config, LOG);
+        world.configureUnfinishedMiningCheck(universalGoalExec::isUnfinishedMiningCell);
+        world.configureGuardBlockSpendListener(universalGoalExec::noteGuardBlockSpent);
         universalGoal = new UniversalGoalMission(engine, universalGoalExec, notice -> {
             LOG.warn("MCAICORE goal_notice {}", notice);
             sendClientChat(client, "MCAICORE goal: " + notice);

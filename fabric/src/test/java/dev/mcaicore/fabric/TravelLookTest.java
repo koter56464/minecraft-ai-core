@@ -29,6 +29,9 @@ class TravelLookTest {
         assertTrue(look.yaw() > 179 && look.yaw() < 182);
         assertEquals(52, look.pitch());
         assertEquals(16, Math.abs(TravelLook.sample(path, 0, .5, 0, .5, 0, 0).yaw()));
+        // Moderate 22-degree bend stays below 5 deg/tick (smooth visual sweep, no jerky snap).
+        var gentle = TravelLook.sample(path, 0, .5, 0, .5, 158, 0);
+        assertTrue(Math.abs(gentle.yaw() - 158) > 2.0 && Math.abs(gentle.yaw() - 158) < 5.0);
     }
 
     @Test void looksUpStairsButDoesNotCutCornerOrTurnAfterArrival() {
