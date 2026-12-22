@@ -140,6 +140,22 @@ final class GatherDrops {
         }
     }
 
+    // Give up only the route. Keep the UUID link for an eventual genuine
+    // take and charge the existing per-batch replacement allowance.
+    boolean retireChasedLogs(BlockPos feet, Predicate<BlockPos> crossesChase,
+                             java.util.function.BooleanSupplier hasLocalTree) {
+        if (hasUnsafeDrops() || pendingDrops.isEmpty()) return false;
+        boolean threatened = false;
+        for (var link : pendingDrops.values()) {
+            if (link.recoveryOutstanding() || link.preexisting > 0
+                    || PickupTerrain.horizontalDistanceSq(feet, link.origin) < 16 * 16) return false;
+            threatened |= crossesChase.test(link.origin);
+        }
+        if (!threatened || !hasLocalTree.getAsBoolean()) return false;
+        for (var link : pendingDrops.values()) abandon(link, link.origin);
+        return true;
+    }
+
     boolean hasUnsafeDrops() {
         return !unsafeDrops.isEmpty();
     }

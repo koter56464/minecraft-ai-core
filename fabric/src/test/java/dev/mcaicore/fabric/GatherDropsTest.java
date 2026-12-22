@@ -9,6 +9,31 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 final class GatherDropsTest {
+    @Test void onlyDistantChasedWoodWithAnAlternativeMayYieldAndNeverCountsAsATake() {
+        var id = UUID.randomUUID();
+        queue.mining(block, 0);
+        queue.observe(id, center, 1, 0, true);
+        var far = block.east(24);
+        assertFalse(queue.retireChasedLogs(block.east(3), p -> true, () -> true));
+        assertFalse(queue.retireChasedLogs(far, p -> false, () -> true));
+        assertFalse(queue.retireChasedLogs(far, p -> true, () -> false));
+        assertFalse(queue.pendingDrops.get(id).abandonedUnsafe);
+        assertTrue(queue.retireChasedLogs(far, p -> true, () -> true));
+        assertTrue(queue.pendingDrops.get(id).abandonedUnsafe);
+        assertFalse(queue.retireChasedLogs(far, p -> true, () -> true));
+        assertNull(queue.take(UUID.randomUUID(), 1, 1));
+        assertEquals(new GatherDrops.Receipt(block, 1), queue.take(id, 1, 1));
+        assertNull(queue.take(id, 1, 1));
+    }
+
+    @Test void neverAbandonAnOwnedRecoveryLandingForAnotherTree() {
+        var id = UUID.randomUUID();
+        queue.mining(block, 0);
+        queue.observe(id, center, 1, 0, true);
+        queue.pendingDrops.get(id).recoveringAt(block.below());
+        assertFalse(queue.retireChasedLogs(block.east(24), p -> true, () -> true));
+        assertTrue(queue.reservedForPickup(block.below()));
+    }
     @Test void visibleRetiredDropKeepsItsOwnTakeLinkWithoutRevivingExpiredEvidence() {
         var id = UUID.randomUUID();
         queue.mining(block, 0);

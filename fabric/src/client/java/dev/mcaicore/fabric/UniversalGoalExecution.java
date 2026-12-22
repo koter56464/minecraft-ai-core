@@ -1894,8 +1894,9 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
             if (gatherSource != null && recentDanger != null
                     && (gatherSource.isTreeLog()
                         || (targetBlock != null && crossesChase(client.player.blockPosition(), targetBlock, recentDanger)))
-                    && drops.pendingDrops.isEmpty() && pendingGatherPickups.isEmpty()
-                    && activeDescentPlan == null && !nativeNav.isActive() && !breaking) {
+                    && pendingGatherPickups.isEmpty()
+                    && activeDescentPlan == null && !nativeNav.isActive() && !breaking
+                    && (drops.pendingDrops.isEmpty() || replaceChasedTree(recentDanger, tick))) {
                 targetBlock = null;
                 originAnchor = client.player.blockPosition().immutable();
                 failedLocalRoutes = failedGatherApproaches = 0;
@@ -1924,6 +1925,34 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
             case ENSURE_FURNACE -> tickEnsureWorkstation(Blocks.FURNACE, RecipeCatalog.FURNACE, tick);
             case SMELT -> tickSmelt(step, tick);
         };
+    }
+
+    private boolean replaceChasedTree(BlockPos danger, long tick) {
+        if (!gatherSource.isTreeLog() || rejoiningStep() || !world.recentPack()
+                || excavationLanding != null || originCatchPos != null || scaffoldSpend != null
+                || !client.player.onGround() || client.player.isInWater()) return false;
+        var feet = client.player.blockPosition();
+        for (var id : drops.pendingDrops.keySet()) {
+            if (client.level.getEntity(id) instanceof ItemEntity item && item.isAlive()
+                    && item.distanceToSqr(client.player) < 16 * 16) return false;
+        }
+        boolean retired = drops.retireChasedLogs(feet, p -> crossesChase(feet, p, danger), () -> {
+            // Read-only hint. A fresh scan still owns selection and authorization.
+            for (var raw : BlockPos.withinManhattan(feet, 5)) {
+                if (!isLoaded(raw) || !matchesGatherBlock(raw, gatherSource)) continue;
+                var p = raw.immutable();
+                if (p.distSqr(danger) < 81 || crossesChase(feet, p, danger)
+                        || !ExecutionBounds.possibleContact(world.recordedHome(), p)
+                        || blockCooldowns.isOnCooldown(p, tick) || !permittedResource(p)) continue;
+                if (world.miningHit(p) != null || hasLogApproach(feet, p)) return true;
+            }
+            return false;
+        });
+        if (retired) {
+            log.info("MCAICORE gather_retire_chased_tree pending={}", drops.pendingDrops.size());
+            lastStepFooting = null;
+        }
+        return retired;
     }
 
     private boolean safeRejoin(BlockPos home, BlockPos cell) {
