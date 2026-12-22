@@ -30,6 +30,8 @@ public final class NaturalDiamondPickaxeGameTest implements FabricClientGameTest
 
     static void run(ClientGameTestContext context, long seed, boolean ordinary, boolean observeLate,
                     MobTrialGameTest trial) {
+        var difficulty = trial != null && Boolean.getBoolean("mcaicore.trial.hard")
+                ? Difficulty.HARD : Difficulty.NORMAL;
         var core = GameplayTestSupport.core();
         var log = LoggerFactory.getLogger(NaturalDiamondPickaxeGameTest.class);
         try (var world = context.worldBuilder().setUseConsistentSettings(!ordinary).adjustSettings(settings -> {
@@ -38,7 +40,7 @@ public final class NaturalDiamondPickaxeGameTest implements FabricClientGameTest
                     .findFirst().orElseThrow());
             settings.setSeed(Long.toString(seed));
             settings.setGameMode(WorldCreationUiState.SelectedGameMode.SURVIVAL);
-            settings.setDifficulty(Difficulty.NORMAL);
+            settings.setDifficulty(difficulty);
             settings.setBonusChest(false);
         }).create()) {
             GameplayTestSupport.ready(context, world, core);
@@ -59,7 +61,7 @@ public final class NaturalDiamondPickaxeGameTest implements FabricClientGameTest
                         p.getInventory().isEmpty(), options.generateBonusChest(), options.generateStructures(),
                         time, weather, mobs, rules.get(GameRules.RESPAWN_RADIUS));
                 return p.getInventory().isEmpty() && p.gameMode() == GameType.SURVIVAL
-                        && s.getWorldData().getDifficulty() == Difficulty.NORMAL && s.overworld().getSeed() == seed
+                        && s.getWorldData().getDifficulty() == difficulty && s.overworld().getSeed() == seed
                         && !options.generateBonusChest() && options.generateStructures() == ordinary
                         && time == ordinary && weather == ordinary && mobs == ordinary;
             })) {
