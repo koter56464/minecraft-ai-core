@@ -248,6 +248,7 @@ public final class FabricWorldPort implements GuardPort {
     private void clearLifeReferences() {
         releaseBackstep();
         contact.clear();
+        clearRetreatFailures();
         releaseWaterJump();
         dryTrail.clear();
         nextHostileRetreatProbe = 0;
@@ -1169,13 +1170,17 @@ public final class FabricWorldPort implements GuardPort {
         hostileRouteBestThreatDistSq = 0.0;
         hostileRouteStartHealth = Float.MAX_VALUE;
         if (!hasHostileThreat()) {
-            failedHostileRetreats.clear();
-            failedFirstSteps.clear();
-            failedEscapeSectors.clear();
-            failedSectorOrigin = null;
+            clearRetreatFailures();
             blastCoverAttempts = 0;
             blastCoverWindowStart = 0;
         }
+    }
+
+    private void clearRetreatFailures() {
+        failedHostileRetreats.clear();
+        failedFirstSteps.clear();
+        failedEscapeSectors.clear();
+        failedSectorOrigin = null;
     }
 
     static boolean preferScreenedCoverOverDistantHome(double homeDistSq, int verticalGapToHome,
@@ -1321,7 +1326,7 @@ public final class FabricWorldPort implements GuardPort {
         }
         long until = now + cooldownTicks;
         if (firstStep != null) {
-            failedFirstSteps.put(firstStep.immutable(), until);
+            failedFirstSteps.merge(firstStep.immutable(), until, Math::max);
             if (failedFirstSteps.size() > 24) {
                 failedFirstSteps.entrySet().removeIf(e -> e.getValue() <= now);
                 while (failedFirstSteps.size() > 24) {
@@ -1329,11 +1334,11 @@ public final class FabricWorldPort implements GuardPort {
                 }
             }
             int stepSec = headingSector(firstStep.getX() - origin.getX(), firstStep.getZ() - origin.getZ());
-            if (stepSec >= 0) failedEscapeSectors.put(stepSec, until);
+            if (stepSec >= 0) failedEscapeSectors.merge(stepSec, until, Math::max);
         }
         if (destination != null) {
             int destSec = headingSector(destination.getX() - origin.getX(), destination.getZ() - origin.getZ());
-            if (destSec >= 0) failedEscapeSectors.put(destSec, until);
+            if (destSec >= 0) failedEscapeSectors.merge(destSec, until, Math::max);
         }
     }
 
@@ -1402,7 +1407,7 @@ public final class FabricWorldPort implements GuardPort {
 
     private void recordFailedHostileRetreat(BlockPos pos, long now, long cooldownTicks) {
         if (pos == null) return;
-        failedHostileRetreats.put(pos.immutable(), now + cooldownTicks);
+        failedHostileRetreats.merge(pos.immutable(), now + cooldownTicks, Math::max);
         if (failedHostileRetreats.size() > 32) {
             failedHostileRetreats.entrySet().removeIf(e -> e.getValue() <= now);
             while (failedHostileRetreats.size() > 32) {
@@ -1580,6 +1585,10 @@ public final class FabricWorldPort implements GuardPort {
 
     private boolean counterStrike(long now, boolean wet, boolean pair) {
         if (melee == null || client.player.isUsingItem() || now < nextCounter || blastRoute) return false;
+        // Don't cancel a live escape for a weak counter. The route checks below
+        // still run; if pinned, corneredTarget can strike after the route fails.
+        if (!wet && guardRouteIssued && RetreatOpening.preserveEscape(
+                client.player.getHealth(), melee.estimatedWeaponDamage())) return false;
         HostileObservation nearest = null;
         for (var m : threats.observations()) {
             if (!m.hasLineOfSight() || m.creeper() || m.distanceSq() > 16) continue;
@@ -1850,9 +1859,13 @@ public final class FabricWorldPort implements GuardPort {
                 return;
             }
             if (!urgent && !approachingBlast) contact.failed(now);
-            recordFailedHostileRetreat(guardRouteDestination, now, unsafe ? 40L : 120L);
+            // An unsafe first edge is stronger evidence than a moving target.
+            // Keep it across multiple probe cycles while pinned in the same place.
+            long cooldown = RetreatOpening.cooldown(unsafe, unsafeFirstStep != null, contact.stalled(now));
+            recordFailedHostileRetreat(guardRouteDestination, now, cooldown);
             if (unsafeFirstStep != null) {
-                recordFailedFirstStep(player.blockPosition(), unsafeFirstStep, guardRouteDestination, now, 45L);
+                recordFailedFirstStep(player.blockPosition(), unsafeFirstStep, guardRouteDestination, now, cooldown);
+                traceThreat("reject", "unsafe_opening " + unsafeFirstStep.toShortString() + " cooldown=" + cooldown);
             }
             traceThreat("route", unsafe ? "threat_changed" : waterStuckNow ? "water_stuck" : late ? "deadline"
                     : takingExposedDamage ? "exposed_damage" : stalled ? "stalled" : "failed");
@@ -1925,6 +1938,19 @@ public final class FabricWorldPort implements GuardPort {
                                     && acceptableRetreat(p, p.equals(home) ? "home" : "remembered"));
                 }
                 if (escape == null && !preferCover) escape = findHostileEscape(player.blockPosition(), now, false);
+                if (escape == null && player.onGround() && contact.stalled(now)
+                        && hasVisibleCloseThreat() && !approachingBlast && !urgent) {
+                    var origin = player.blockPosition();
+                    // The sparse scan can miss a dry landing around a bend.
+                    // Publish only the final verified anchor. Baritone chooses the
+                    // actual path, whose next step is still checked every tick.
+                    escape = RetreatOpening.find(origin, threats,
+                            p -> !isFirstStepCooledDown(p, now) && !isEscapeSectorCooledDown(origin, p, now),
+                            this::dryRetreatStep,
+                            p -> !isRetreatCooledDown(p, now) && !isEscapeSectorCooledDown(origin, p, now)
+                                    && safeFromThreats(p) && isHomeCandidate(p));
+                    if (escape != null) traceThreat("route", "alternate " + escape.toShortString());
+                }
             }
             if (escape != null && startHostileRoute(escape, false)) return;
             traceThreat("reject", "no_verified_route");
@@ -2494,6 +2520,16 @@ public final class FabricWorldPort implements GuardPort {
 
     private double openingGain(BlockPos cell) {
         return threats.openingGain(client.player.getX(), client.player.getZ(), cell.getX() + .5, cell.getZ() + .5);
+    }
+
+    private boolean dryRetreatStep(BlockPos from, BlockPos to) {
+        if (!ExecutionBounds.contains(home, to) || !isChunkLoaded(to)
+                || validateHomeGround(to, true) != null || !isClearAnchorSpace(to)
+                || !isClearAnchorSpace(to.above())
+                || ClientWorldProtection.isPortalBlock(client.level.getBlockState(to))
+                || ClientWorldProtection.isPortalBlock(client.level.getBlockState(to.above()))) return false;
+        if (to.getY() == from.getY()) return true;
+        return isClearAnchorSpace((to.getY() > from.getY() ? from : to).above(2));
     }
 
     private BlockPos findHostileEscape(BlockPos player, long now, boolean requireScreened) {
