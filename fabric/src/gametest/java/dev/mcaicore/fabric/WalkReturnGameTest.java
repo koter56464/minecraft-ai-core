@@ -44,8 +44,10 @@ public final class WalkReturnGameTest implements FabricClientGameTest {
                         || core.universalGoal().state().phase() == UniversalGoalMission.Phase.FAILED, 100);
                 long begin = ctx.computeOnClient(c -> core.taskSnapshot().activeWorldTick());
                 long[] first = {-1};
+                float[] minHealth = {ctx.computeOnClient(c -> c.player.getHealth())};
                 ctx.waitFor(c -> {
                     long t = core.taskSnapshot().activeWorldTick() - begin;
+                    minHealth[0] = Math.min(minHealth[0], c.player.getHealth());
                     video.sample(c, t);
                     if (first[0] < 0 && c.player.getInventory().countItem(Items.OAK_LOG) > 0) first[0] = t;
                     return !core.universalGoal().active();
@@ -59,7 +61,8 @@ public final class WalkReturnGameTest implements FabricClientGameTest {
                             && p.getInventory().countItem(Items.OAK_LOG) >= 1;
                 });
                 System.out.println("WALK_RESULT seed=" + seed + " start=" + start + " home=" + home
-                        + " first=" + first[0] + " elapsed=" + elapsed + " delivered=" + delivered);
+                        + " first=" + first[0] + " elapsed=" + elapsed + " delivered=" + delivered + " minHp=" + minHealth[0]);
+                if (minHealth[0] < 20) throw new AssertionError("Injured during walk: " + minHealth[0]);
                 if (!delivered || first[0] < 0 || state.phase() != UniversalGoalMission.Phase.SUCCEEDED)
                     throw new AssertionError("Walk failed " + state);
             }

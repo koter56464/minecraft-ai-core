@@ -320,6 +320,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         return safe && touching && actual.getY() == expected.getY() && actual.distManhattan(expected) == 1;
     }
     private BlockPos canopyRelay;
+    private BlockPos blockedExitStance;
     private BlockPos lowestLeaf;
     private final Set<BlockPos> triedLeaves = new HashSet<>();
     private BlockPos excavationLanding;
@@ -776,7 +777,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         canopyRelay = lowestLeaf = null;
         BlockPos candidate = findInitialHome(player);
         if (candidate == null && lowestLeaf != null && client.player.onGround() && !world.hasHostileThreat()
-                && naturalSupport(player) && naturalSupport(lowestLeaf)) {
+                && naturalSupport(player) && naturalSupport(lowestLeaf) && supportedRelay(lowestLeaf)) {
             candidate = canopyRelay = lowestLeaf;
             log.info("MCAICORE canopy_relay from={} to={}", player, candidate);
         }
@@ -804,7 +805,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
             candidate = lowerCanopyStep(player, rejectedHomeCells,
                     p -> homeTravelAllowed(p) && homeTransitClear(p),
                     p -> homeTravelAllowed(p) && client.level.getFluidState(p).isEmpty()
-                            && client.level.getBlockState(p).is(BlockTags.LEAVES)
+                            && supportedRelay(p.above()) && client.level.getBlockState(p).is(BlockTags.LEAVES)
                             && client.level.getBlockState(p).isCollisionShapeFullBlock(client.level, p)
                             && !client.level.getBlockState(p).getValueOrElse(
                             net.minecraft.world.level.block.LeavesBlock.PERSISTENT, true)
@@ -814,15 +815,40 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         if (candidate == null && leafCuts < 16 && !world.hasHostileThreat()
                 && client.player.onGround() && isLoaded(player)
                 && client.level.getBlockState(player.below()).is(BlockTags.LEAVES)) {
-            for (var dir : Direction.Plane.HORIZONTAL) {
+            // Examine the walk out of the landing before picking a direction.
+            // This changes only the order of the already permitted steps.
+            var exit = preferredCanopyExit(player, this::naturalLeaf, this::supportedRelay, this::dryWalkOut);
+            List<Direction> directions = new ArrayList<>(4);
+            if (exit != null) directions.add(exit);
+            for (var dir : Direction.Plane.HORIZONTAL) if (dir != exit) directions.add(dir);
+            for (var dir : directions) {
                 var cell = nextPrune(player.relative(dir).below(), this::naturalLeaf,
                         p -> homeTravelAllowed(p) && homeTransitClear(p));
-                if (cell == null || triedLeaves.contains(cell) || !cutCanopyStep(player, cell)) continue;
+                if (cell == null || triedLeaves.contains(cell)) continue;
+                if (dir == exit && client.player.getBoundingBox().move(0, -.05, 0)
+                        .intersects(new net.minecraft.world.phys.AABB(cell))) {
+                    // Do not remove any part of our footing. If another step
+                    // dead-ends we can approach this stance from a different side.
+                    blockedExitStance = player.immutable();
+                    continue;
+                }
+                if (!cutCanopyStep(player, cell)) continue;
                 triedLeaves.add(cell);
                 leafCuts++;
                 leafStarted = tick;
                 leafCut = cell;
                 return StepTickResult.RUNNING;
+            }
+        }
+        if (candidate == null && blockedExitStance != null && !player.equals(blockedExitStance)) {
+            var retry = blockedExitStance;
+            blockedExitStance = null;
+            if (canReapproach(player, retry) && client.player.onGround() && !world.hasHostileThreat()
+                    && naturalSupport(player) && naturalSupport(retry) && supportedRelay(retry)
+                    && homeTravelAllowed(player.above(2)) && homeTransitClear(player.above(2))
+                    && preferredCanopyExit(retry, this::naturalLeaf, this::supportedRelay, this::dryWalkOut) != null) {
+                candidate = canopyRelay = retry;
+                log.info("MCAICORE canopy_reapproach from={} to={}", player, retry);
             }
         }
         if (candidate == null) {
@@ -847,6 +873,62 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
             homeDestination = null;
         }
         return StepTickResult.RUNNING;
+    }
+
+    // Baritone can finish a descending step with enough momentum to
+    // overshoot the center. Never use a lone leaf above a drop as a stop.
+    static boolean supportedRelay(BlockPos feet, java.util.function.Predicate<BlockPos> solid) {
+        for (int dx = -1; dx <= 1; dx++) for (int dz = -1; dz <= 1; dz++) {
+            if (dx == 0 && dz == 0) continue;
+            var side = feet.offset(dx, 0, dz);
+            boolean supported = false;
+            for (int drop = 0; drop <= BaritoneSettingsScope.MAX_FALL_HEIGHT_NO_WATER_LIMIT; drop++) {
+                if (solid.test(side.below(drop + 1))) {
+                    supported = true;
+                    break;
+                }
+            }
+            if (!supported) return false;
+        }
+        return true;
+    }
+
+    private boolean supportedRelay(BlockPos feet) {
+        return supportedRelay(feet, cell -> {
+            if (!isLoaded(cell)) return false;
+            var state = client.level.getBlockState(cell);
+            return state.getFluidState().isEmpty() && !PickupTerrain.hazard(state)
+                    && state.isCollisionShapeFullBlock(client.level, cell);
+        });
+    }
+
+    static boolean canReapproach(BlockPos feet, BlockPos previous) {
+        return previous.getY() == feet.getY() + 1 && previous.below().distManhattan(feet) == 1;
+    }
+
+    static Direction preferredCanopyExit(BlockPos start, java.util.function.Predicate<BlockPos> leaf,
+                                         java.util.function.Predicate<BlockPos> supported,
+                                         java.util.function.Predicate<BlockPos> walkOut) {
+        for (var dir : Direction.Plane.HORIZONTAL) {
+            var step = start.relative(dir).below();
+            if (leaf.test(step) && leaf.test(step.below()) && supported.test(step) && walkOut.test(step))
+                return dir;
+        }
+        return null;
+    }
+
+    private boolean dryWalkOut(BlockPos step) {
+        for (var side : Direction.Plane.HORIZONTAL) {
+            var next = step.relative(side);
+            if (!homeTravelAllowed(next.above()) || !homeTransitClear(next.above())) continue;
+            for (int drop = 0; drop <= BaritoneSettingsScope.MAX_FALL_HEIGHT_NO_WATER_LIMIT; drop++) {
+                var feet = next.below(drop);
+                if (!homeTravelAllowed(feet) || !homeTransitClear(feet) || !homeTravelAllowed(feet.below())) break;
+                if (!client.level.getBlockState(feet.below()).is(BlockTags.LEAVES)
+                        && standable(toPoint(feet)) && PickupTerrain.walkable(client, toPoint(feet))) return true;
+            }
+        }
+        return false;
     }
 
     static boolean preferLowerLeaf(BlockPos start, BlockPos current, BlockPos option) {
@@ -1122,7 +1204,8 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
                 if (!support.getFluidState().isEmpty() || !support.isCollisionShapeFullBlock(client.level, floor)
                         || !homeTransitClear(cell) || !homeTransitClear(cell.above())) return BlockPos.TraversalNodeStatus.SKIP;
                 if (preferLowerLeaf(start, lowestLeaf, cell) && !rejectedHomeCells.contains(cell)
-                        && !support.getValueOrElse(net.minecraft.world.level.block.LeavesBlock.PERSISTENT, true))
+                        && !support.getValueOrElse(net.minecraft.world.level.block.LeavesBlock.PERSISTENT, true)
+                        && supportedRelay(cell))
                     lowestLeaf = cell.immutable();
                 return BlockPos.TraversalNodeStatus.ACCEPT;
             }
@@ -2088,7 +2171,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
             returnAscent.reset();
             returnAscentStartY = Integer.MIN_VALUE;
             homeStarted = nextHomeProbe = -1;
-            lowestLeaf = canopyRelay = null;
+            lowestLeaf = canopyRelay = blockedExitStance = null;
             leafCut = null;
             leafCuts = edgeAttempts = 0;
             triedLeaves.clear();
@@ -5238,7 +5321,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         @Override
         public boolean isStandable(Point pos) {
             if (canopyRelay != null && homeDestination != null && world.recordedHome() == null
-                    && canopyRelay.equals(blockPos(pos))) return naturalSupport(canopyRelay);
+                    && canopyRelay.equals(blockPos(pos))) return naturalSupport(canopyRelay) && supportedRelay(canopyRelay);
             return surveyingHome ? surveyTransit(blockPos(pos)) : standable(pos);
         }
 

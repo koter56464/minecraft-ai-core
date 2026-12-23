@@ -5,6 +5,33 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 final class CanopyLandingTest {
+    @Test void reapproachOnlyFromAnAdjacentStepBelow() {
+        var p = BlockPos.ZERO;
+        assertTrue(UniversalGoalExecution.canReapproach(p, p.north().above()));
+        assertFalse(UniversalGoalExecution.canReapproach(p, p.north(2).above()));
+        assertFalse(UniversalGoalExecution.canReapproach(p, p.above()));
+        assertFalse(UniversalGoalExecution.canReapproach(p, p.north().above(2)));
+    }
+
+    @Test void preferAVisibleWalkOutOverADeadEndOrExposedStop() {
+        var p = BlockPos.ZERO;
+        var exit = p.east().below();
+        assertSame(net.minecraft.core.Direction.EAST,
+                UniversalGoalExecution.preferredCanopyExit(p, c -> true, c -> true, exit::equals));
+        assertNull(UniversalGoalExecution.preferredCanopyExit(p, c -> true, c -> !exit.equals(c), exit::equals));
+        assertNull(UniversalGoalExecution.preferredCanopyExit(p, c -> !exit.below().equals(c), c -> true, exit::equals));
+    }
+
+    @Test void noStoppingOnAThinLipOverAnUnboundedDrop() {
+        var feet = new BlockPos(-2, 70, -5);
+        assertTrue(UniversalGoalExecution.supportedRelay(feet, p -> p.getY() == 67));
+        assertFalse(UniversalGoalExecution.supportedRelay(feet, p -> p.equals(feet.below())));
+        assertFalse(UniversalGoalExecution.supportedRelay(feet,
+                p -> p.getY() == 69 && !p.equals(feet.north().below())));
+        assertTrue(UniversalGoalExecution.supportedRelay(feet, p -> p.getY() == 66));
+        assertFalse(UniversalGoalExecution.supportedRelay(feet, p -> p.getY() == 65));
+    }
+
     @Test void clearOnlyNaturalLeavesInTheVerifiedLandingColumn() {
         var base = BlockPos.ZERO;
         assertEquals(base.above(), UniversalGoalExecution.nextPrune(base, p -> true, p -> false));
