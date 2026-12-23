@@ -9,6 +9,25 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 class RetreatOpeningTest {
+    @Test void followsAHigherBendButNeverThroughContactOrAnUnverifiedExit() {
+        var second = new HostileObservation("minecraft:zombie", 16, false, false, true,
+                2, -3.5, 40, .5, false, 0);
+        var pack = new Snapshot(20, List.of(FRONT, second));
+        var exit = START.south(3).west(14).above(2);
+        java.util.function.BiPredicate<BlockPos, BlockPos> shelf = (from, to) ->
+                to.getX() == 0 && to.getZ() >= 1 && to.getZ() <= 3 && to.getY() == 41
+                || to.getX() < 0 && to.getZ() == 3 && to.getY() == 42;
+        assertNull(RetreatOpening.find(START, pack, p -> true, shelf, exit::equals));
+        assertEquals(exit, RetreatOpening.uphill(START, pack, p -> true, shelf, exit::equals));
+        assertNull(RetreatOpening.uphill(START, pack, p -> false, shelf, exit::equals));
+        assertNull(RetreatOpening.uphill(START, pack, p -> true, shelf, p -> false));
+        assertNull(RetreatOpening.uphill(START, CONTACT, p -> true, shelf, exit::equals));
+        var blocking = new HostileObservation("minecraft:husk", 25, false, false, true,
+                3, -3.5, 40, 3.5, false, 0);
+        assertNull(RetreatOpening.uphill(START, new Snapshot(20, List.of(FRONT, second, blocking)),
+                p -> true, shelf, exit::equals));
+    }
+
     private static final BlockPos START = new BlockPos(0, 40, 0);
     private static final HostileObservation FRONT = new HostileObservation(
             "minecraft:husk", 9, false, false, true, 1, .5, 40, -2.5, false, 0);

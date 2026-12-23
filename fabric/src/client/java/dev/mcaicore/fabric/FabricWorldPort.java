@@ -111,6 +111,8 @@ public final class FabricWorldPort implements GuardPort {
     private long nextLaneProbe;
     private long routeStarted;
     private final MovementWindow retreatMovement = new MovementWindow();
+    private final EscapeCourse escapeCourse = new EscapeCourse();
+    private long nextFootingProbe, nextUphillProbe;
     private boolean emergencyForward;
     private boolean emergencyJump;
     private boolean meleeBackstep;
@@ -119,6 +121,7 @@ public final class FabricWorldPort implements GuardPort {
     private boolean waterJump;
     private final ContactEpisode contact = new ContactEpisode();
     private long nextShoreProbe, counterUntil, nextCounter;
+    private long lastBankSwim = -1;
     private BlockPos shore;
     private int counterId = -1;
     private int defenseTarget = -1;
@@ -248,6 +251,9 @@ public final class FabricWorldPort implements GuardPort {
     private void clearLifeReferences() {
         releaseBackstep();
         contact.clear();
+        escapeCourse.clear();
+        nextFootingProbe = nextUphillProbe = 0;
+        lastBankSwim = -1;
         clearRetreatFailures();
         releaseWaterJump();
         dryTrail.clear();
@@ -572,6 +578,12 @@ public final class FabricWorldPort implements GuardPort {
             }
         }
         var verdict = threats.assess(player.getHealth());
+        boolean exposedToShooter = escapeCourse.exposed(threats);
+        boolean intercept = !verdict.imminentThreat() && !exposedToShooter
+                && !guardRouteIssued && plan.mode() != GuardMode.ACTIVE
+                && player.onGround() && !player.isInWater() && !player.isInLava() && !player.isOnFire()
+                && escapeCourse.intercept(previous, threats);
+        if (intercept) traceThreat("course", "pack_closing");
         boolean recentRearThreat = rearHitTick >= 0 && nowTick - rearHitTick <= 15
                 && threats.observations().stream().anyMatch(m -> m.entityId() == lastRearAttackerId
                         && m.distanceSq() <= 144.0);
@@ -598,10 +610,12 @@ public final class FabricWorldPort implements GuardPort {
         boolean completingRetreat = guardRouteIssued && retreatRouteActive && !blastRoute
                 && "HOSTILE_THREAT".equals(plan.reason()) && guardRouteDestination != null
                 && !reachedGuardRouteDestination() && hostileRouteBusy(threats.tick())
-                && retainRetreat(guardRouteDestination, home, sheltered, threats.tick() - routeStarted);
+                && (escapeCourse.needsLanding(threats.tick())
+                    || retainRetreat(guardRouteDestination, home, sheltered, threats.tick() - routeStarted));
         return new SurvivalGuard.Reading(safety, player.isOnFire(),
                 player.isEyeInFluid(FluidTags.WATER), player.getHealth(), criticalTool,
-                verdict.imminentThreat() || recentRearThreat || lingering || completingRetreat || blastMargin || pursuedByCreeper,
+                verdict.imminentThreat() || exposedToShooter || intercept || recentRearThreat
+                        || lingering || completingRetreat || blastMargin || pursuedByCreeper,
                 threats.escapeBudget() != Integer.MAX_VALUE || blastMargin, sheltered);
     }
 
@@ -687,6 +701,13 @@ public final class FabricWorldPort implements GuardPort {
                     && chasing.distanceToSqr(player) <= HostileThreatPolicy.Pursuit.RELEASE_SQ
                     && player.hasLineOfSight(chasing)) entities.add(chasing);
         }
+        int shooter = escapeCourse.shooter(now);
+        if (shooter >= 0 && entities.size() < Snapshot.CAPACITY) {
+            var known = client.level.getEntity(shooter);
+            if (known instanceof Enemy && known.isAlive() && !entities.contains(known)
+                    && known.distanceToSqr(player) <= EscapeCourse.RANGED_EXIT_SQ
+                    && player.hasLineOfSight(known)) entities.add(known);
+        }
         for (Entity entity : entities) {
             Creeper creeper = entity instanceof Creeper c ? c : null;
             boolean lit = creeper != null && (creeper.isIgnited() || creeper.getSwellDir() > 0);
@@ -694,6 +715,7 @@ public final class FabricWorldPort implements GuardPort {
             double distance = entity.distanceToSqr(player);
             observed.add(new HostileObservation(BuiltInRegistries.ENTITY_TYPE.getKey(entity.getType()).toString(),
                     distance, creeper != null, lit, distance <= (entity.getId() == pursuit.id() ? HostileThreatPolicy.Pursuit.RELEASE_SQ
+                            : shooter >= 0 && entity.getId() == shooter ? EscapeCourse.RANGED_EXIT_SQ
                             : HostileThreatPolicy.RANGED_RADIUS_SQ) && player.hasLineOfSight(entity),
                     entity.getId(), entity.getX(), entity.getY(), entity.getZ(),
                     creeper != null && creeper.isPowered(), budget));
@@ -715,7 +737,9 @@ public final class FabricWorldPort implements GuardPort {
     private boolean reachedGuardRouteDestination() {
         return client.player != null && guardRouteDestination != null
                 && retreatArrival(client.player.blockPosition(), guardRouteDestination,
-                        plan.mode() == GuardMode.ACTIVE && "LOW_HEALTH".equals(plan.reason()));
+                        plan.mode() == GuardMode.ACTIVE && ("LOW_HEALTH".equals(plan.reason())
+                                || ("HOSTILE_THREAT".equals(plan.reason()) && !blastRoute
+                                    && escapeCourse.needsLanding(threats.tick()))));
     }
 
     static boolean retreatArrival(BlockPos position, BlockPos destination, boolean needsShelter) {
@@ -1088,12 +1112,29 @@ public final class FabricWorldPort implements GuardPort {
         nextHostileRetreatProbe = now + 20;
         Predicate<BlockPos> safe = p -> !feet.equals(p) && !isRetreatCooledDown(p, now)
                 && ExecutionBounds.contains(home, p) && safeFromThreats(p) && isSafeAnchor(p, null);
-        BlockPos target = recentExit(feet, dryTrail, safe);
+        // Below the regeneration threshold, shuttling between two safe trail
+        // samples cannot heal us. The guard can allow foraging at verified
+        // HOME. If that path fails, retain shelter through its retry cooldown.
+        boolean hungry = client.player.getFoodData().getFoodLevel() < 18;
+        boolean clear = threats.observations().stream().noneMatch(HostileObservation::hasLineOfSight)
+                && !threats.crowded();
+        boolean sheltered = clear && atLocalShelter();
+        BlockPos target = recoveryExit(feet, home, dryTrail, hungry, clear, sheltered, safe);
+        if (target == null && sheltered && hungry) return;
         if (target == null) target = selectRetreatAnchor(feet, home, safeAnchor, false, safe);
         if (target == null) target = findHostileEscape(feet, now, true);
         if (target == null) target = findHostileEscape(feet, now, false);
         if (target == null) alertNoSafeRoute("no verified dry recovery anchor");
         else startHostileRoute(target, false);
+    }
+
+    static BlockPos recoveryExit(BlockPos feet, BlockPos home, Iterable<BlockPos> trail,
+                                 boolean hungry, boolean clear, boolean sheltered, Predicate<BlockPos> safe) {
+        if (hungry && clear) {
+            if (home != null && !feet.equals(home) && safe.test(home)) return home;
+            if (sheltered) return null;
+        }
+        return recentExit(feet, trail, safe);
     }
 
     private BlockPos verifiedRetreatAnchor(boolean requireMovement) {
@@ -1152,6 +1193,7 @@ public final class FabricWorldPort implements GuardPort {
     private void endHostileResponse(String reason) {
         releaseWaterJump();
         shore = null;
+        lastBankSwim = -1;
         nextShoreProbe = counterUntil = nextCounter = 0;
         counterId = -1;
         if ("HOSTILE_THREAT".equals(plan.reason()) || emergencyForward || blastRoute) {
@@ -1692,7 +1734,9 @@ public final class FabricWorldPort implements GuardPort {
 
     private boolean clearSwimLane(BlockPos goal) {
         var p = client.player;
-        if (!isChunkLoaded(goal) || validateHomeGround(goal, true) != null) return false;
+        if (!isChunkLoaded(goal) || !ExecutionBounds.contains(home, goal)
+                || validateHomeGround(goal, true) != null || !isClearAnchorSpace(goal)
+                || !isClearAnchorSpace(goal.above())) return false;
         double dx = goal.getX()+.5-p.getX(), dz = goal.getZ()+.5-p.getZ();
         int steps = (int)Math.ceil(Math.hypot(dx,dz)*3);
         if (steps == 0 || steps > 20) return false;
@@ -1712,8 +1756,15 @@ public final class FabricWorldPort implements GuardPort {
     private void swimToBank(long now) {
         interruptEscape("water_exit");
         if (isBaritoneDriving()) return;
+        lastBankSwim = now;
         liftInWater();
         steerToBank(now, true);
+    }
+
+    // A swimmer briefly clears the water each time they bob up. A dry
+    // path started mid-hop is cancelled on the very next splash.
+    static boolean betweenSplashes(long lastSwim, long now, boolean grounded) {
+        return !grounded && lastSwim >= 0 && now > lastSwim && now - lastSwim <= 6;
     }
 
     private void steerToBank(long now, boolean allowPlacement) {
@@ -1774,7 +1825,21 @@ public final class FabricWorldPort implements GuardPort {
             for (var m : threats.observations()) {
                 if (m.hasLineOfSight() && m.distanceSq() <= 49 && ++attackers >= 3) break;
             }
-            if (attackers >= 2) packSeen = now;
+            if (attackers >= 2) {
+                packSeen = now;
+                escapeCourse.rememberPack(threats);
+            }
+            if (lastBankSwim >= 0 && !inWaterThreat) {
+                releaseEmergencyStep();
+                if (!betweenSplashes(lastBankSwim, now, player.onGround())) lastBankSwim = -1;
+            }
+            if (lastBankSwim >= 0 && recentPack() && !inWaterThreat && !guardRouteIssued
+                    && !isBaritoneDriving() && !player.isUsingItem()) {
+                // Recheck the footprint and bank even during a hop. No jump
+                // override or block placement outside the water.
+                steerToBank(now, false);
+                if (shore != null) return;
+            }
             // A pack can catch up while we start digging. Seal the narrow approach
             // before the leading attacker occupies it. Never place into a live route.
             if (recentPack()
@@ -1914,30 +1979,60 @@ public final class FabricWorldPort implements GuardPort {
                 int verticalGap = home != null ? Math.abs(home.getY() - player.blockPosition().getY()) : Integer.MAX_VALUE;
                 boolean preferCover = homeDistSq > 16 * 16 || contact.stalled(now)
                         || preferScreenedCoverOverDistantHome(homeDistSq, verticalGap, hasVisibleCloseThreat(), false);
-                // Prefer a nearby, revalidated HOME unless getting there would close on the threat.
-                // Long vertical or distant returns try a local exit first.
-                // Don't trade a safe, reachable HOME for another exposed spot
-                // just outside a ranged attacker's current observation radius.
-                if (home != null && preferRangedHome(player.blockPosition(), home,
+                boolean underFire = threats.observations().stream().anyMatch(m -> m.hasLineOfSight()
+                        && isRangedHostile(m.entityType()));
+                if (escape == null && home != null && preferRangedHome(player.blockPosition(), home,
                         threats.observations(), openingGain(home))
                         && allowedEscapeCandidate(player.blockPosition(), home, now)
-                        && acceptableRetreat(home, "home")) {
+                        && acceptableRetreat(home, "home") && outsideFiringLane(home)) {
                     escape = home;
+                }
+                if (escape == null && underFire) {
+                    // One scan for cover or sufficient distance. The candidate
+                    // scorer keeps a longer open route ahead of a short shuffle.
+                    escape = findHostileEscape(player.blockPosition(), now, false);
+                    if (escape != null) traceThreat("course", "ranged " + escape.toShortString());
+                }
+                if (escape == null && !underFire && !contact.stalled(now)) {
+                    var origin = player.blockPosition();
+                    escape = escapeCourse.select(origin, home, threats, recentPack(),
+                            column -> verifyEscapeColumn(origin, column, now));
+                    if (escape != null) {
+                        if (startHostileRoute(escape, false)) {
+                            escapeCourse.issued(origin, escape, now);
+                            traceThreat("course", "pack " + origin.toShortString() + " -> " + escape.toShortString());
+                            return;
+                        }
+                        escape = null;
+                    }
                 }
                 if (escape == null && preferCover) {
                     escape = recentExit(player.blockPosition(), dryTrail,
                             p -> allowedEscapeCandidate(player.blockPosition(), p, now) && safeFromThreats(p)
                                     && ExecutionBounds.contains(home, p) && isHomeCandidate(p)
                                     && openingGain(p) >= 0 && screenedFromVisibleThreats(p));
-                    if (escape == null) escape = findHostileEscape(player.blockPosition(), now, false);
+                    if (escape == null && !underFire) escape = findHostileEscape(player.blockPosition(), now, false);
                 }
                 if (escape == null) {
                     escape = selectRetreatAnchor(player.blockPosition(), home, safeAnchor, true,
                             p -> localCombatAnchor(player.blockPosition(), p)
                                     && allowedEscapeCandidate(player.blockPosition(), p, now) && openingGain(p) >= -.25
-                                    && acceptableRetreat(p, p.equals(home) ? "home" : "remembered"));
+                                    && acceptableRetreat(p, p.equals(home) ? "home" : "remembered")
+                                    && (!underFire || outsideFiringLane(p)));
                 }
-                if (escape == null && !preferCover) escape = findHostileEscape(player.blockPosition(), now, false);
+                if (escape == null && !preferCover && !underFire) escape = findHostileEscape(player.blockPosition(), now, false);
+                if (escape == null && recentPack() && player.onGround() && now >= nextUphillProbe
+                        && !underFire && !urgent && !approachingBlast) {
+                    var origin = player.blockPosition();
+                    nextUphillProbe = now + 18;
+                    escape = RetreatOpening.uphill(origin, threats,
+                            p -> !isFirstStepCooledDown(p, now) && !isEscapeSectorCooledDown(origin, p, now)
+                                    && !stepApproachesThreat(p, threats.observations()),
+                            this::dryRetreatStep,
+                            p -> !isRetreatCooledDown(p, now) && !isEscapeSectorCooledDown(origin, p, now)
+                                    && safeFromThreats(p) && isHomeCandidate(p));
+                    if (escape != null) traceThreat("course", "uphill " + escape.toShortString());
+                }
                 if (escape == null && player.onGround() && contact.stalled(now)
                         && hasVisibleCloseThreat() && !approachingBlast && !urgent) {
                     var origin = player.blockPosition();
@@ -1958,13 +2053,39 @@ public final class FabricWorldPort implements GuardPort {
         if (handleRangedDefenseAndCaveSeal(now, true)) return;
         // Forced forward is a last resort for actual contact. Do not sprint off a small
         // platform merely because a stationary mob is just outside melee reach.
+        double contactRadiusSq = recentPack() ? 16 : 9;
         boolean contact = player.hurtTime > 0 || pursuit.advancing() || threats.observations().stream()
-                .anyMatch(m -> m.hasLineOfSight() && m.distanceSq() <= 9);
+                .anyMatch(m -> m.hasLineOfSight() && m.distanceSq() <= contactRadiusSq);
         if (contact && !inWaterThreat && player.onGround() && !player.isUsingItem() && !isBaritoneDriving()) {
             var lane = LocalEscape.disengage(threats, localTerrain, player.getX(), player.getY(), player.getZ());
             if (lane != null) {
                 stepAlongLane(now, lane);
                 if (emergencyForward) return;
+            }
+            if (recentPack() && now >= nextFootingProbe && !player.isInLava()
+                    && !player.isOnFire() && player.getY() == player.getBlockY()
+                    && threats.observations().stream().noneMatch(m -> m.creeper()
+                            || m.hasLineOfSight() && isRangedHostile(m.entityType()))) {
+                nextFootingProbe = now + 5;
+                // Overlapping footprint samples share occupancy and protection
+                // checks only within this single decision, never across ticks.
+                var dry = new java.util.HashMap<BlockPos, Boolean>();
+                java.util.function.Function<BlockPos, Boolean> support = this::supportedEscapeCell;
+                var footing = new EscapeFooting(player.getBlockY(),
+                        cell -> dry.computeIfAbsent(cell, support),
+                        cell -> isChunkLoaded(cell) && isClearAnchorSpace(cell)
+                                && !ClientWorldProtection.isPortalBlock(client.level.getBlockState(cell)));
+                var alternative = LocalEscape.disengage(threats, footing, player.getX(), player.getY(), player.getZ());
+                boolean longLane = footing.brakingRoom(player.getX(), player.getY(), player.getZ(), alternative);
+                if (!longLane) alternative = footing.rise(player.getX(), player.getY(), player.getZ(), threats);
+                if (alternative != null) {
+                    stepAlongLane(now, alternative, footing);
+                    if (emergencyForward) {
+                        nextFootingProbe = now + 1;
+                        traceThreat("course", longLane ? "dry_step" : "rise");
+                        return;
+                    }
+                }
             }
         }
         if (now < nextCounter) return;
@@ -1997,6 +2118,15 @@ public final class FabricWorldPort implements GuardPort {
 
     private boolean safeFromThreats(BlockPos pos) {
         return pos != null && threats.safeDestination(pos.getX() + 0.5, pos.getY(), pos.getZ() + 0.5);
+    }
+
+    private boolean outsideFiringLane(BlockPos p) {
+        for (var m : threats.observations()) {
+            if (m.hasLineOfSight() && isRangedHostile(m.entityType())
+                    && m.distanceTo(p.getX() + .5, p.getY(), p.getZ() + .5) <= 17)
+                return screenedFromVisibleThreats(p);
+        }
+        return true;
     }
 
     private boolean acceptableRetreat(BlockPos pos, String source) {
@@ -2247,14 +2377,26 @@ public final class FabricWorldPort implements GuardPort {
         stepAlongLane(now, emergencyLane);
     }
 
+    private boolean supportedEscapeCell(BlockPos cell) {
+        return ExecutionBounds.contains(home, cell) && validateHomeGround(cell, true) == null
+                && isClearAnchorSpace(cell) && isClearAnchorSpace(cell.above())
+                && protection != null && !protection.isProtectedForTravel(cell)
+                && client.level.getEntities(client.player, new AABB(cell).expandTowards(0, 1, 0),
+                        entity -> entity instanceof LivingEntity).isEmpty();
+    }
+
     private void stepAlongLane(long now, LocalEscape.Lane lane) {
+        stepAlongLane(now, lane, localTerrain);
+    }
+
+    private void stepAlongLane(long now, LocalEscape.Lane lane, LocalEscape.Terrain terrain) {
         var p = client.player;
         boolean moreExposed = lane != null && threats.observations().stream().anyMatch(mob ->
                 mob.distanceTo(p.getX() + lane.dx(), p.getY(), p.getZ() + lane.dz())
                         < Math.min(Math.sqrt(mob.distanceSq()), mob.creeper() ? mob.blastRadius() : 3.5) - 0.05);
         if (moreExposed) nextLaneProbe = now + 1;
-        double nextY = lane == null ? Double.NaN : localTerrain.stepY(p.getX() + lane.dx() * 0.5, p.getY(), p.getZ() + lane.dz() * 0.5);
-        double farY = !Double.isFinite(nextY) ? Double.NaN : localTerrain.stepY(p.getX() + lane.dx(), nextY, p.getZ() + lane.dz());
+        double nextY = lane == null ? Double.NaN : terrain.stepY(p.getX() + lane.dx() * 0.5, p.getY(), p.getZ() + lane.dz() * 0.5);
+        double farY = !Double.isFinite(nextY) ? Double.NaN : terrain.stepY(p.getX() + lane.dx(), nextY, p.getZ() + lane.dz());
         if (lane == null || moreExposed || isManualInputDown() || !isWindowActive() || isGuiOpen() || !p.onGround() || p.isPassenger()
                 || !Double.isFinite(nextY) || !Double.isFinite(farY)) {
             releaseEmergencyStep();
@@ -2267,7 +2409,7 @@ public final class FabricWorldPort implements GuardPort {
         long call11 = Flight.attempt("FabricWorldPort.setInputForceState", "escape", true);
         var input = baritone.getInputOverrideHandler();
         input.setInputForceState(Input.MOVE_FORWARD, true);
-        input.setInputForceState(Input.SPRINT, p.getFoodData().getFoodLevel() > 6);
+        input.setInputForceState(Input.SPRINT, terrain == localTerrain && p.getFoodData().getFoodLevel() > 6);
         boolean needJump = nextY > p.getY() + 0.1 || farY > p.getY() + 0.1;
         if (needJump) {
             input.setInputForceState(Input.JUMP, true);
@@ -2522,6 +2664,37 @@ public final class FabricWorldPort implements GuardPort {
         return threats.openingGain(client.player.getX(), client.player.getZ(), cell.getX() + .5, cell.getZ() + .5);
     }
 
+    private static final int[] ESCAPE_HEIGHTS = {0, 1, -1, 2, -2, 3, -3};
+
+    private BlockPos verifyEscapeColumn(BlockPos origin, BlockPos column, long now) {
+        if (isEscapeSectorCooledDown(origin, column, now) || openingGain(column) < 0) return null;
+        // Reject columns across an obvious ravine or wall. This is only
+        // ranking evidence, never authority to move, dig, place or jump.
+        int segments = column.distSqr(origin) > 20 * 20 ? 4 : 3;
+        for (int i = 1; i < segments; i++) {
+            var probe = origin.offset((column.getX() - origin.getX()) * i / segments, 0,
+                    (column.getZ() - origin.getZ()) * i / segments);
+            boolean supported = false;
+            for (int dy : ESCAPE_HEIGHTS) {
+                var p = probe.above(dy);
+                if (validateHomeGround(p, true) == null && isClearAnchorSpace(p)
+                        && isClearAnchorSpace(p.above())) {
+                    supported = true;
+                    break;
+                }
+            }
+            if (!supported) return null;
+        }
+        for (int dy : ESCAPE_HEIGHTS) {
+            var p = column.above(dy);
+            if (!isRetreatCooledDown(p, now) && safeFromThreats(p)
+                    && ExecutionBounds.contains(home, p) && validateHomeGround(p, true) == null
+                    && isClearAnchorSpace(p) && isClearAnchorSpace(p.above())
+                    && hasSafeInitialStepToward(origin, p, now) && isHomeCandidate(p)) return p;
+        }
+        return null;
+    }
+
     private boolean dryRetreatStep(BlockPos from, BlockPos to) {
         if (!ExecutionBounds.contains(home, to) || !isChunkLoaded(to)
                 || validateHomeGround(to, true) != null || !isClearAnchorSpace(to)
@@ -2535,6 +2708,8 @@ public final class FabricWorldPort implements GuardPort {
     private BlockPos findHostileEscape(BlockPos player, long now, boolean requireScreened) {
         record Exit(BlockPos cell, double score) { }
         var candidates = new ArrayList<Exit>();
+        boolean underFire = threats.observations().stream().anyMatch(m -> m.hasLineOfSight()
+                && isRangedHostile(m.entityType()));
         long deadline = System.nanoTime() + 350_000L;
         outer:
         for (int dx = -12; dx <= 12; dx += 3) {
@@ -2554,8 +2729,9 @@ public final class FabricWorldPort implements GuardPort {
                     if (requireScreened && !cover) continue;
                     // A pursuing mob moves while A* runs. Prefer enough runway for one sustained sprint.
                     double distance = Math.sqrt(player.distSqr(cell));
-                    double travelCost = pursuit.active(now) ? Math.abs(12 - distance) : distance;
-                    double score = gain * 4 + (cover ? 6 : 0) - travelCost
+                    double travelCost = pursuit.active(now) || (underFire && !cover)
+                            ? Math.abs(12 - distance) : distance;
+                    double score = gain * 4 + (cover ? (underFire ? 14 : 6) : 0) - travelCost
                             - Math.abs(dy) * .75;
                     candidates.add(new Exit(cell, score));
                 }
