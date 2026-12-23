@@ -909,17 +909,97 @@ public final class FabricWorldPort implements GuardPort {
         returnRequested = false;
     }
 
-    void facePath(baritone.api.pathing.path.IPathExecutor path) {
+    private TravelLook pathLook(baritone.api.pathing.path.IPathExecutor path, boolean walking) {
         var p = client.player;
-        if (p == null || p.tickCount == lastTravelLookTick || !p.isAlive() || p.isSpectator()
+        if (p == null || !p.isAlive() || p.isSpectator()
                 || !isWindowActive() || isGuiOpen() || client.isPaused() || isManualInputDown()
                 || client.gameMode == null || client.gameMode.isDestroying() || p.isUsingItem()
                 || emergencyForward || (melee != null && melee.hasAim(p.tickCount))
-                || path != baritone.getPathingBehavior().getCurrent()) return;
+                || path != baritone.getPathingBehavior().getCurrent()) return null;
         var input = baritone.getInputOverrideHandler();
-        if (input.isInputForcedDown(Input.CLICK_LEFT) || input.isInputForcedDown(Input.CLICK_RIGHT)) return;
-        var look = TravelLook.sample(path.getPath().positions(), path.getPosition(), p.getX(), p.getY(),
+        if (input.isInputForcedDown(Input.CLICK_LEFT) || input.isInputForcedDown(Input.CLICK_RIGHT)) return null;
+        if (walking) return TravelLook.walk(path.getPath().positions(), path.getPosition(), p.getX(), p.getZ(),
+                p.getYRot(), p.getXRot());
+        return TravelLook.sample(path.getPath().positions(), path.getPosition(), p.getX(), p.getY(),
                 p.getZ(), p.getYRot(), p.getXRot());
+    }
+
+    // onGround also holds when just a sliver of the player is still on
+    // the ledge. Do not pause a recovery step or a coasting departure.
+    static boolean stableFooting(double x, double y, double z, double vx, double vz,
+                                 java.util.function.Predicate<BlockPos> floor) {
+        if (Math.hypot(vx, vz) > .09 || y != Math.floor(y)) return false;
+        // On ordinary floors friction <= .65 gives a glide < 3 times
+        // horizontal velocity. Require a contact patch throughout that
+        // envelope, and at most one dry step under the remaining corners.
+        double drift = 3 * Math.max(Math.abs(vx), Math.abs(vz));
+        double outer = .30 + drift, inner = .25 - drift;
+        boolean full = true, contact = false;
+        for (int a = -1; a <= 1; a += 2) for (int b = -1; b <= 1; b += 2) {
+            var edge = BlockPos.containing(x + a * outer, y - 1, z + b * outer);
+            if (!floor.test(edge)) {
+                if (!floor.test(edge.below())) return false;
+                full = false;
+            }
+            if (inner > 0 && !contact)
+                contact = floor.test(BlockPos.containing(x + a * inner, y - 1, z + b * inner));
+        }
+        return full || contact;
+    }
+
+    private boolean stableFooting() {
+        var p = client.player;
+        if (p == null || !p.onGround() || p.isInWater() || p.isPassenger() || client.level == null) return false;
+        var v = p.getDeltaMovement();
+        return stableFooting(p.getX(), p.getY(), p.getZ(), v.x, v.z, pos -> {
+            if (!isChunkLoaded(pos)) return false;
+            var state = client.level.getBlockState(pos);
+            var feet = client.level.getBlockState(pos.above());
+            return state.getFluidState().isEmpty() && !PickupTerrain.hazard(state)
+                    && feet.getFluidState().isEmpty() && !PickupTerrain.hazard(feet)
+                    && state.isCollisionShapeFullBlock(client.level, pos) && state.getBlock().getFriction() <= .65f;
+        });
+    }
+
+    boolean needsTurn(baritone.api.pathing.path.IPathExecutor path) {
+        var p = client.player;
+        if (!stableFooting()) return false;
+        var look = pathLook(path, true);
+        // A saturated steering step means a large remaining turn.
+        return look != null && Math.abs(look.yaw() - p.getYRot()) >= 11;
+    }
+
+    NativeBaritoneNavigator.Alignment alignDeparture(float bearing) {
+        var p = client.player;
+        if (p == null || !p.isAlive() || p.isSpectator() || p.isPassenger() || isManualInputDown()
+                || client.isPaused() || client.gameMode == null) return NativeBaritoneNavigator.Alignment.DENIED;
+        // An open screen or another action owns its own look. Preserve the
+        // existing autonomy settings and do not initiate an extra turn.
+        if (!isWindowActive() || isGuiOpen() || client.gameMode.isDestroying() || p.isUsingItem()
+                || emergencyForward || (melee != null && melee.hasAim(p.tickCount)))
+            return NativeBaritoneNavigator.Alignment.READY;
+        var input = baritone.getInputOverrideHandler();
+        if (input.isInputForcedDown(Input.CLICK_LEFT) || input.isInputForcedDown(Input.CLICK_RIGHT))
+            return NativeBaritoneNavigator.Alignment.READY;
+        if (!stableFooting()) return NativeBaritoneNavigator.Alignment.READY;
+        if (p.tickCount != lastTravelLookTick) {
+            var look = TravelLook.align(p.getYRot(), p.getXRot(), bearing);
+            lastTravelLookTick = p.tickCount;
+            long call = Flight.attempt("FabricWorldPort.travelLook");
+            p.setYRot(look.yaw());
+            p.setXRot(look.pitch());
+            Flight.returned("FabricWorldPort.travelLook", call);
+        }
+        return Math.abs(Math.IEEEremainder((double) bearing - p.getYRot(), 360)) > 40
+                ? NativeBaritoneNavigator.Alignment.TURNING : NativeBaritoneNavigator.Alignment.READY;
+    }
+
+    void facePath(baritone.api.pathing.path.IPathExecutor path) { facePath(path, false); }
+
+    void facePath(baritone.api.pathing.path.IPathExecutor path, boolean walking) {
+        var p = client.player;
+        if (p == null || p.tickCount == lastTravelLookTick) return;
+        var look = pathLook(path, walking);
         if (look == null) return;
         lastTravelLookTick = p.tickCount;
         long call = Flight.attempt("FabricWorldPort.travelLook");

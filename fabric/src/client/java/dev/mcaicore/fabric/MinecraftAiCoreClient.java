@@ -401,6 +401,8 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
         if (pauseProcess == null) {
             baritone = BaritoneAPI.getProvider().getPrimaryBaritone();
             pauseProcess = new BaritonePauseProcess(baritone);
+            baritone.getPathingControlManager().registerProcess(
+                    new WalkStartProcess(() -> navigation != null && navigation.shouldWaitForTurn()));
             // Documented Baritone event-bus API, same thread as the chat input.
             // Registered once; it only reads the message and never cancels it.
             baritone.getGameEventHandler().registerEventListener(new AbstractGameEventListener() {
@@ -422,9 +424,22 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
                 ? CoreEngine.ProvenanceMode.STRICT_INTEGRATED : CoreEngine.ProvenanceMode.HEURISTIC_MULTIPLAYER);
         engine.configureGoalProofs(IntegratedServerProvenance.goalProofs(() -> client.player.getUUID()));
         control = new ControlManager(engine, world);
+        navigation.needsTurn = (path, epoch) -> {
+            var lease = control.currentLease();
+            if (lease == null || lease.controlEpoch() != epoch || lastInputReadiness == null
+                    || !lastInputReadiness.autonomousReady()) return false;
+            return control.validate(lease) == ControlManager.Verdict.ACCEPTED && world.needsTurn(path);
+        };
+        navigation.departureLook = (bearing, epoch) -> {
+            var lease = control.currentLease();
+            if (lease == null || lease.controlEpoch() != epoch || lastInputReadiness == null
+                    || !lastInputReadiness.autonomousReady()) return NativeBaritoneNavigator.Alignment.DENIED;
+            var result = control.dispatch(lease, held -> world.alignDeparture(bearing));
+            return result.value() != null ? result.value() : NativeBaritoneNavigator.Alignment.DENIED;
+        };
         navigation.travelLook = (path, epoch) -> control.runLocked(() -> {
             if (control.owner() == ControlManager.Authority.AGENT && control.controlEpoch() == epoch
-                    && lastInputReadiness != null && lastInputReadiness.autonomousReady()) world.facePath(path);
+                    && lastInputReadiness != null && lastInputReadiness.autonomousReady()) world.facePath(path, navigation.walking(path));
         });
         world.melee = new MeleeExecutor(client, world, control,
                 owner -> lastInputReadiness != null && lastInputReadiness.autonomousReady()

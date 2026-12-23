@@ -35,6 +35,8 @@ final class NativeBaritoneNavigator {
     static final int SETTLE_TIMEOUT_TICKS = 20;
 
     enum Result { MOVING, REACHED, FAILED }
+    enum Alignment { READY, TURNING, DENIED }
+    private static final int MAX_TURN_TICKS = 8;
 
     enum InputOwner { NONE, BARITONE_NATIVE }
 
@@ -73,6 +75,8 @@ final class NativeBaritoneNavigator {
         }
         void restoreNativeSettings();
         void startNativeGoal(Goal goal);
+        default void prepareDeparture(Goal goal, long epoch) { }
+        default boolean awaitingTurn(Goal goal) { return false; }
         boolean ownsCustomGoal(Goal goal);
         void refreshNativeGoal(Goal goal);
         default void observeRoute(List<Point> points, String event) {}
@@ -83,6 +87,7 @@ final class NativeBaritoneNavigator {
         boolean isCustomGoalActive();
         IPathExecutor currentPath();
         default void facePath(IPathExecutor path, long epoch) { }
+        default Alignment alignDeparture(float bearing, long epoch) { return Alignment.READY; }
         IPathExecutor nextPath();
     }
 
@@ -95,6 +100,7 @@ final class NativeBaritoneNavigator {
 
     private long nextLegId = 1;
     private LegIdentity activeLeg;
+    private Float departureBearing;
     private final MovementWindow movement = new MovementWindow();
     private final WaterTransit swim = new WaterTransit();
     private final java.util.Map<Point, Long> loopTargets = new java.util.HashMap<>();
@@ -221,7 +227,7 @@ final class NativeBaritoneNavigator {
      * the currently active leg's exact {@link Goal} instance and live task/epoch token.
      */
     void onPathEvent(PathEvent event) {
-        if (event == null || activeLeg == null) return;
+        if (event == null || activeLeg == null || departureBearing != null) return;
         if (!port.isClientThread()) return;
         if (!isTokenValid(activeLeg)) return;
         Goal currentGoal = port.activeGoal();
@@ -525,9 +531,24 @@ final class NativeBaritoneNavigator {
                 for (int i = 0; i < Math.min(validPoints.size(), 16); i++)
                     Flight.event("RouteCandidate", "native", "candidate", i, "destination", toBlockPos(validPoints.get(i)));
             }
-            port.startNativeGoal(goal);
-            port.observeRoute(activeGoalPoints, "SUBMITTED");
-            Flight.event("RoutePublished", "native", "status", "SUBMITTED");
+            // Rotate from rest before asking Baritone to sprint. Never
+            // interrupt an existing executor, a jump, a pickup or a chase.
+            // The first step of a cold executor can be an uninterruptible jump.
+            // Subsequent turns use the actual first path, even if HOME is behind a wall.
+            if (legId == 1 && mayAlign(purpose) && !follow && atRest(player) && planningLimit > MAX_TURN_TICKS
+                    && !world.isPlayerInWater() && idleExecutor() && !targetPredicate.test(player.blockPos())) {
+                departureBearing = TravelLook.departure(activeGoalPoints, player.x(), player.y(), player.z());
+            }
+            if (departureBearing == null) {
+                publishLeg();
+            } else {
+                Alignment alignment = port.alignDeparture(departureBearing, identity.controlEpoch());
+                if (alignment == Alignment.DENIED) {
+                    failHard("DEPARTURE_DENIED");
+                    return false;
+                }
+                if (alignment == Alignment.READY) publishLeg();
+            }
             log.info("MCAICORE N2 leg_started purpose={} legId={} taskId={} epoch={} goals={}",
                     purpose, legId, identity.taskId(), identity.controlEpoch(), goalCount);
             return true;
@@ -539,10 +560,61 @@ final class NativeBaritoneNavigator {
         }
     }
 
-    /**
-     * Advances the active native leg on the client tick. Never writes movement inputs
-     * or rotates the player; verifies fencing, safety bounds, and independent arrival.
-     */
+    private static boolean mayAlign(String purpose) {
+        return switch (purpose) {
+            case "GOAL_INITIALIZE_HOME", "GOAL_SURVEY_HOME", "GOAL_APPROACH", "GOAL_ORE_APPROACH",
+                    "GOAL_EXPLORE_CHUNK", "GOAL_RETURN_HOME", "GOAL_WORKSTATION", "GOAL_REJOIN_STEP",
+                    "GOAL_FIND_DRY_EXCAVATION_SITE", "FOOD_ASCEND_TO_SURFACE", "FOOD_RETURN_HOME",
+                    "FOOD_APPROACH_BLOCK", "FOOD_APPROACH_BERRY", "FOOD_WORKSTATION", "FOOD_EXPLORE" -> true;
+            default -> false;
+        };
+    }
+
+    private static boolean atRest(PlayerState player) {
+        return player.onGround() && player.horizontalSpeed() < SETTLE_MAX_HORIZONTAL_SPEED;
+    }
+
+    private boolean idleExecutor() {
+        return !port.isPathing() && !port.isCustomGoalActive() && !port.isCalcInProgress()
+                && port.currentPath() == null && port.nextPath() == null;
+    }
+
+    private void publishLeg() {
+        departureBearing = null;
+        port.startNativeGoal(activeLeg.goal());
+        if (!continuousFollow && mayAlign(activeLeg.purpose()))
+            port.prepareDeparture(activeLeg.goal(), activeLeg.controlEpoch());
+        port.observeRoute(activeGoalPoints, "SUBMITTED");
+        Flight.event("RoutePublished", "native", "status", "SUBMITTED");
+    }
+
+    private Result finishTurn(PlayerState player, long tick) {
+        if (!idleExecutor()) return failHard("FOREIGN_GOAL_DETECTED");
+        if (!atRest(player) || world.isPlayerInWater()) return failSafe("DEPARTURE_MOVED");
+        if (tick <= activeLeg.startTick()) return Result.MOVING;
+        Alignment alignment = port.alignDeparture(departureBearing, activeLeg.controlEpoch());
+        if (alignment == Alignment.DENIED) return failHard("DEPARTURE_DENIED");
+        if (alignment == Alignment.TURNING && tick - activeLeg.startTick() < MAX_TURN_TICKS)
+            return Result.MOVING;
+        // The composite goal still contains every endpoint. Recheck all
+        // of them under the same token before allowing any path request.
+        for (var point : activeGoalPoints) {
+            var pos = toBlockPos(point);
+            if (!world.isChunkLoaded(pos)) return failHard("GOAL_CHUNK_UNLOADED");
+            if (!world.isWithinTravelBounds(pos)) return failHard("GOAL_OUTSIDE_TRAVEL_BOUNDS");
+            if (world.isProtected(pos)) return failHard("GOAL_IN_PROTECTED_AREA");
+            if (!world.isStandable(point)) return failSafe("NO_SAFE_GOAL");
+        }
+        try {
+            publishLeg();
+        } catch (RuntimeException ex) {
+            clearStateAndCancel(true, "START_EXCEPTION");
+            throw ex;
+        }
+        return Result.MOVING;
+    }
+
+    /** Verify fencing, safety bounds, then independent arrival on the client tick. */
     Result tick(long tick) {
         requireClientThread();
         if (activeLeg == null) {
@@ -569,6 +641,8 @@ final class NativeBaritoneNavigator {
         if (pickupPurpose(activeLeg.purpose()) ? world.isProtectedForPickup(playerBlock) : world.isProtected(playerBlock)) {
             return failHard("PROTECTED_AREA_VIOLATION");
         }
+
+        if (departureBearing != null) return finishTurn(player, tick);
 
         // 3. Enforce bounds/protection/chunk residency on Baritone's current and next planned paths.
         long protectionRev = world.protectionRevision();
@@ -607,7 +681,10 @@ final class NativeBaritoneNavigator {
                     && current.getPath().getGoal() == activeLeg.goal();
             if (foreignGoal(activeGoal != null, activeGoal == activeLeg.goal(), goalActive, ownsProcess, ownsPath))
                 return failHard("FOREIGN_GOAL_DETECTED");
-            if (pathing && ownsPath) port.facePath(current, activeLeg.controlEpoch());
+            // REQUEST_PAUSE keeps the executor but reports isPathing=false.
+            // Keep steering only the owned, inspected path during its initial turn.
+            if (ownsPath && (pathing || (ownsProcess && port.awaitingTurn(activeLeg.goal()))))
+                port.facePath(current, activeLeg.controlEpoch());
         }
 
         // 4. Independent arrival verification (never trust AT_GOAL alone).
@@ -810,7 +887,8 @@ final class NativeBaritoneNavigator {
     }
 
     private void clearStateWithoutRecancel(String reason) {
-        if (activeLeg != null) port.observeRoute(activeGoalPoints, reason);
+        if (activeLeg != null && departureBearing == null) port.observeRoute(activeGoalPoints, reason);
+        departureBearing = null;
         boolean hadLeg = activeLeg != null || inputOwner != InputOwner.NONE;
         activeLeg = null;
         activeGoalPoints = List.of();
@@ -844,7 +922,9 @@ final class NativeBaritoneNavigator {
 
     private void clearStateAndCancel(boolean hard, String reason) {
         LegIdentity previousLeg = activeLeg;
-        if (previousLeg != null) port.observeRoute(activeGoalPoints, reason);
+        boolean published = departureBearing == null;
+        departureBearing = null;
+        if (previousLeg != null && published) port.observeRoute(activeGoalPoints, reason);
         boolean hadLeg = previousLeg != null || inputOwner != InputOwner.NONE;
         boolean ownedByForeignActiveGoal = previousLeg != null && !isTokenValid(previousLeg)
                 && port.activeGoal() != null && port.activeGoal() != previousLeg.goal()
@@ -872,8 +952,10 @@ final class NativeBaritoneNavigator {
         lastAdvisoryEvent = null;
         try {
             if (hadLeg && !ownedByForeignActiveGoal) {
-                Flight.plan("native.cancel", "reason", Flight.code(reason), "hard", hard);
-                port.cancelNativeGoal(hard, reason);
+                if (published) {
+                    Flight.plan("native.cancel", "reason", Flight.code(reason), "hard", hard);
+                    port.cancelNativeGoal(hard, reason);
+                }
                 Flight.event("RouteCancelled", "native", "reason", Flight.code(reason), "hard", hard);
             }
         } finally {

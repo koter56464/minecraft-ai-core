@@ -41,6 +41,76 @@ import org.slf4j.helpers.NOPLogger;
 import static org.junit.jupiter.api.Assertions.*;
 
 final class NativeBaritoneNavTest {
+    @Test void turnOnlyTemporarilyPausesTheExactExecutorAtItsFirstStep() {
+        var route = new baritone.api.pathing.goals.GoalBlock(1, 62, 3);
+        var other = new baritone.api.pathing.goals.GoalBlock(1, 62, 3);
+        assertTrue(WalkStartProcess.atStart(route, route, route, 0));
+        assertFalse(WalkStartProcess.atStart(route, other, route, 0));
+        assertFalse(WalkStartProcess.atStart(route, route, other, 0));
+        assertFalse(WalkStartProcess.atStart(route, route, route, 1));
+        assertFalse(WalkStartProcess.atStart(null, null, null, 0));
+        var request = new java.util.concurrent.atomic.AtomicBoolean(true);
+        var pause = new WalkStartProcess(request::get);
+        assertTrue(pause.isActive());
+        assertTrue(pause.isTemporary());
+        var cmd = pause.onTick(false, true);
+        assertEquals(baritone.api.process.PathingCommandType.REQUEST_PAUSE, cmd.commandType);
+        assertNull(cmd.goal);
+        request.set(false);
+        assertFalse(pause.isActive());
+    }
+
+    @Test void turnsFromRestBeforeIssuingExactlyOneGoalAndNeverWritesKeys() {
+        var env = new FakeBaritoneEnv();
+        var port = new FabricBaritonePort(null, env.baritone, new BaritoneSettingsScope(new FakeSettings()), () -> true);
+        var world = new FakeWorldAccess();
+        var tok = new CoreEngine.Token(UUID.randomUUID(), 1L);
+        var nav = new NativeBaritoneNavigator(port, world, () -> tok, () -> { }, NOPLogger.NOP_LOGGER);
+        var target = new Point(0, 64, -8);
+        var calls = new AtomicInteger();
+        port.departureLook = (heading, epoch) -> {
+            assertEquals(1L, epoch);
+            assertEquals(180f, Math.abs(heading));
+            return calls.incrementAndGet() < 4 ? NativeBaritoneNavigator.Alignment.TURNING
+                    : NativeBaritoneNavigator.Alignment.READY;
+        };
+        assertTrue(nav.startLeg("GOAL_RETURN_HOME", List.of(target), target::equals, 10, 120));
+        for (int t = 10; t <= 12; t++) {
+            assertEquals(NativeBaritoneNavigator.Result.MOVING, nav.tick(t));
+            assertFalse(env.customGoalActive);
+            assertFalse(env.inputHandler.isInputForcedDown(Input.MOVE_FORWARD));
+        }
+        assertEquals(NativeBaritoneNavigator.Result.MOVING, nav.tick(13));
+        assertTrue(env.customGoalActive);
+        assertEquals(1, java.util.Collections.frequency(env.calls, "setGoalAndPath"));
+    }
+
+    @Test void pendingTurnFailsClosedOnRevocationProtectionOrForeignPath() {
+        for (int reason = 0; reason < 5; reason++) {
+            var env = new FakeBaritoneEnv();
+            var settings = new FakeSettings();
+            var port = new FabricBaritonePort(null, env.baritone, new BaritoneSettingsScope(settings), () -> true);
+            port.departureLook = (heading, epoch) -> NativeBaritoneNavigator.Alignment.TURNING;
+            var world = new FakeWorldAccess();
+            var token = new AtomicReference<>(new CoreEngine.Token(UUID.randomUUID(), 1L));
+            var nav = new NativeBaritoneNavigator(port, world, token::get, () -> { }, NOPLogger.NOP_LOGGER);
+            var target = new Point(0, 64, -8);
+            assertTrue(nav.startLeg("GOAL_ORE_APPROACH", List.of(target), target::equals, 10, 120));
+            switch (reason) {
+                case 0 -> token.set(null);
+                case 1 -> world.addProtectedBlock(new BlockPos(0, 64, -8));
+                case 2 -> env.customGoalActive = true;
+                case 3 -> nav.cancelHard("HUMAN");
+                case 4 -> port.departureLook = (heading, epoch) -> NativeBaritoneNavigator.Alignment.DENIED;
+            }
+            assertEquals(NativeBaritoneNavigator.Result.FAILED, nav.tick(18));
+            assertFalse(nav.isActive());
+            assertFalse(env.calls.contains("setGoalAndPath"));
+            assertFalse(env.calls.contains("onLostControl"));
+            assertTrue(settings.allowBreak);
+        }
+    }
+
 
     @Test void onlyNearbyGroundedRelaysCanReopenTheHomeEndpoint() {
         var home = new BlockPos(-7, 42, 18);

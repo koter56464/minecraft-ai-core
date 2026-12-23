@@ -6,6 +6,50 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 class TravelLookTest {
+    @Test void turnOnShallowStepOnlyWhileContactSurvivesCoasting() {
+        java.util.function.Predicate<BlockPos> step = p -> p.getY() == (p.getX() >= 0 ? 70 : 69);
+        assertTrue(FabricWorldPort.stableFooting(-.18, 71, .5, -.015, 0, step));
+        assertFalse(FabricWorldPort.stableFooting(-.18, 71, .5, -.055, 0, step));
+        assertFalse(FabricWorldPort.stableFooting(-.18, 71, .5, -.015, 0,
+                p -> p.getY() == 70 && p.getX() >= 0));
+        assertFalse(FabricWorldPort.stableFooting(-.32, 71, .5, 0, 0, step));
+    }
+
+    @Test void aGroundedFootOverAnEdgeStillNeedsImmediateMovement() {
+        var floor = new BlockPos(-2, 70, -5);
+        assertTrue(FabricWorldPort.stableFooting(-1.5, 71, -4.5, 0, 0, floor::equals));
+        assertFalse(FabricWorldPort.stableFooting(-1.5, 71, -5.17, 0, -.05, floor::equals));
+        assertFalse(FabricWorldPort.stableFooting(-1.5, 71, -4.6, 0, -.07, floor::equals));
+        assertFalse(FabricWorldPort.stableFooting(-1.5, 71, -4.5, .15, 0, p -> true));
+        assertFalse(FabricWorldPort.stableFooting(-1.5, 70.5, -4.5, 0, 0, p -> true));
+    }
+
+    @Test void tracksRealDetourAndLeadsCornersWithoutLookingBackAtPassedNodes() {
+        var p = BlockPos.ZERO;
+        var detour = List.of(p, p.west(), p.west(2), p.west(2).north(), p.north(), p.east().north());
+        assertEquals(16, TravelLook.walk(detour, 0, .5, .5, 0, 6).yaw());
+        var corner = TravelLook.walk(detour, 1, -1.3, .5, 90, 6);
+        assertTrue(corner.yaw() > 90 && corner.yaw() <= 106);
+        assertNull(TravelLook.walk(List.of(p, p.west()), 0, -.7, .5, 90, 6));
+        assertNull(TravelLook.walk(List.of(p, p.above()), 0, .5, .5, 90, 6));
+        assertEquals(6, TravelLook.walk(detour, 0, .5, .5, 0, 6).pitch());
+    }
+
+    @Test void anticipatesCoherentTravelWithoutAimingThroughDeepShaftsOrPickingArbitrarySides() {
+        var north = new dev.mcaicore.C4SegmentedRoute.Point(0, 64, -8);
+        var south = new dev.mcaicore.C4SegmentedRoute.Point(0, 64, 10);
+        var deep = new dev.mcaicore.C4SegmentedRoute.Point(0, 42, 4);
+        var near = new dev.mcaicore.C4SegmentedRoute.Point(0, 64, 2);
+        assertNull(TravelLook.departure(List.of(north, south), .5, 64, .5));
+        assertNull(TravelLook.departure(List.of(deep), .5, 64, .5));
+        assertNull(TravelLook.departure(List.of(near), .5, 64, .5));
+        assertEquals(180f, Math.abs(TravelLook.departure(List.of(north), .5, 64, .5)));
+        var look = TravelLook.align(0, 78, 180);
+        assertEquals(16f, look.yaw());
+        assertEquals(70f, look.pitch());
+        assertEquals(179f, TravelLook.align(179, 6, -180).yaw());
+    }
+
     @Test void boundedTurnsAndStableVerticalAim() {
         var back = TravelLook.toward(0,0,0,0,-1,42);
         assertEquals(42f,Math.abs(back.yaw()));

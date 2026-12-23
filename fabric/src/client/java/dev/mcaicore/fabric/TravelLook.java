@@ -1,5 +1,6 @@
 package dev.mcaicore.fabric;
 
+import dev.mcaicore.C4SegmentedRoute.Point;
 import java.util.List;
 import net.minecraft.core.BlockPos;
 
@@ -13,6 +14,62 @@ record TravelLook(float yaw, float pitch) {
         double tilt = -Math.toDegrees(Math.atan2(dy, horizontal)) - pitch;
         return new TravelLook(yaw + (float)Math.clamp(turn, -speed, speed),
                 pitch + (float)Math.clamp(tilt, -speed*.75, speed*.75));
+    }
+
+    // Only anticipate a fixed destination when all legal stances agree
+    // on a bearing. The actual path takes over as soon as it is issued.
+    static Float departure(List<Point> goals, double x, double y, double z) {
+        if (goals.isEmpty()) return null;
+        double dx = 0, dz = 0;
+        for (Point goal : goals) {
+            double gx = goal.x() + .5 - x, gz = goal.z() + .5 - z;
+            double range = Math.hypot(gx, gz);
+            if (range < 2.5 || Math.abs(goal.y() - y) > Math.max(2, range * .55)) return null;
+            dx += gx / range;
+            dz += gz / range;
+        }
+        double length = Math.hypot(dx, dz);
+        if (length < goals.size() * .90) return null;
+        for (Point goal : goals) {
+            double gx = goal.x() + .5 - x, gz = goal.z() + .5 - z;
+            if (gx * dx + gz * dz < .8 * length * Math.hypot(gx, gz)) return null;
+        }
+        return (float) Math.toDegrees(Math.atan2(-dx, dz));
+    }
+
+    static TravelLook align(float yaw, float pitch, float heading) {
+        double error = Math.IEEEremainder((double) heading - yaw, 360);
+        return new TravelLook(yaw + turn(error, 16), pitch + turn(6 - pitch, 8));
+    }
+
+    // Aim down the next two blocks of the polyline. A distant endpoint
+    // can lie on the other side of a wall. Use terrain height instead of
+    // eye height so every jump does not throw the view up and down.
+    static TravelLook walk(List<? extends BlockPos> path, int cursor, double x, double z, float yaw, float pitch) {
+        if (cursor < 0 || cursor + 1 >= path.size()) return null;
+        var start = path.get(cursor);
+        double dx = 0, dz = 0, length = 0, rise = 0;
+        for (int i = cursor; i + 1 < path.size() && i < cursor + 4 && length < 2; i++) {
+            var a = path.get(i);
+            var b = path.get(i + 1);
+            double sx = b.getX() - a.getX(), sz = b.getZ() - a.getZ();
+            double d = Math.hypot(sx, sz);
+            if (d == 0 || sx * dx + sz * dz < 0) break;
+            double remaining = d;
+            if (i == cursor) {
+                double along = ((x - start.getX() - .5) * sx + (z - start.getZ() - .5) * sz) / d;
+                remaining -= Math.clamp(along, 0, d);
+            }
+            double take = Math.min(remaining, 2 - length);
+            dx += sx * take / d;
+            dz += sz * take / d;
+            rise += (b.getY() - a.getY()) * take / d;
+            length += take;
+        }
+        if (length < .35) return null;
+        double error = Math.IEEEremainder(Math.toDegrees(Math.atan2(-dx, dz)) - yaw, 360);
+        double slope = Math.clamp(-rise * 22 / Math.max(1.5, length), -18, 22);
+        return new TravelLook(yaw + turn(error, 16), pitch + turn(6 + slope - pitch, 8));
     }
 
     static TravelLook sample(List<? extends BlockPos> path, int cursor, double x, double y, double z,

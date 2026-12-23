@@ -178,11 +178,42 @@ final class FabricBaritonePort implements BaritonePort, NativeBaritoneNavigator.
         }
     }
 
+    private Goal departure;
+    private long departureEpoch;
+    private int departureTick;
+    java.util.function.BiPredicate<IPathExecutor, Long> needsTurn;
+
+    @Override public void prepareDeparture(Goal goal, long epoch) {
+        if (client == null || client.player == null) return;
+        departure = goal;
+        departureTick = client.player.tickCount;
+        departureEpoch = epoch;
+    }
+
+    boolean walking(IPathExecutor path) {
+        return nativeIssued && departure != null && path.getPath() != null && path.getPath().getGoal() == departure;
+    }
+
+    boolean shouldWaitForTurn() {
+        if (departure == null || !isClientThread() || client.player == null) return false;
+        int age = client.player.tickCount - departureTick;
+        if (age < 0 || age > WalkStartProcess.MAX_AGE || !ownsCustomGoal(departure)) return false;
+        var path = currentPath();
+        return path != null && path.getPath() != null
+                && WalkStartProcess.atStart(departure, activeGoal(), path.getPath().getGoal(), path.getPosition())
+                && needsTurn != null && needsTurn.test(path, departureEpoch);
+    }
+
+    @Override public boolean awaitingTurn(Goal goal) {
+        return departure == goal && shouldWaitForTurn();
+    }
+
     @Override public void startNativeGoal(Goal goal) {
         if (!isClientThread()) {
             throw new IllegalStateException("Baritone goal mutation must run on the client thread");
         }
         retiredGoal = null;
+        departure = null;
         nativeIssued = true;
         long call1 = Flight.attempt("FabricBaritonePort.setGoalAndPath");
         baritone.getCustomGoalProcess().setGoalAndPath(goal);
@@ -205,6 +236,7 @@ final class FabricBaritonePort implements BaritonePort, NativeBaritoneNavigator.
         if (!isClientThread()) {
             throw new IllegalStateException("Baritone cancellation must run on the client thread");
         }
+        departure = null;
         if (settingsScope != null && settingsScope.owner() == BaritoneSettingsScope.Owner.GUARD) {
             nativeIssued = false;
             LOG.info("MCAICORE N2 native_route_cancel_skipped owner=GUARD reason={}", reason);
@@ -247,6 +279,12 @@ final class FabricBaritonePort implements BaritonePort, NativeBaritoneNavigator.
     @Override public boolean isCalcInProgress() { return baritone.getPathingBehavior().getInProgress().isPresent(); }
     @Override public boolean isCustomGoalActive() { return baritone.getCustomGoalProcess().isActive(); }
     java.util.function.BiConsumer<IPathExecutor, Long> travelLook;
+    java.util.function.BiFunction<Float, Long, NativeBaritoneNavigator.Alignment> departureLook;
+
+    @Override public NativeBaritoneNavigator.Alignment alignDeparture(float bearing, long epoch) {
+        if (baritone.getMineProcess().isActive()) return NativeBaritoneNavigator.Alignment.DENIED;
+        return departureLook == null ? NativeBaritoneNavigator.Alignment.READY : departureLook.apply(bearing, epoch);
+    }
 
     @Override public void facePath(IPathExecutor path, long epoch) {
         if (travelLook != null) travelLook.accept(path, epoch);
