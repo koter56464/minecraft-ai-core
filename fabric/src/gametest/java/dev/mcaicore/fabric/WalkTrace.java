@@ -10,7 +10,7 @@ import net.minecraft.client.Minecraft;
 /** Test-only route samples. Use the same tick as capture.csv, even when the GPU drops a frame. */
 final class WalkTrace {
     private final StringBuilder rows = new StringBuilder(
-            "tick,x,y,z,yaw,pitch,vx,vz,ground,wet,collision,hurt,pathing,cursor,nodes\n");
+            "tick,x,y,z,yaw,pitch,vx,vz,ground,wet,collision,hurt,pathing,cursor,nodes,destination,nextPath,sprinting\n");
 
     void record(Minecraft client, long tick) {
         var p = client.player;
@@ -32,7 +32,12 @@ final class WalkTrace {
                 rows.append(a.getX()).append(' ').append(a.getY()).append(' ').append(a.getZ());
             }
         }
-        rows.append('\n');
+        rows.append(',');
+        if (current != null && current.getPath() != null) {
+            var end = current.getPath().getDest();
+            rows.append(end.getX()).append(' ').append(end.getY()).append(' ').append(end.getZ());
+        }
+        rows.append(',').append(pathing.getNext() != null).append(',').append(p.isSprinting()).append('\n');
     }
 
     void save(Path folder) {

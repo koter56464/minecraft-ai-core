@@ -7,16 +7,15 @@ import net.minecraft.client.gui.screens.worldselection.WorldCreationUiState;
 import net.minecraft.core.BlockPos;
 import net.minecraft.world.Difficulty;
 import net.minecraft.world.item.Items;
+import net.minecraft.world.level.GameType;
 import net.minecraft.world.level.levelgen.presets.WorldPresets;
 
-/** Explicit runner only. Replay a recorded starting pose on natural terrain.
- * No intervention after the command. The server verifies the delivery. */
+/** Explicit runner only. Use an ordinary spawn unless a recorded starting
+ * pose is supplied. No intervention after the command. The server verifies delivery. */
 public final class WalkReturnGameTest implements FabricClientGameTest {
     @Override public void runTest(ClientGameTestContext ctx) {
         long seed = Long.parseLong(System.getProperty("mcaicore.test.seed"));
-        String[] pose = System.getProperty("mcaicore.walk.from").split(",");
-        BlockPos start = new BlockPos(Integer.parseInt(pose[0]), Integer.parseInt(pose[1]), Integer.parseInt(pose[2]));
-        int yaw = pose.length == 4 ? Integer.parseInt(pose[3]) : 0;
+        String pose = System.getProperty("mcaicore.walk.from", "spawn");
         var core = GameplayTestSupport.core();
         try (var world = ctx.worldBuilder().setUseConsistentSettings(false).adjustSettings(s -> {
             s.setWorldType(s.getNormalPresetList().stream()
@@ -26,30 +25,45 @@ public final class WalkReturnGameTest implements FabricClientGameTest {
             s.setDifficulty(Difficulty.HARD);
             s.setBonusChest(false);
         }).create()) {
-            GameplayTestSupport.ready(ctx, world, core);
+            var spawn = GameplayTestSupport.ready(ctx, world, core);
             var server = world.getServer();
-            server.runCommand("tp @p " + (start.getX() + .5) + " " + start.getY()
-                    + " " + (start.getZ() + .5) + " " + yaw + " 0");
-            ctx.waitFor(c -> start.equals(c.player.blockPosition()) && c.player.onGround(), 160);
+            final BlockPos start;
+            if (pose.equals("spawn")) {
+                start = spawn;
+            } else {
+                String[] fields = pose.split(",");
+                if (fields.length < 3 || fields.length > 4) throw new IllegalArgumentException("Expected x,y,z[,yaw]");
+                start = new BlockPos(Integer.parseInt(fields[0]), Integer.parseInt(fields[1]), Integer.parseInt(fields[2]));
+                int yaw = fields.length == 4 ? Integer.parseInt(fields[3]) : 0;
+                server.runCommand("tp @p " + (start.getX() + .5) + " " + start.getY()
+                        + " " + (start.getZ() + .5) + " " + yaw + " 0");
+                ctx.waitFor(c -> start.equals(c.player.blockPosition()) && c.player.onGround(), 160);
+            }
             ctx.waitTicks(16);
             ctx.runOnClient(c -> core.guiController().resetDefaults());
             if (!server.computeOnServer(s -> {
                 var player = s.getPlayerList().getPlayers().getFirst();
                 return start.equals(player.blockPosition()) && player.onGround()
-                        && player.getInventory().isEmpty() && s.overworld().getSeed() == seed;
+                        && player.getInventory().isEmpty() && s.overworld().getSeed() == seed
+                        && s.getWorldData().getDifficulty() == Difficulty.HARD && player.gameMode() == GameType.SURVIVAL;
             })) throw new AssertionError("Unexpected walk start");
+            System.out.println("WALK_START seed=" + seed + " pose=" + pose + " spawn=" + spawn + " start=" + start);
             try (var video = new TrialVideo("walk")) {
                 GameplayTestSupport.command(ctx, "mcaicore goal oak_log 1 48");
                 ctx.waitFor(c -> core.universalGoal().active()
                         || core.universalGoal().state().phase() == UniversalGoalMission.Phase.FAILED, 100);
                 long begin = ctx.computeOnClient(c -> core.taskSnapshot().activeWorldTick());
                 long[] first = {-1};
+                long[] spawnTicks = {-1};
                 float[] minHealth = {ctx.computeOnClient(c -> c.player.getHealth())};
                 ctx.waitFor(c -> {
                     long t = core.taskSnapshot().activeWorldTick() - begin;
                     minHealth[0] = Math.min(minHealth[0], c.player.getHealth());
                     video.sample(c, t);
-                    if (first[0] < 0 && c.player.getInventory().countItem(Items.OAK_LOG) > 0) first[0] = t;
+                    if (first[0] < 0 && c.player.getInventory().countItem(Items.OAK_LOG) > 0) {
+                        first[0] = t;
+                        spawnTicks[0] = c.player.tickCount;
+                    }
                     return !core.universalGoal().active();
                 }, 18000);
                 var state = ctx.computeOnClient(c -> core.universalGoal().state());
@@ -61,7 +75,8 @@ public final class WalkReturnGameTest implements FabricClientGameTest {
                             && p.getInventory().countItem(Items.OAK_LOG) >= 1;
                 });
                 System.out.println("WALK_RESULT seed=" + seed + " start=" + start + " home=" + home
-                        + " first=" + first[0] + " elapsed=" + elapsed + " delivered=" + delivered + " minHp=" + minHealth[0]);
+                        + " first=" + first[0] + " elapsed=" + elapsed + " delivered=" + delivered + " minHp=" + minHealth[0]
+                        + " spawnTicks=" + spawnTicks[0]);
                 if (minHealth[0] < 20) throw new AssertionError("Injured during walk: " + minHealth[0]);
                 if (!delivered || first[0] < 0 || state.phase() != UniversalGoalMission.Phase.SUCCEEDED)
                     throw new AssertionError("Walk failed " + state);
