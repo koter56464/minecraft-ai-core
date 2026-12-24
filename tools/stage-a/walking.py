@@ -31,6 +31,7 @@ def analyze(events):
     """Report each mission separately. Use snapshot scope, never infer authority from a missing change event."""
     state = replay.State()
     starts, ends, first_log, legs = {}, {}, {}, {}
+    food_missions = {}
     samples, lengths, holds = defaultdict(list), defaultdict(float), defaultdict(list)
     previous = None
     gaps = 0
@@ -45,12 +46,19 @@ def analyze(events):
             previous = None
             stationary = None
             continue
+        world = tuple(scope.get(i) for i in ("sessionRef", "generation", "life"))
+        if event.get("source") == "FOOD":
+            if k == "LeaseBound" and mission:
+                food_missions[world] = mission
+            elif k == "MissionEnded":
+                # BehaviorFlight restores the parent GOAL (or 0) on LeaseEnded,
+                # before the food coordinator emits its own terminal event.
+                mission = food_missions.pop(world, None)
         if not mission:
             if k in ("WorldKeyframe", "WorldDelta"):
                 state.apply(event)
                 previous = stationary = None
             continue
-        world = tuple(scope.get(i) for i in ("sessionRef", "generation", "life"))
         key = (world, mission)
         leg = scope.get("routeLeg", 0)
         if k == "LeaseBound":

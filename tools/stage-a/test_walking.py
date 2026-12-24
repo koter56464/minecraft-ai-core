@@ -60,6 +60,29 @@ class WalkingTests(unittest.TestCase):
         self.assertEqual(0, report["missions"][0]["owners"]["AGENT"]["longestStillPathTicks"])
         self.assertEqual(1, report["recordingGaps"])
 
+    def test_food_end_after_lease_restores_parent_scope(self):
+        # The recorder switches back to GOAL at LeaseEnded, before FOOD reports its result.
+        rows = [dict(row(0, "LeaseBound"), source="GOAL"), pose(0, 0), pose(1, .2),
+                row(1, "LeaseEnded"), dict(row(2, "LeaseBound", mission=9), source="FOOD"),
+                pose(2, 1, mission=9), pose(3, 1.2, mission=9),
+                row(3, "LeaseEnded", mission=9),
+                dict(row(3, "MissionEnded", reason="FOOD_REPLENISHED"), source="FOOD"),
+                dict(row(4, "LeaseBound"), source="GOAL"), pose(4, 2), pose(5, 1.8),
+                dict(row(6, "MissionEnded", reason="HOME"), source="GOAL")]
+        goal, food = analyze(rows)["missions"]
+        self.assertEqual((6, "HOME"), (goal["elapsed"], goal["reason"]))
+        self.assertEqual(2, goal["owners"]["AGENT"]["movingTicks"])
+        self.assertEqual(1, goal["owners"]["AGENT"]["over90"])
+        self.assertEqual((1, "FOOD_REPLENISHED"), (food["elapsed"], food["reason"]))
+        self.assertEqual(1, food["owners"]["AGENT"]["movingTicks"])
+
+    def test_food_outside_goal_can_end_without_current_mission(self):
+        rows = [dict(row(0, "LeaseBound", mission=7), source="FOOD"), pose(0, 0, mission=7),
+                pose(1, .2, mission=7), row(2, "LeaseEnded", mission=7),
+                dict(row(2, "MissionEnded", mission=0, reason="FOOD_DONE"), source="FOOD")]
+        food, = analyze(rows)["missions"]
+        self.assertEqual((2, "FOOD_DONE"), (food["elapsed"], food["reason"]))
+
     def test_unrelated_sessions_do_not_share_motion(self):
         report = analyze([row(0, "LeaseBound"), pose(0, 0), pose(1, .2), row(1, "MissionEnded"),
                           row(4, "LeaseBound", mission=4), pose(4, -10, mission=4), pose(5, -9.9, mission=4)])
