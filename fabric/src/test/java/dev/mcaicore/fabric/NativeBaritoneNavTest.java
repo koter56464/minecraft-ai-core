@@ -41,6 +41,40 @@ import org.slf4j.helpers.NOPLogger;
 import static org.junit.jupiter.api.Assertions.*;
 
 final class NativeBaritoneNavTest {
+    @Test void turnBeforeAnAdjacentDescentOnlyFromRestWithAnUnchangedLanding() {
+        var env = new FakeBaritoneEnv();
+        var port = new FabricBaritonePort(null, env.baritone, new BaritoneSettingsScope(new FakeSettings()), () -> true);
+        var world = new FakeWorldAccess();
+        var token = new CoreEngine.Token(UUID.randomUUID(), 1L);
+        var nav = new NativeBaritoneNavigator(port, world, () -> token, () -> { }, NOPLogger.NOP_LOGGER);
+        var calls = new ArrayList<Float>();
+        port.departureLook = (heading, epoch) -> {
+            calls.add(heading);
+            return NativeBaritoneNavigator.Alignment.TURNING;
+        };
+        var adjacent = new Point(1, 63, 0);
+        for (var point : List.of(new Point(1, 64, 0), new Point(1, 62, 0), new Point(1, 63, 1))) {
+            assertTrue(nav.startLeg("GOAL_EXCAVATION_STEP", List.of(point), point::equals, 1, 120));
+            assertTrue(env.customGoalActive);
+            nav.cancelHard("DONE");
+        }
+        assertTrue(calls.isEmpty());
+        assertTrue(nav.startLeg("GOAL_EXCAVATION_STEP", List.of(adjacent), adjacent::equals, 4, 120));
+        assertEquals(List.of(-90f), calls);
+        assertFalse(env.customGoalActive);
+        world.nonStandable.add(adjacent);
+        assertEquals(NativeBaritoneNavigator.Result.FAILED, nav.tick(12));
+        assertEquals("NO_SAFE_GOAL", nav.lastFailure());
+        assertFalse(env.customGoalActive);
+        world.nonStandable.clear();
+        world.player = new NativeBaritoneNavigator.PlayerState(new Point(0, 64, 0), .5, 64, .5, .15, 0, 0, true);
+        calls.clear();
+        assertTrue(nav.startLeg("GOAL_EXCAVATION_STEP", List.of(adjacent), adjacent::equals, 15, 120));
+        assertTrue(calls.isEmpty());
+        assertTrue(env.customGoalActive);
+        nav.cancelHard("DONE");
+    }
+
     @Test void newAuthorityNeedsAnotherInitialTurnButRelaysDoNot() {
         var env = new FakeBaritoneEnv();
         var port = new FabricBaritonePort(null, env.baritone, new BaritoneSettingsScope(new FakeSettings()), () -> true);

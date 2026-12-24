@@ -536,14 +536,26 @@ final class NativeBaritoneNavigator {
             // interrupt an existing executor, a jump, a pickup or a chase.
             // The first step of a cold executor can be an uninterruptible jump.
             // Subsequent turns use the actual first path, even if HOME is behind a wall.
-            if (publishedEpoch != identity.controlEpoch() && mayAlign(purpose)
+            // The one-block descent after a cut can be shorter than a
+            // half-turn. The landing is already certified and unambiguous,
+            // so face it from rest before movement, even in the same epoch.
+            var landing = "GOAL_EXCAVATION_STEP".equals(purpose) && activeGoalPoints.size() == 1
+                    ? activeGoalPoints.getFirst() : null;
+            boolean stepDown = landing != null && landing.y() == playerBlock.getY() - 1
+                    && Math.abs(landing.x() - playerBlock.getX()) + Math.abs(landing.z() - playerBlock.getZ()) == 1;
+            if ((stepDown || (publishedEpoch != identity.controlEpoch() && mayAlign(purpose)))
                     && !follow && atRest(player) && planningLimit > MAX_TURN_TICKS
                     && !world.isPlayerInWater() && idleExecutor() && !targetPredicate.test(player.blockPos())) {
-                departureBearing = TravelLook.departure(activeGoalPoints, player.x(), player.y(), player.z(), step -> {
-                    var pos = toBlockPos(step);
-                    return world.isChunkLoaded(pos) && world.isWithinTravelBounds(pos)
-                            && !world.isProtected(pos) && world.isStandable(step);
-                });
+                if (stepDown) {
+                    departureBearing = (float) Math.toDegrees(Math.atan2(
+                            player.x() - landing.x() - .5, landing.z() + .5 - player.z()));
+                } else {
+                    departureBearing = TravelLook.departure(activeGoalPoints, player.x(), player.y(), player.z(), step -> {
+                        var pos = toBlockPos(step);
+                        return world.isChunkLoaded(pos) && world.isWithinTravelBounds(pos)
+                                && !world.isProtected(pos) && world.isStandable(step);
+                    });
+                }
             }
             if (departureBearing == null) {
                 publishLeg();
