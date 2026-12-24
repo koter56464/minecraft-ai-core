@@ -73,13 +73,22 @@ record TravelLook(float yaw, float pitch) {
                            float yaw, float pitch, double vx, double vz) {
         if (cursor < 0 || cursor + 1 >= path.size()) return null;
         var start = path.get(cursor);
-        double dx = 0, dz = 0, length = 0, rise = 0;
+        double dx = 0, dz = 0, length = 0, rise = 0, bend = 0;
         for (int i = cursor; i + 1 < path.size() && i < cursor + 4 && length < 2; i++) {
             var a = path.get(i);
             var b = path.get(i + 1);
             double sx = b.getX() - a.getX(), sz = b.getZ() - a.getZ();
             double d = Math.hypot(sx, sz);
-            if (d == 0 || sx * dx + sz * dz < 0) break;
+            if (d == 0) break;
+            if (sx * dx + sz * dz < 0) {
+                // In a switchback the next step points behind the current one.
+                // Begin looking into the turn on the last block of the approach.
+                // Never choose a side for an ambiguous straight reversal.
+                double side = dx * sz - dz * sx;
+                if (i == cursor + 1 && length < 1 && Math.abs(side) > 1e-5)
+                    bend = Math.copySign(54 * Math.min(1, (1 - length) * 2), side);
+                break;
+            }
             double remaining = d;
             if (i == cursor) {
                 double along = ((x - start.getX() - .5) * sx + (z - start.getZ() - .5) * sz) / d;
@@ -91,7 +100,7 @@ record TravelLook(float yaw, float pitch) {
             rise += (b.getY() - a.getY()) * take / d;
             length += take;
         }
-        if (length < .35) return null;
+        if (length < .35 && bend == 0) return null;
         double heading = Math.toDegrees(Math.atan2(-dx, dz));
         if (cursor == 0) {
             // The first step can run perpendicular to the rest of the path.
@@ -107,7 +116,8 @@ record TravelLook(float yaw, float pitch) {
                 heading += weight * Math.IEEEremainder(first - heading, 360);
             }
         }
-        double error = Math.IEEEremainder(walkingHeading(heading, vx, vz) - yaw, 360);
+        double desired = walkingHeading(heading + bend, vx, vz, Math.max(30, Math.abs(bend)));
+        double error = Math.IEEEremainder(desired - yaw, 360);
         double slope = Math.clamp(-rise * 22 / Math.max(1.5, length), -18, 22);
         return new TravelLook(yaw + turn(error, 16), pitch + turn(6 + slope - pitch, 8));
     }
@@ -116,10 +126,14 @@ record TravelLook(float yaw, float pitch) {
     // old tangent can point straight into a wall. Limit the visual lead
     // while moving. At rest the new path must be free to turn us around.
     static double walkingHeading(double heading, double vx, double vz) {
+        return walkingHeading(heading, vx, vz, 30);
+    }
+
+    private static double walkingHeading(double heading, double vx, double vz, double limit) {
         if (Math.hypot(vx, vz) < .07) return heading;
         double course = Math.toDegrees(Math.atan2(-vx, vz));
         double lead = Math.IEEEremainder(heading - course, 360);
-        return course + Math.clamp(lead, -30, 30);
+        return course + Math.clamp(lead, -limit, limit);
     }
 
     static TravelLook sample(List<? extends BlockPos> path, int cursor, double x, double y, double z,

@@ -6,6 +6,39 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 class TravelLookTest {
+    @Test void anticipatesBothSwitchbackDirectionsBeforeLandingWithoutTurningIntoTheWallEarly() {
+        var p = BlockPos.ZERO;
+        for (int sign : List.of(-1, 1)) {
+            var path = List.of(p.west(), p, p.east().above(), p.offset(0, 2, sign));
+            float yaw = -90;
+            assertEquals(yaw, TravelLook.walk(path, 1, .5, .5, yaw, 0, .1, 0).yaw());
+            for (double x : new double[] { .75, .81, .88, .97, 1.04, 1.13, 1.21 }) {
+                float turned = TravelLook.walk(path, 1, x, .5, yaw, -3, .11, 0).yaw();
+                assertTrue((turned - yaw) * sign >= 0 && Math.abs(turned - yaw) <= 16);
+                yaw = turned;
+            }
+            assertTrue((yaw + 90) * sign > 30 && (yaw + 90) * sign <= 54);
+        }
+        var reverse = List.of(p.west(), p, p.east(), p);
+        assertEquals(-90, TravelLook.walk(reverse, 1, .9, .5, -90, 0, .08, 0).yaw());
+    }
+
+    @Test void rearmOnlyAfterRealPathProgressNeverByRepeatedPlanningAtRest() {
+        var window = new WalkStartProcess.Window();
+        var p = BlockPos.ZERO;
+        assertTrue(window.atFirstStep(p, 0, 90));
+        assertTrue(window.atFirstStep(p, 0, 100));
+        assertFalse(window.atFirstStep(p, 0, 101));
+        assertFalse(window.atFirstStep(p.east(8), 0, 102));
+        assertFalse(window.atFirstStep(p, 2, 103));
+        assertFalse(window.atFirstStep(p.east(), 0, 104));
+        assertFalse(window.atFirstStep(p.east(8), 0, 105));
+        assertFalse(window.atFirstStep(p.east(), 6, 106));
+        assertTrue(window.atFirstStep(p.east(8), 0, 110));
+        assertFalse(window.atFirstStep(p.east(8), 0, 121));
+        assertFalse(window.atFirstStep(p.east(8), 0, 99));
+    }
+
     @Test void launchAlongFirstEdgeBeforeLeadingTheSecondOne() {
         var p = BlockPos.ZERO;
         var bend = List.of(p, p.east(), p.east().north().below());

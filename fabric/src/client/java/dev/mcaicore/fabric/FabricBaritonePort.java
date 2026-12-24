@@ -180,13 +180,13 @@ final class FabricBaritonePort implements BaritonePort, NativeBaritoneNavigator.
 
     private Goal departure;
     private long departureEpoch;
-    private int departureTick;
+    private WalkStartProcess.Window turnWindow;
     java.util.function.BiPredicate<IPathExecutor, Long> needsTurn;
 
     @Override public void prepareDeparture(Goal goal, long epoch) {
         if (client == null || client.player == null) return;
         departure = goal;
-        departureTick = client.player.tickCount;
+        turnWindow = new WalkStartProcess.Window();
         departureEpoch = epoch;
     }
 
@@ -196,12 +196,12 @@ final class FabricBaritonePort implements BaritonePort, NativeBaritoneNavigator.
 
     boolean shouldWaitForTurn() {
         if (departure == null || !isClientThread() || client.player == null) return false;
-        int age = client.player.tickCount - departureTick;
-        if (age < 0 || age > WalkStartProcess.MAX_AGE || !ownsCustomGoal(departure)) return false;
         var path = currentPath();
-        return path != null && path.getPath() != null
-                && WalkStartProcess.atStart(departure, activeGoal(), path.getPath().getGoal(), path.getPosition())
-                && needsTurn != null && needsTurn.test(path, departureEpoch);
+        if (path == null || path.getPath() == null || path.getPath().getGoal() != departure) return false;
+        int cursor = path.getPosition();
+        if (!turnWindow.atFirstStep(path.getPath().getSrc(), cursor, client.player.tickCount)) return false;
+        return WalkStartProcess.atStart(departure, activeGoal(), path.getPath().getGoal(), cursor)
+                && ownsCustomGoal(departure) && needsTurn != null && needsTurn.test(path, departureEpoch);
     }
 
     @Override public boolean awaitingTurn(Goal goal) {
