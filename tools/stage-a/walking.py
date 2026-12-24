@@ -1,0 +1,121 @@
+"""Measure actual travel in one v2 Flight journal. No game, video or network required."""
+import argparse
+from collections import defaultdict
+import json
+import math
+from pathlib import Path
+
+import replay
+
+
+def summary(samples):
+    angles = sorted(s["angle"] for s in samples)
+    # Intervals are kept in tick order for seeking in the original recording.
+    intervals = []
+    for sample in samples:
+        if sample["angle"] <= 90:
+            continue
+        tick = sample["tick"]
+        if not intervals or intervals[-1]["last"] + 1 != tick or intervals[-1]["leg"] != sample["leg"]:
+            intervals.append(dict(first=tick, leg=sample["leg"], purpose=sample["purpose"]))
+        intervals[-1]["last"] = tick
+    return dict(movingTicks=len(samples), over60=sum(a > 60 for a in angles),
+                over90=sum(a > 90 for a in angles), over100=sum(a > 100 for a in angles),
+                mean=round(sum(angles) / len(angles), 2) if angles else None,
+                p90=round(angles[int(.9 * (len(angles) - 1))], 2) if angles else None,
+                backwardsXZ=round(sum(s["back"] for s in samples), 3),
+                intervals=intervals)
+
+
+def analyze(events):
+    """Report each mission separately. Use snapshot scope, never infer authority from a missing change event."""
+    state = replay.State()
+    starts, ends, first_log, legs = {}, {}, {}, {}
+    samples, lengths, holds = defaultdict(list), defaultdict(float), defaultdict(list)
+    previous = None
+    gaps = 0
+    stationary = None
+    for event in events:
+        k, p, tick = (event[key] for key in ("kind", "payload", "worldTick"))
+        scope = event.get("scope") or {}
+        mission = scope.get("missionId")
+        if k in ("RecordingGap", "Disconnect"):
+            state.apply(event)
+            gaps += int(k == "RecordingGap")
+            previous = None
+            stationary = None
+            continue
+        if not mission:
+            if k in ("WorldKeyframe", "WorldDelta"):
+                state.apply(event)
+                previous = stationary = None
+            continue
+        world = tuple(scope.get(i) for i in ("sessionRef", "generation", "life"))
+        key = (world, mission)
+        leg = scope.get("routeLeg", 0)
+        if k == "LeaseBound":
+            starts.setdefault(key, tick)
+        if k == "MissionEnded":
+            ends[key] = (tick, p.get("executor"), p.get("reason"))
+        if k == "RouteRequested":
+            legs[key, leg] = p.get("purpose")
+        if (k == "Receipt" and p.get("attribution") == "CONFIRMED" and p.get("executor") == "CREDITED"
+                and p.get("count", 0) > 0 and str(p.get("item")).endswith("_log")):
+            first_log.setdefault(key, tick)
+        # Observed follows the snapshot. Never carry the previous tick's
+        # pathing flag across cancellation, mission handoff or a lost record.
+        group = (key, scope.get("owner", "UNKNOWN"))
+        if k == "Observed" and p.get("pathing") and stationary == (group, tick, leg):
+            elapsed = tick - starts[key]
+            if not holds[group] or holds[group][-1][1] != elapsed - 1 or holds[group][-1][2] != leg:
+                holds[group].append([elapsed, elapsed, leg])
+            holds[group][-1][1] = elapsed
+            stationary = None
+        if k not in ("WorldKeyframe", "WorldDelta"):
+            continue
+        stationary = None
+        view = state.apply(event)
+        if view is None or key not in starts or key in ends:
+            previous = None
+            continue
+        x, y, z, yaw = (view[i] for i in ("x", "y", "z", "yaw"))
+        before, previous = previous, (key, tick, x, y, z, yaw)
+        if not before or before[:2] != (key, tick - 1):
+            continue
+        _, _, px, py, pz, old_yaw = before
+        dx, dz = x - px, z - pz
+        distance = math.hypot(dx, dz)
+        lengths[group] += distance
+        elapsed = tick - starts[key]
+        if (leg and distance < .02 and abs(y - py) < .02
+                and abs(math.remainder(yaw - old_yaw, 360)) < 2
+                and not (view.get("mining") or view.get("using"))):
+            stationary = (group, tick, leg)
+        if distance >= .08:
+            course = math.degrees(math.atan2(-dx, dz))
+            angle = abs(math.remainder(course - yaw, 360))
+            samples[group].append(dict(tick=elapsed, leg=leg, purpose=legs.get((key, leg)),
+                                       angle=angle, back=max(0, -distance * math.cos(math.radians(angle)))))
+    missions = []
+    for key, start in starts.items():
+        end, result, reason = ends.get(key, (None, None, None))
+        owners = {}
+        for group, dist in lengths.items():
+            if group[0] != key:
+                continue
+            paused = max((b - a + 1 for a, b, leg in holds[group]), default=0)
+            owners[group[1]] = dict(**summary(samples[group]), totalXZ=round(dist, 2),
+                                    longestStillPathTicks=paused)
+        missions.append(dict(missionId=key[1], start=start, elapsed=end - start if end is not None else None,
+                             result=result, reason=reason, firstLog=first_log[key] - start if key in first_log else None,
+                             owners=owners))
+    return dict(recordingGaps=gaps, missions=missions)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("journal", type=Path, help="directory containing a Flight manifest.json")
+    args = parser.parse_args()
+    manifest = replay.read(args.journal)
+    replay.check(manifest["closed"], "journal still open")
+    print(json.dumps(analyze(replay.events(args.journal, manifest)), indent=2))
