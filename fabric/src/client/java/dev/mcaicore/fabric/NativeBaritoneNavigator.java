@@ -101,6 +101,7 @@ final class NativeBaritoneNavigator {
     private long nextLegId = 1;
     private LegIdentity activeLeg;
     private Float departureBearing;
+    private long publishedEpoch = Long.MIN_VALUE;
     private final MovementWindow movement = new MovementWindow();
     private final WaterTransit swim = new WaterTransit();
     private final java.util.Map<Point, Long> loopTargets = new java.util.HashMap<>();
@@ -535,9 +536,14 @@ final class NativeBaritoneNavigator {
             // interrupt an existing executor, a jump, a pickup or a chase.
             // The first step of a cold executor can be an uninterruptible jump.
             // Subsequent turns use the actual first path, even if HOME is behind a wall.
-            if (legId == 1 && mayAlign(purpose) && !follow && atRest(player) && planningLimit > MAX_TURN_TICKS
+            if (publishedEpoch != identity.controlEpoch() && mayAlign(purpose)
+                    && !follow && atRest(player) && planningLimit > MAX_TURN_TICKS
                     && !world.isPlayerInWater() && idleExecutor() && !targetPredicate.test(player.blockPos())) {
-                departureBearing = TravelLook.departure(activeGoalPoints, player.x(), player.y(), player.z());
+                departureBearing = TravelLook.departure(activeGoalPoints, player.x(), player.y(), player.z(), step -> {
+                    var pos = toBlockPos(step);
+                    return world.isChunkLoaded(pos) && world.isWithinTravelBounds(pos)
+                            && !world.isProtected(pos) && world.isStandable(step);
+                });
             }
             if (departureBearing == null) {
                 publishLeg();
@@ -582,6 +588,7 @@ final class NativeBaritoneNavigator {
     private void publishLeg() {
         departureBearing = null;
         port.startNativeGoal(activeLeg.goal());
+        publishedEpoch = activeLeg.controlEpoch();
         if (!continuousFollow && mayAlign(activeLeg.purpose()))
             port.prepareDeparture(activeLeg.goal(), activeLeg.controlEpoch());
         port.observeRoute(activeGoalPoints, "SUBMITTED");

@@ -41,6 +41,25 @@ import org.slf4j.helpers.NOPLogger;
 import static org.junit.jupiter.api.Assertions.*;
 
 final class NativeBaritoneNavTest {
+    @Test void newAuthorityNeedsAnotherInitialTurnButRelaysDoNot() {
+        var env = new FakeBaritoneEnv();
+        var port = new FabricBaritonePort(null, env.baritone, new BaritoneSettingsScope(new FakeSettings()), () -> true);
+        var token = new AtomicReference<>(new CoreEngine.Token(UUID.randomUUID(), 1L));
+        var nav = new NativeBaritoneNavigator(port, new FakeWorldAccess(), token::get, () -> { }, NOPLogger.NOP_LOGGER);
+        var epochs = new ArrayList<Long>();
+        port.departureLook = (heading, epoch) -> {
+            epochs.add(epoch);
+            return NativeBaritoneNavigator.Alignment.READY;
+        };
+        var target = new Point(0, 64, -8);
+        for (long epoch : List.of(1L, 1L, 4L)) {
+            if (token.get().controlEpoch() != epoch) token.set(new CoreEngine.Token(UUID.randomUUID(), epoch));
+            assertTrue(nav.startLeg("GOAL_ORE_APPROACH", List.of(target), target::equals, 10, 120));
+            nav.cancelHard("DONE");
+        }
+        assertEquals(List.of(1L, 4L), epochs);
+    }
+
     @Test void turnOnlyTemporarilyPausesTheExactExecutorAtItsFirstStep() {
         var route = new baritone.api.pathing.goals.GoalBlock(1, 62, 3);
         var other = new baritone.api.pathing.goals.GoalBlock(1, 62, 3);

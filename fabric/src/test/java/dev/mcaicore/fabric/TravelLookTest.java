@@ -6,6 +6,35 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 class TravelLookTest {
+    @Test void turnTowardMotionWhenTheExecutorLeavesItsOldTangent() {
+        var p = BlockPos.ZERO;
+        var north = List.of(p, p.north(), p.north(2));
+        // Facing NW and running west, while the stale path still points north.
+        var moving = TravelLook.walk(north, 0, .5, .5, 145, 0, -.16, 0);
+        assertTrue(moving.yaw() < 145 && moving.yaw() >= 129);
+        assertTrue(TravelLook.walk(north, 0, .5, .5, 145, 0, 0, 0).yaw() > 145);
+        assertEquals(-179, Math.IEEEremainder(TravelLook.walkingHeading(-179, -.01, -.2), 360), 1e-5);
+        assertEquals(110, TravelLook.walkingHeading(110, -.2, 0), 1e-5);
+        assertEquals(170, TravelLook.walkingHeading(170, -.02, 0), 1e-5);
+    }
+
+    @Test void lookAlongAnIsolatedLedgeOnlyWhenTheOpeningIsUnambiguous() {
+        var high = new dev.mcaicore.C4SegmentedRoute.Point(4, 82, -13);
+        assertEquals(90f, TravelLook.departure(List.of(high), .5, 40, .5, p -> p.x() < 0));
+        assertNull(TravelLook.departure(List.of(high), .5, 40, .5, p -> p.x() != 0));
+        assertNull(TravelLook.departure(List.of(high), .5, 40, .5, p -> false));
+    }
+
+    @Test void anticipateUphillOnlyAcrossAnOpenLevelCorner() {
+        var high = new dev.mcaicore.C4SegmentedRoute.Point(-12, 73, -12);
+        var shaft = new dev.mcaicore.C4SegmentedRoute.Point(0, 73, 4);
+        assertEquals(135f, TravelLook.departure(List.of(high), .5, 45, .5, p -> true));
+        assertNull(TravelLook.departure(List.of(high), .5, 45, .5, p -> p.x() != 0));
+        assertNull(TravelLook.departure(List.of(high), .5, 45, .5, p -> p.z() != 0));
+        assertNull(TravelLook.departure(List.of(high), .5, 45, .5, p -> p.x() == 0 || p.z() == 0));
+        assertNull(TravelLook.departure(List.of(shaft), .5, 45, .5, p -> true));
+    }
+
     @Test void turnOnShallowStepOnlyWhileContactSurvivesCoasting() {
         java.util.function.Predicate<BlockPos> step = p -> p.getY() == (p.getX() >= 0 ? 70 : 69);
         assertTrue(FabricWorldPort.stableFooting(-.18, 71, .5, -.015, 0, step));
@@ -27,12 +56,12 @@ class TravelLookTest {
     @Test void tracksRealDetourAndLeadsCornersWithoutLookingBackAtPassedNodes() {
         var p = BlockPos.ZERO;
         var detour = List.of(p, p.west(), p.west(2), p.west(2).north(), p.north(), p.east().north());
-        assertEquals(16, TravelLook.walk(detour, 0, .5, .5, 0, 6).yaw());
-        var corner = TravelLook.walk(detour, 1, -1.3, .5, 90, 6);
+        assertEquals(16, TravelLook.walk(detour, 0, .5, .5, 0, 6, 0, 0).yaw());
+        var corner = TravelLook.walk(detour, 1, -1.3, .5, 90, 6, 0, 0);
         assertTrue(corner.yaw() > 90 && corner.yaw() <= 106);
-        assertNull(TravelLook.walk(List.of(p, p.west()), 0, -.7, .5, 90, 6));
-        assertNull(TravelLook.walk(List.of(p, p.above()), 0, .5, .5, 90, 6));
-        assertEquals(6, TravelLook.walk(detour, 0, .5, .5, 0, 6).pitch());
+        assertNull(TravelLook.walk(List.of(p, p.west()), 0, -.7, .5, 90, 6, 0, 0));
+        assertNull(TravelLook.walk(List.of(p, p.above()), 0, .5, .5, 90, 6, 0, 0));
+        assertEquals(6, TravelLook.walk(detour, 0, .5, .5, 0, 6, 0, 0).pitch());
     }
 
     @Test void anticipatesCoherentTravelWithoutAimingThroughDeepShaftsOrPickingArbitrarySides() {
@@ -40,10 +69,10 @@ class TravelLookTest {
         var south = new dev.mcaicore.C4SegmentedRoute.Point(0, 64, 10);
         var deep = new dev.mcaicore.C4SegmentedRoute.Point(0, 42, 4);
         var near = new dev.mcaicore.C4SegmentedRoute.Point(0, 64, 2);
-        assertNull(TravelLook.departure(List.of(north, south), .5, 64, .5));
-        assertNull(TravelLook.departure(List.of(deep), .5, 64, .5));
-        assertNull(TravelLook.departure(List.of(near), .5, 64, .5));
-        assertEquals(180f, Math.abs(TravelLook.departure(List.of(north), .5, 64, .5)));
+        assertNull(TravelLook.departure(List.of(north, south), .5, 64, .5, p -> true));
+        assertNull(TravelLook.departure(List.of(deep), .5, 64, .5, p -> true));
+        assertNull(TravelLook.departure(List.of(near), .5, 64, .5, p -> true));
+        assertEquals(180f, Math.abs(TravelLook.departure(List.of(north), .5, 64, .5, p -> true)));
         var look = TravelLook.align(0, 78, 180);
         assertEquals(16f, look.yaw());
         assertEquals(70f, look.pitch());

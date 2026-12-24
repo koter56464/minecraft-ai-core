@@ -18,13 +18,17 @@ record TravelLook(float yaw, float pitch) {
 
     // Only anticipate a fixed destination when all legal stances agree
     // on a bearing. The actual path takes over as soon as it is issued.
-    static Float departure(List<Point> goals, double x, double y, double z) {
+    static Float departure(List<Point> goals, double x, double y, double z,
+                           java.util.function.Predicate<Point> levelStep) {
         if (goals.isEmpty()) return null;
+        boolean uphill = false;
         double dx = 0, dz = 0;
         for (Point goal : goals) {
             double gx = goal.x() + .5 - x, gz = goal.z() + .5 - z;
             double range = Math.hypot(gx, gz);
-            if (range < 2.5 || Math.abs(goal.y() - y) > Math.max(2, range * .55)) return null;
+            double rise = goal.y() - y;
+            if (range < 2.5 || -rise > Math.max(2, range * .55) || (rise > 2 * range && range < 8)) return null;
+            uphill |= rise > Math.max(2, range * .55);
             dx += gx / range;
             dz += gz / range;
         }
@@ -33,6 +37,26 @@ record TravelLook(float yaw, float pitch) {
         for (Point goal : goals) {
             double gx = goal.x() + .5 - x, gz = goal.z() + .5 - z;
             if (gx * dx + gz * dz < .8 * length * Math.hypot(gx, gz)) return null;
+        }
+        // From a valley floor the goal can be far above the horizon.
+        // Anticipate its azimuth only across an observed, level opening.
+        // For diagonal exits require both sides of the corner to be clear.
+        if (uphill) {
+            var start = BlockPos.containing(x, y, z);
+            int sx = (int) Math.round(dx / length), sz = (int) Math.round(dz / length);
+            var here = new Point(start.getX(), start.getY(), start.getZ());
+            if (!levelStep.test(here.offset(sx, 0, sz)) || (sx != 0 && sz != 0
+                    && (!levelStep.test(here.offset(sx, 0, 0)) || !levelStep.test(here.offset(0, 0, sz))))) {
+                // A wall blocks the direct view. Look along the ledge
+                // only when there is a single unambiguous level exit.
+                Float exit = null;
+                for (var dir : net.minecraft.core.Direction.Plane.HORIZONTAL) {
+                    if (!levelStep.test(here.offset(dir.getStepX(), 0, dir.getStepZ()))) continue;
+                    if (exit != null) return null;
+                    exit = (float) Math.toDegrees(Math.atan2(-dir.getStepX(), dir.getStepZ()));
+                }
+                return exit;
+            }
         }
         return (float) Math.toDegrees(Math.atan2(-dx, dz));
     }
@@ -45,7 +69,8 @@ record TravelLook(float yaw, float pitch) {
     // Aim down the next two blocks of the polyline. A distant endpoint
     // can lie on the other side of a wall. Use terrain height instead of
     // eye height so every jump does not throw the view up and down.
-    static TravelLook walk(List<? extends BlockPos> path, int cursor, double x, double z, float yaw, float pitch) {
+    static TravelLook walk(List<? extends BlockPos> path, int cursor, double x, double z,
+                           float yaw, float pitch, double vx, double vz) {
         if (cursor < 0 || cursor + 1 >= path.size()) return null;
         var start = path.get(cursor);
         double dx = 0, dz = 0, length = 0, rise = 0;
@@ -67,9 +92,20 @@ record TravelLook(float yaw, float pitch) {
             length += take;
         }
         if (length < .35) return null;
-        double error = Math.IEEEremainder(Math.toDegrees(Math.atan2(-dx, dz)) - yaw, 360);
+        double heading = Math.toDegrees(Math.atan2(-dx, dz));
+        double error = Math.IEEEremainder(walkingHeading(heading, vx, vz) - yaw, 360);
         double slope = Math.clamp(-rise * 22 / Math.max(1.5, length), -18, 22);
         return new TravelLook(yaw + turn(error, 16), pitch + turn(6 + slope - pitch, 8));
+    }
+
+    // When the executor cuts a corner or replaces a partial path, the
+    // old tangent can point straight into a wall. Limit the visual lead
+    // while moving. At rest the new path must be free to turn us around.
+    static double walkingHeading(double heading, double vx, double vz) {
+        if (Math.hypot(vx, vz) < .07) return heading;
+        double course = Math.toDegrees(Math.atan2(-vx, vz));
+        double lead = Math.IEEEremainder(heading - course, 360);
+        return course + Math.clamp(lead, -30, 30);
     }
 
     static TravelLook sample(List<? extends BlockPos> path, int cursor, double x, double y, double z,

@@ -918,8 +918,11 @@ public final class FabricWorldPort implements GuardPort {
                 || path != baritone.getPathingBehavior().getCurrent()) return null;
         var input = baritone.getInputOverrideHandler();
         if (input.isInputForcedDown(Input.CLICK_LEFT) || input.isInputForcedDown(Input.CLICK_RIGHT)) return null;
-        if (walking) return TravelLook.walk(path.getPath().positions(), path.getPosition(), p.getX(), p.getZ(),
-                p.getYRot(), p.getXRot());
+        if (walking) {
+            var motion = p.hurtTime > 0 || p.isInWater() ? Vec3.ZERO : p.getDeltaMovement();
+            return TravelLook.walk(path.getPath().positions(), path.getPosition(), p.getX(), p.getZ(),
+                    p.getYRot(), p.getXRot(), motion.x, motion.z);
+        }
         return TravelLook.sample(path.getPath().positions(), path.getPosition(), p.getX(), p.getY(),
                 p.getZ(), p.getYRot(), p.getXRot());
     }
