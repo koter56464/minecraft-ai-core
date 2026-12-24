@@ -256,6 +256,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
     private BlockPos confirmedOrigin;
     private boolean craftBegun;
     private final Set<ChunkPos> exploredChunks = new HashSet<>();
+    private final SurfaceWalk surfaceWalk = new SurfaceWalk();
     private final Map<BlockPos, Long> rejectedLogs = new java.util.LinkedHashMap<>();
     private BlockPos woodFrontier;
     private java.lang.ref.WeakReference<net.minecraft.client.multiplayer.ClientLevel> woodLevel = new java.lang.ref.WeakReference<>(null);
@@ -694,6 +695,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         travelledFloors.clear();
         workstations.resetMission();
         exploredChunks.clear();
+        surfaceWalk.clear();
         explorationAttempts = 0;
         primaryStepFailure = null;
     }
@@ -1702,10 +1704,15 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
                         && client.level.getChunkSource().hasChunk(chunk.x(), chunk.z())) chunks.add(chunk);
             }
         }
+        boolean surfaceSurvey = !underground && client.player.onGround() && !client.player.isInWater()
+                && client.level.canSeeSky(player);
+        if (surfaceSurvey) surfaceWalk.observe(player, client.player.getYRot());
         chunks.sort(Comparator.comparingDouble(chunk -> {
             BlockPos mid = chunk.getMiddleBlockPosition(player.getY());
             double penalty = home != null && horizontalDistanceSq(home, mid) > 68L * 68L ? 4096.0 : 0.0;
-            return frontierCost(player, mid, underground ? null : woodFrontier) + penalty;
+            double cost = surfaceSurvey && woodFrontier == null ? surfaceWalk.cost(player, mid)
+                    : frontierCost(player, mid, underground ? null : woodFrontier);
+            return cost + penalty;
         }));
         for (ChunkPos chunk : chunks) {
             var goals = new ArrayList<Point>();
@@ -1726,6 +1733,11 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
             }
             exploredChunks.add(chunk);
             if (goals.isEmpty()) continue;
+            if (surfaceSurvey) SurfaceWalk.addLandings(player, chunk, goals, p -> {
+                var cell = blockPos(p);
+                return ExecutionBounds.contains(home, cell) && isLoaded(cell)
+                        && !protection.isProtectedForTravel(cell) && standable(p);
+            });
             // The nearest connected landing is a better bridge than a blind drop
             // to a lower cavern. Retain the other valid endpoints as alternatives.
             if (underground) goals.sort(Comparator.comparingDouble(pt ->
@@ -1932,6 +1944,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         this.excavationLegs = lastQuarryPickupLeg = 0;
         this.oreApproaches = List.of();
         this.exploredChunks.clear();
+        this.surfaceWalk.clear();
         this.explorationAttempts = 0;
         this.approachSettleRetries = 0;
         this.failedGatherApproaches = 0;
