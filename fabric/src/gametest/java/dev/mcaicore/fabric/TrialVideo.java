@@ -9,6 +9,7 @@ final class TrialVideo implements AutoCloseable {
     final Thread writer;
     long last = -1;
     private final java.nio.file.Path out;
+    private final WalkTrace trace = Boolean.getBoolean("mcaicore.walk.trace") ? new WalkTrace() : null;
 
     TrialVideo(String scene) {
         String base = System.getProperty("mcaicore.trial.video");
@@ -30,6 +31,7 @@ final class TrialVideo implements AutoCloseable {
     void sample(net.minecraft.client.Minecraft mc, long elapsed) {
         if (writer == null || done || last == elapsed) return;
         last = elapsed;
+        if (trace != null) trace.record(mc, elapsed);
         var bytes = pool.poll();
         if (bytes == null) return;
         long time = System.currentTimeMillis();
@@ -89,5 +91,6 @@ final class TrialVideo implements AutoCloseable {
         if (writer == null) return;
         done=true;
         try { writer.join(12500); } catch(InterruptedException e) {Thread.currentThread().interrupt();}
+        if (trace != null) trace.save(out);
     }
 }
