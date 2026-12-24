@@ -931,21 +931,39 @@ public final class FabricWorldPort implements GuardPort {
     // the ledge. Do not pause a recovery step or a coasting departure.
     static boolean stableFooting(double x, double y, double z, double vx, double vz,
                                  java.util.function.Predicate<BlockPos> floor) {
+        return stableFooting(x, y, z, vx, vz, floor, ignored -> false);
+    }
+
+    static boolean stableFooting(double x, double y, double z, double vx, double vz,
+                                 java.util.function.Predicate<BlockPos> floor,
+                                 java.util.function.Predicate<BlockPos> shallows) {
         if (Math.hypot(vx, vz) > .09 || y != Math.floor(y)) return false;
         // On ordinary floors friction <= .65 gives a glide < 3 times
         // horizontal velocity. Require a contact patch throughout that
         // envelope, and at most one dry step under the remaining corners.
         double drift = 3 * Math.max(Math.abs(vx), Math.abs(vz));
         double outer = .30 + drift, inner = .25 - drift;
-        boolean full = true, contact = false;
+        boolean full = true, contact = false, bank = false;
         for (int a = -1; a <= 1; a += 2) for (int b = -1; b <= 1; b += 2) {
             var edge = BlockPos.containing(x + a * outer, y - 1, z + b * outer);
             if (!floor.test(edge)) {
-                if (!floor.test(edge.below())) return false;
+                if (!floor.test(edge.below())) {
+                    if (!shallows.test(edge)) return false;
+                    bank = true;
+                }
                 full = false;
             }
             if (inner > 0 && !contact)
                 contact = floor.test(BlockPos.containing(x + a * inner, y - 1, z + b * inner));
+        }
+        if (bank) {
+            // Water is never support. Allow the outer edge to overhang a
+            // single source block only if the centre and its full coast
+            // envelope, plus a margin, stay entirely on solid dry ground.
+            double margin = .1 + drift;
+            for (int a = -1; a <= 1; a += 2) for (int b = -1; b <= 1; b += 2) {
+                if (!floor.test(BlockPos.containing(x + a * margin, y - 1, z + b * margin))) return false;
+            }
         }
         return full || contact;
     }
@@ -961,15 +979,19 @@ public final class FabricWorldPort implements GuardPort {
             return state.getFluidState().isEmpty() && !PickupTerrain.hazard(state)
                     && feet.getFluidState().isEmpty() && !PickupTerrain.hazard(feet)
                     && state.isCollisionShapeFullBlock(client.level, pos) && state.getBlock().getFriction() <= .65f;
-        });
+        }, pos -> isChunkLoaded(pos) && client.level.getBlockState(pos).is(Blocks.WATER)
+                && client.level.getFluidState(pos).isSource()
+                && PickupTerrain.walkable(client, new dev.mcaicore.C4SegmentedRoute.Point(
+                        pos.getX(), pos.getY(), pos.getZ())));
     }
 
     boolean needsTurn(baritone.api.pathing.path.IPathExecutor path) {
         var p = client.player;
         if (!stableFooting()) return false;
         var look = pathLook(path, true);
-        // A saturated steering step means a large remaining turn.
-        return look != null && Math.abs(look.yaw() - p.getYRot()) >= 11;
+        // Wait down to about 32 degrees of heading error at TravelLook's
+        // easing rate. The process also has a strict age and cursor bound.
+        return look != null && Math.abs(look.yaw() - p.getYRot()) >= 6;
     }
 
     NativeBaritoneNavigator.Alignment alignDeparture(float bearing) {

@@ -93,6 +93,20 @@ record TravelLook(float yaw, float pitch) {
         }
         if (length < .35) return null;
         double heading = Math.toDegrees(Math.atan2(-dx, dz));
+        if (cursor == 0) {
+            // The first step can run perpendicular to the rest of the path.
+            // Look at its actual centre, including an off-centre pickup start,
+            // then blend into the longer tangent as the player accelerates.
+            var next = path.get(1);
+            double tx = next.getX() + .5 - x, tz = next.getZ() + .5 - z;
+            double along = tx * (next.getX() - start.getX()) + tz * (next.getZ() - start.getZ());
+            if (along > 0) {
+                double weight = Math.clamp((Math.hypot(tx, tz) - .25) / .4, 0, 1)
+                        * Math.clamp((.16 - Math.hypot(vx, vz)) / .10, 0, 1);
+                double first = Math.toDegrees(Math.atan2(-tx, tz));
+                heading += weight * Math.IEEEremainder(first - heading, 360);
+            }
+        }
         double error = Math.IEEEremainder(walkingHeading(heading, vx, vz) - yaw, 360);
         double slope = Math.clamp(-rise * 22 / Math.max(1.5, length), -18, 22);
         return new TravelLook(yaw + turn(error, 16), pitch + turn(6 + slope - pitch, 8));

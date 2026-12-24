@@ -6,6 +6,28 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 class TravelLookTest {
+    @Test void launchAlongFirstEdgeBeforeLeadingTheSecondOne() {
+        var p = BlockPos.ZERO;
+        var bend = List.of(p, p.east(), p.east().north().below());
+        assertEquals(-90, TravelLook.walk(bend, 0, .5, .5, -90, 0, 0, 0).yaw());
+        assertTrue(TravelLook.walk(bend, 0, 1.25, .5, -90, 0, .14, 0).yaw() < -90);
+        var straight = List.of(p, p.north(), p.north(2));
+        // A player offset to the left must move diagonally into the corridor.
+        assertTrue(TravelLook.walk(straight, 0, .04, .5, 180, 0, 0, 0).yaw() > 180);
+        assertEquals(180, TravelLook.walk(straight, 0, .5, .5, 180, 0, 0, 0).yaw());
+    }
+
+    @Test void shorelineNeedsDryCoreAndObservedShallowsAcrossTheFullCoast() {
+        java.util.function.Predicate<BlockPos> ground = p -> p.getY() == 70 && p.getX() >= 0;
+        java.util.function.Predicate<BlockPos> shallow = p -> p.getY() == 70 && p.getX() == -1;
+        assertTrue(FabricWorldPort.stableFooting(.24, 71, .5, -.03, 0, ground, shallow));
+        assertFalse(FabricWorldPort.stableFooting(.24, 71, .5, -.03, 0, ground, p -> false));
+        assertFalse(FabricWorldPort.stableFooting(.24, 71, .5, -.06, 0, ground, shallow));
+        assertFalse(FabricWorldPort.stableFooting(.02, 71, .5, 0, 0, ground, shallow));
+        assertFalse(FabricWorldPort.stableFooting(-.12, 71, .5, 0, 0, ground, shallow));
+        assertFalse(FabricWorldPort.stableFooting(.24, 71, .5, 0, 0, p -> false, p -> true));
+    }
+
     @Test void turnTowardMotionWhenTheExecutorLeavesItsOldTangent() {
         var p = BlockPos.ZERO;
         var north = List.of(p, p.north(), p.north(2));
