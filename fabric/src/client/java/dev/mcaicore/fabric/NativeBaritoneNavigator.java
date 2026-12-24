@@ -52,6 +52,7 @@ final class NativeBaritoneNavigator {
         PlayerState player();
         boolean isChunkLoaded(BlockPos pos);
         boolean isStandable(Point pos);
+        default boolean hasDropHeadroom(Point landing) { return false; }
         default boolean isPickupStandable(Point pos) { return isStandable(pos); }
         default boolean hasPickupExit(BlockPos landing, BlockPos departure) { return false; }
         boolean isWithinTravelBounds(BlockPos pos);
@@ -553,7 +554,8 @@ final class NativeBaritoneNavigator {
                     departureBearing = TravelLook.departure(activeGoalPoints, player.x(), player.y(), player.z(), step -> {
                         var pos = toBlockPos(step);
                         return world.isChunkLoaded(pos) && world.isWithinTravelBounds(pos)
-                                && !world.isProtected(pos) && world.isStandable(step);
+                                && !world.isProtected(pos) && world.isStandable(step)
+                                && (step.y() >= playerBlock.getY() || world.hasDropHeadroom(step));
                     });
                 }
             }

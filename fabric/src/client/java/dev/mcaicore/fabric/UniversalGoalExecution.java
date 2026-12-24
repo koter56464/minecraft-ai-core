@@ -5331,6 +5331,12 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
             return client.player != null && client.player.isInWater();
         }
 
+        @Override public boolean hasDropHeadroom(Point landing) {
+            // Feet and head can both fit after a descent, yet a canopy
+            // may block the player's head before they leave the lip.
+            return PickupTerrain.dryClear(client, landing.offset(0, 2, 0));
+        }
+
         @Override
         public boolean isStandable(Point pos) {
             if (canopyRelay != null && homeDestination != null && world.recordedHome() == null

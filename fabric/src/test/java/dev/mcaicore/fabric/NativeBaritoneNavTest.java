@@ -41,6 +41,26 @@ import org.slf4j.helpers.NOPLogger;
 import static org.junit.jupiter.api.Assertions.*;
 
 final class NativeBaritoneNavTest {
+    @Test void lowCeilingAboveALowerStanceCannotBeUsedAsADirectExitCue() {
+        var env = new FakeBaritoneEnv();
+        var port = new FabricBaritonePort(null, env.baritone, new BaritoneSettingsScope(new FakeSettings()), () -> true);
+        var world = new FakeWorldAccess();
+        world.nonStandable.addAll(List.of(new Point(1,64,0), new Point(1,64,1),
+                new Point(1,64,-1), new Point(0,64,2)));
+        var token = new CoreEngine.Token(UUID.randomUUID(), 1L);
+        var nav = new NativeBaritoneNavigator(port, world, () -> token, () -> { }, NOPLogger.NOP_LOGGER);
+        var angles = new ArrayList<Float>();
+        port.departureLook = (heading, epoch) -> {
+            angles.add(heading);
+            return NativeBaritoneNavigator.Alignment.TURNING;
+        };
+        var target = new Point(4, 62, 1);
+        assertTrue(nav.startLeg("GOAL_ORE_APPROACH", List.of(target), target::equals, 1, 120));
+        assertEquals(List.of(-180f), angles);
+        assertFalse(env.customGoalActive);
+        nav.cancelHard("DONE");
+    }
+
     @Test void turnBeforeAnAdjacentDescentOnlyFromRestWithAnUnchangedLanding() {
         var env = new FakeBaritoneEnv();
         var port = new FabricBaritonePort(null, env.baritone, new BaritoneSettingsScope(new FakeSettings()), () -> true);

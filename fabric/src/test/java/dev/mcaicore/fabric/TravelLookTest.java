@@ -6,6 +6,18 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 class TravelLookTest {
+    @Test void lowerGoalBehindLeavesUsesOnlyAnUnambiguousObservedOpening() {
+        var target = new dev.mcaicore.C4SegmentedRoute.Point(4, 66, 1);
+        for (int side : List.of(-1, 1)) {
+            var bearing = TravelLook.departure(List.of(target), .5, 68, .5, p ->
+                    p.x() == 0 && p.y() == 68 || p.x() == 1 && p.y() == 67 && p.z() == 2 * side);
+            assertEquals(side < 0 ? 180f : 0f, Math.abs(bearing));
+        }
+        var direct = TravelLook.departure(List.of(target), .5, 68, .5, p -> true);
+        assertEquals(direct, TravelLook.departure(List.of(target), .5, 68, .5, p -> p.z() != 0));
+        assertEquals(direct, TravelLook.departure(List.of(target), .5, 68, .5, p -> false));
+    }
+
     @Test void anticipatesBothSwitchbackDirectionsBeforeLandingWithoutTurningIntoTheWallEarly() {
         var p = BlockPos.ZERO;
         for (int sign : List.of(-1, 1)) {

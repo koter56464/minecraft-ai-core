@@ -38,6 +38,23 @@ record TravelLook(float yaw, float pitch) {
             double gx = goal.x() + .5 - x, gz = goal.z() + .5 - z;
             if (gx * dx + gz * dz < .8 * length * Math.hypot(gx, gz)) return null;
         }
+        // A lower stance can sit behind a wall of leaves. A bearing to
+        // the block points into that wall. Prefer the one clear side of
+        // the corridor when it opens toward the stance within two steps.
+        if (!uphill && goals.size() == 1 && goals.getFirst().y() < y) {
+            var start = BlockPos.containing(x, y, z);
+            var here = new Point(start.getX(), start.getY(), start.getZ());
+            int sx = (int) Math.round(dx / length), sz = (int) Math.round(dz / length);
+            if ((sx == 0 || sz == 0) && !levelStep.test(here.offset(sx, 0, sz))
+                    && !levelStep.test(here.offset(sx, -1, sz))) {
+                boolean left = opensToward(here, sx, sz, sz, -sx, levelStep);
+                boolean right = opensToward(here, sx, sz, -sz, sx, levelStep);
+                if (left != right) {
+                    int side = left ? 1 : -1;
+                    return (float) Math.toDegrees(Math.atan2(-(double) side * sz, -side * sx));
+                }
+            }
+        }
         // From a valley floor the goal can be far above the horizon.
         // Anticipate its azimuth only across an observed, level opening.
         // For diagonal exits require both sides of the corner to be clear.
@@ -59,6 +76,16 @@ record TravelLook(float yaw, float pitch) {
             }
         }
         return (float) Math.toDegrees(Math.atan2(-dx, dz));
+    }
+
+    private static boolean opensToward(Point from, int sx, int sz, int tx, int tz,
+                                       java.util.function.Predicate<Point> levelStep) {
+        for (int i = 1; i <= 2; i++) {
+            var side = from.offset(tx * i, 0, tz * i);
+            if (!levelStep.test(side)) return false;
+            if (levelStep.test(side.offset(sx, 0, sz)) || levelStep.test(side.offset(sx, -1, sz))) return true;
+        }
+        return false;
     }
 
     static TravelLook align(float yaw, float pitch, float heading) {
