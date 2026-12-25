@@ -14,6 +14,36 @@ def pose(t, z, yaw=0, **kwargs):
 
 
 class WalkingTests(unittest.TestCase):
+    @staticmethod
+    def water_run(**options):
+        events = [row(0, "LeaseBound"), row(0, "RouteRequested", purpose="GOAL_RETURN_HOME")]
+        for t in range(31):
+            leg = 2 if t >= 15 and options.get("switch") else 1
+            wet = t % 2 == 0 and not options.get("dry")
+            cells = dict(rows=[dict(dx=0, dz=0, dy=0 if wet else -1, fluid=True)])
+            if t == 15 and options.get("gap"):
+                events.append(row(t, "RecordingGap"))
+            events.append(row(t, "WorldKeyframe", baseRevision=0, x=0, y=62.8 if wet else 63.2,
+                              z=t * options.get("speed", .001), yaw=0, cells=cells, leg=leg))
+            if t == 15 and options.get("missing"):
+                continue
+            events.append(row(t, "Observed", leg=leg, pathing=True, paused=t == 15 and options.get("pause")))
+            if t >= 15 and options.get("epoch"):
+                for event in events[-2:]:
+                    event["scope"]["epoch"] = 2
+        return analyze(events)["missions"][0]["owners"]["AGENT"]
+
+    def test_bobbing_is_not_stationary_but_loses_horizontal_progress(self):
+        result = self.water_run()
+        self.assertEqual(0, result["longestStillPathTicks"])
+        self.assertEqual([dict(first=1, last=30, leg=1, purpose="GOAL_RETURN_HOME", pathXZ=.03,
+                               rangeY=.4, fluidTicks=15)], result["fluidHolds"])
+
+    def test_water_requires_contact_slow_motion_and_continuous_path_evidence(self):
+        for case in ("switch", "gap", "missing", "pause", "epoch", "dry", "speed"):
+            with self.subTest(case=case):
+                self.assertEqual([], self.water_run(**{case: .1 if case == "speed" else True})["fluidHolds"])
+
     def test_timing_authority_and_backwards_distance(self):
         report = analyze([row(0, "LeaseBound"), row(0, "RouteRequested", purpose="GOAL_RETURN_HOME"),
                           pose(0, 0), pose(1, -.2), pose(2, -.4), pose(3, -.7, owner="GUARD"),

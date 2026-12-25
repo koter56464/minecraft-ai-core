@@ -27,6 +27,29 @@ def summary(samples):
                 intervals=intervals)
 
 
+def fluid_holds(samples, minimum=20):
+    """Find slow horizontal travel even when bobbing breaks the stationary test.
+
+    Require some direct fluid contact. A fluid cell under a dry player alone
+    doesn't establish contact. These intervals are review cues, not failures.
+    """
+    spans = []
+    for tick, leg, epoch, purpose, distance, y, wet in samples:
+        if not spans or spans[-1]["last"] + 1 != tick or (leg, epoch) != (spans[-1]["leg"], spans[-1]["epoch"]):
+            spans.append(dict(first=tick, leg=leg, epoch=epoch, purpose=purpose,
+                              pathXZ=0, low=y, high=y, fluidTicks=0))
+        span = spans[-1]
+        span["last"] = tick
+        span["pathXZ"] += distance
+        span["low"] = min(span["low"], y)
+        span["high"] = max(span["high"], y)
+        span["fluidTicks"] += int(wet)
+    return [dict(first=s["first"], last=s["last"], leg=s["leg"], purpose=s["purpose"],
+                 pathXZ=round(s["pathXZ"], 3), rangeY=round(s["high"] - s["low"], 3),
+                 fluidTicks=s["fluidTicks"])
+            for s in spans if s["fluidTicks"] and s["last"] - s["first"] + 1 >= minimum]
+
+
 def analyze(events):
     """Report each mission separately. Use snapshot scope, never infer authority from a missing change event."""
     state = replay.State()
@@ -36,11 +59,14 @@ def analyze(events):
     previous = None
     gaps = 0
     stationary = None
+    slow = None
+    fluid = defaultdict(list)
     for event in events:
         k, p, tick = (event[key] for key in ("kind", "payload", "worldTick"))
         scope = event.get("scope") or {}
         mission = scope.get("missionId")
         if k in ("RecordingGap", "Disconnect"):
+            slow = None
             state.apply(event)
             gaps += int(k == "RecordingGap")
             previous = None
@@ -56,6 +82,7 @@ def analyze(events):
                 mission = food_missions.pop(world, None)
         if not mission:
             if k in ("WorldKeyframe", "WorldDelta"):
+                slow = None
                 state.apply(event)
                 previous = stationary = None
             continue
@@ -73,6 +100,11 @@ def analyze(events):
         # Observed follows the snapshot. Never carry the previous tick's
         # pathing flag across cancellation, mission handoff or a lost record.
         group = (key, scope.get("owner", "UNKNOWN"))
+        route = (group, leg, scope.get("epoch"))
+        if k == "Observed" and slow and slow[:2] == (route, tick):
+            if p.get("pathing") and not p.get("paused") and p.get("hold", "NONE") == "NONE":
+                fluid[group].append((tick - starts[key], leg, route[2], legs.get((key, leg)), *slow[2:]))
+            slow = None
         if k == "Observed" and p.get("pathing") and stationary == (group, tick, leg):
             elapsed = tick - starts[key]
             if not holds[group] or holds[group][-1][1] != elapsed - 1 or holds[group][-1][2] != leg:
@@ -81,20 +113,27 @@ def analyze(events):
             stationary = None
         if k not in ("WorldKeyframe", "WorldDelta"):
             continue
-        stationary = None
+        stationary = slow = None
         view = state.apply(event)
         if view is None or key not in starts or key in ends:
             previous = None
             continue
         x, y, z, yaw = (view[i] for i in ("x", "y", "z", "yaw"))
-        before, previous = previous, (key, tick, x, y, z, yaw)
+        before, previous = previous, (key, tick, x, y, z, yaw, route)
         if not before or before[:2] != (key, tick - 1):
             continue
-        _, _, px, py, pz, old_yaw = before
+        _, _, px, py, pz, old_yaw, old_route = before
         dx, dz = x - px, z - pz
         distance = math.hypot(dx, dz)
         lengths[group] += distance
         elapsed = tick - starts[key]
+        if (leg and route == old_route and distance < .02
+                and not (view.get("mining") or view.get("using"))):
+            # At the crest of a bob the feet cell changes to air.
+            levels = {c["dy"] for c in view.get("cells", {}).get("rows", ())
+                      if c.get("fluid") and c["dx"] == c["dz"] == 0}
+            if 0 in levels or -1 in levels:
+                slow = (route, tick, distance, y, 0 in levels)
         if (leg and distance < .02 and abs(y - py) < .02
                 and abs(math.remainder(yaw - old_yaw, 360)) < 2
                 and not (view.get("mining") or view.get("using"))):
@@ -113,7 +152,7 @@ def analyze(events):
                 continue
             paused = max((b - a + 1 for a, b, leg in holds[group]), default=0)
             owners[group[1]] = dict(**summary(samples[group]), totalXZ=round(dist, 2),
-                                    longestStillPathTicks=paused)
+                                    longestStillPathTicks=paused, fluidHolds=fluid_holds(fluid[group]))
         missions.append(dict(missionId=key[1], start=start, elapsed=end - start if end is not None else None,
                              result=result, reason=reason, firstLog=first_log[key] - start if key in first_log else None,
                              owners=owners))
