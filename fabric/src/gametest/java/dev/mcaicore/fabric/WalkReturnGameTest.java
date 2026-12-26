@@ -16,6 +16,11 @@ public final class WalkReturnGameTest implements FabricClientGameTest {
     @Override public void runTest(ClientGameTestContext ctx) {
         long seed = Long.parseLong(System.getProperty("mcaicore.test.seed"));
         String pose = System.getProperty("mcaicore.walk.from", "spawn");
+        run(ctx, seed, pose, player -> {});
+    }
+
+    static void run(ClientGameTestContext ctx, long seed, String pose,
+                    java.util.function.Consumer<net.minecraft.client.player.LocalPlayer> observe) {
         var core = GameplayTestSupport.core();
         try (var world = ctx.worldBuilder().setUseConsistentSettings(false).adjustSettings(s -> {
             s.setWorldType(s.getNormalPresetList().stream()
@@ -60,6 +65,7 @@ public final class WalkReturnGameTest implements FabricClientGameTest {
                     long t = core.taskSnapshot().activeWorldTick() - begin;
                     minHealth[0] = Math.min(minHealth[0], c.player.getHealth());
                     video.sample(c, t);
+                    observe.accept(c.player);
                     if (first[0] < 0 && c.player.getInventory().countItem(Items.OAK_LOG) > 0) {
                         first[0] = t;
                         spawnTicks[0] = c.player.tickCount;

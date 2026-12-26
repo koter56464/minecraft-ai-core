@@ -157,6 +157,36 @@ final class NativeBaritoneNavTest {
         assertFalse(env.customGoalActive);
     }
 
+    @Test void turnBeforeAnAdjacentReturnJumpButNeverAimBlindlyAtAPickup() {
+        var env = new FakeBaritoneEnv();
+        var world = new FakeWorldAccess();
+        var port = new FabricBaritonePort(null, env.baritone, new BaritoneSettingsScope(new FakeSettings()), () -> true);
+        var token = new CoreEngine.Token(UUID.randomUUID(), 1L);
+        var nav = new NativeBaritoneNavigator(port, world, () -> token, () -> {}, NOPLogger.NOP_LOGGER);
+        var headings = new ArrayList<Float>();
+        port.departureLook = (heading, epoch) -> {
+            headings.add(heading);
+            return NativeBaritoneNavigator.Alignment.TURNING;
+        };
+        var up = new Point(0, 65, -1);
+        assertTrue(nav.startLeg("GOAL_PICKUP", List.of(up), up::equals, 1, 40));
+        assertTrue(env.customGoalActive);
+        nav.cancelHard("DONE");
+        for (var point : List.of(new Point(1, 65, -1), new Point(0, 64, -1), new Point(0, 65, -2))) {
+            assertTrue(nav.startLeg("GOAL_EXCAVATION_BACKTRACK", List.of(point), point::equals, 2, 40));
+            assertTrue(env.customGoalActive);
+            nav.cancelHard("DONE");
+        }
+        assertTrue(headings.isEmpty());
+        assertTrue(nav.startLeg("GOAL_EXCAVATION_BACKTRACK", List.of(up), up::equals, 3, 40));
+        assertFalse(env.customGoalActive);
+        assertEquals(180f, Math.abs(headings.getFirst()));
+        world.addProtectedBlock(new BlockPos(0, 65, -1));
+        assertEquals(NativeBaritoneNavigator.Result.FAILED, nav.tick(11));
+        assertEquals("GOAL_IN_PROTECTED_AREA", nav.lastFailure());
+        assertFalse(env.customGoalActive);
+    }
+
     private static final class Descent {
         final FakeBaritoneEnv env = new FakeBaritoneEnv();
         final FakeWorldAccess world = new FakeWorldAccess();

@@ -538,17 +538,15 @@ final class NativeBaritoneNavigator {
             // interrupt an existing executor, a jump, a pickup or a chase.
             // The first step of a cold executor can be an uninterruptible jump.
             // Subsequent turns use the actual first path, even if HOME is behind a wall.
-            // A short descent after a cut or a table break can be shorter
-            // than a half-turn. Face the single verified stance from rest,
+            // A short step after a cut or table break can finish before
+            // a half-turn. Face the single verified stance from rest,
             // even in the same epoch, before the first movement input.
             var landing = activeGoalPoints.size() == 1 ? activeGoalPoints.getFirst() : null;
-            boolean stepDown = landing != null && landing.y() == playerBlock.getY() - 1
-                    && (("GOAL_EXCAVATION_STEP".equals(purpose) && playerBlock.distSqr(toBlockPos(landing)) == 2)
-                    || ("GOAL_RECLAIM_TABLE".equals(purpose) && playerBlock.distSqr(toBlockPos(landing)) <= 6));
-            if ((stepDown || (publishedEpoch != identity.controlEpoch() && mayAlign(purpose)))
+            boolean shortStep = landing != null && faceShortStep(purpose, playerBlock, landing);
+            if ((shortStep || (publishedEpoch != identity.controlEpoch() && mayAlign(purpose)))
                     && !follow && atRest(player) && planningLimit > MAX_TURN_TICKS
                     && !world.isPlayerInWater() && idleExecutor() && !targetPredicate.test(player.blockPos())) {
-                if (stepDown) {
+                if (shortStep) {
                     departureBearing = (float) Math.toDegrees(Math.atan2(
                             player.x() - landing.x() - .5, landing.z() + .5 - player.z()));
                 } else {
@@ -579,6 +577,18 @@ final class NativeBaritoneNavigator {
             rejectStart(lastFailure);
             throw ex;
         }
+    }
+
+    private static boolean faceShortStep(String purpose, BlockPos start, Point landing) {
+        int rise = landing.y() - start.getY();
+        int dx = landing.x() - start.getX(), dz = landing.z() - start.getZ();
+        return switch (purpose) {
+            case "GOAL_EXCAVATION_STEP" -> rise == -1 && Math.abs(dx) + Math.abs(dz) == 1;
+            // After a dead end the return jump can finish before a half-turn.
+            case "GOAL_EXCAVATION_BACKTRACK" -> rise == 1 && Math.abs(dx) + Math.abs(dz) == 1;
+            case "GOAL_RECLAIM_TABLE" -> rise == -1 && start.distSqr(toBlockPos(landing)) <= 6;
+            default -> false;
+        };
     }
 
     private static boolean mayAlign(String purpose) {
@@ -625,9 +635,9 @@ final class NativeBaritoneNavigator {
         departureBearing = null;
         port.startNativeGoal(activeLeg.goal());
         publishedEpoch = activeLeg.controlEpoch();
-        // A table drop may be behind the player after the breaking action.
-        // Wait for the first actual path segment before choosing a heading.
-        if (!continuousFollow && (mayAlign(activeLeg.purpose()) || "GOAL_RECLAIM_TABLE".equals(activeLeg.purpose())))
+        // A drop can lie around a corner. Face the actual first path segment.
+        if (!continuousFollow && (mayAlign(activeLeg.purpose()) || "GOAL_RECLAIM_TABLE".equals(activeLeg.purpose())
+                || "GOAL_PICKUP".equals(activeLeg.purpose())))
             port.prepareDeparture(activeLeg.goal(), activeLeg.controlEpoch());
         port.observeRoute(activeGoalPoints, "SUBMITTED");
         Flight.event("RoutePublished", "native", "status", "SUBMITTED");

@@ -2,6 +2,7 @@ package dev.mcaicore.fabric.testmixin;
 
 import dev.mcaicore.fabric.TerracePickupGameTest;
 import dev.mcaicore.fabric.TableStepGameTest;
+import dev.mcaicore.fabric.CornerPickupGameTest;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.entity.Entity;
 import org.spongepowered.asm.mixin.Mixin;
@@ -15,5 +16,6 @@ abstract class TerraceDropTestMixin {
     private void offsetRealLoot(Entity entity, CallbackInfoReturnable<Boolean> callback) {
         TerracePickupGameTest.displace(entity);
         TableStepGameTest.placeDrop(entity);
+        CornerPickupGameTest.placeDrop(entity);
     }
 }
