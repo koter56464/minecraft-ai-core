@@ -320,7 +320,7 @@ final class AiCoreConfigAndGuiTest {
         scope.applyUserSprintSettings(new BaritoneSettingsScope.SprintSettings(true, false, true, false));
         assertTrue(settings.allowSprint);
         assertFalse(settings.sprintAscends);
-        assertFalse(settings.sprintInWater);
+        assertTrue(settings.sprintInWater);
         assertFalse(settings.sprintJumping);
         assertTrue(scope.verifyApplied(), "Live allowSprint change must preserve C4 safe-nav verification");
 

@@ -53,6 +53,12 @@ public final class WalkReturnGameTest implements FabricClientGameTest {
             }
             ctx.waitTicks(16);
             ctx.runOnClient(c -> core.guiController().resetDefaults());
+            if (Boolean.getBoolean("mcaicore.walk.waterSprint")) {
+                ctx.runOnClient(c -> {
+                    var result = core.guiController().updateConfig(cfg -> cfg.withBaritoneSprintInWater(true));
+                    if (!result.ok()) throw new AssertionError("Could not enable water sprint");
+                });
+            }
             if (!server.computeOnServer(s -> {
                 var player = s.getPlayerList().getPlayers().getFirst();
                 return start.equals(player.blockPosition()) && player.onGround()

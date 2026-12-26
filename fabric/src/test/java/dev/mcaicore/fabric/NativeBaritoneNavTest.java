@@ -744,6 +744,33 @@ final class NativeBaritoneNavTest {
     }
 
     @Test
+    void waterSprintNeedsBothPreferencesAndNeverAppliesToRecoveryOrGuard() {
+        var settings = new FakeSettings();
+        settings.sprintInWater(false);
+        var scope = new BaritoneSettingsScope(settings);
+        assertTrue(scope.acquireForC4Native(false, true, false));
+        assertFalse(settings.sprintInWater());
+        var enabled = new BaritoneSettingsScope.SprintSettings(true, false, true, false);
+        scope.applyUserSprintSettings(enabled);
+        assertTrue(settings.sprintInWater());
+        scope.applyUserSprintSettings(new BaritoneSettingsScope.SprintSettings(true, false, false, false));
+        assertFalse(settings.sprintInWater());
+        assertTrue(scope.verifyApplied());
+        scope.restoreIfOwnedByC4();
+        scope.applyUserSprintSettings(enabled);
+        assertTrue(scope.acquireForC4Native(false, true, true));
+        assertFalse(settings.sprintInWater());
+        scope.applyUserSprintSettings(enabled);
+        assertFalse(settings.sprintInWater());
+        assertTrue(scope.verifyApplied());
+        scope.preemptForGuard();
+        assertTrue(scope.acquireForGuardTraversal());
+        assertFalse(settings.sprintInWater());
+        scope.releaseGuard();
+        assertTrue(settings.sprintInWater());
+    }
+
+    @Test
     void nativeSprintFollowsPreferenceAndRestoresSpecialMovementSettings() {
         var settings = new FakeSettings();
         var scope = new BaritoneSettingsScope(settings);
@@ -751,7 +778,7 @@ final class NativeBaritoneNavTest {
         assertTrue(scope.acquireForC4Native());
         assertTrue(settings.allowSprint());
         assertFalse(settings.sprintAscends());
-        assertFalse(settings.sprintInWater());
+        assertTrue(settings.sprintInWater());
         assertFalse(settings.sprintJumping());
         assertFalse(settings.allowSwimming());
         assertTrue(scope.verifyApplied());
