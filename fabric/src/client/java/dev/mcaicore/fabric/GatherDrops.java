@@ -26,6 +26,19 @@ final class GatherDrops {
         boolean abandonedUnsafe;
         private boolean lastLegCalcFailed;
         private int stoppedLegs;
+        private long alignmentDeadline = -1;
+        private boolean contactStepUsed;
+
+        boolean canAlignForContact(long tick) {
+            if (stoppedLegs != 1 || contactStepUsed || abandonedUnsafe || recoveryOutstanding()) return false;
+            if (alignmentDeadline < 0) alignmentDeadline = tick + 16;
+            return tick < alignmentDeadline;
+        }
+
+        void contactStepIssued(long tick) {
+            contactStepUsed = true;
+            settleUntil = tick + 6;
+        }
 
         boolean canRetireWetApproach(boolean replaceable, boolean touching, boolean committedDescent) {
             // One physically stalled attempt plus independent continuous water evidence.

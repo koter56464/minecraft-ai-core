@@ -182,6 +182,17 @@ final class PickupTerrain {
         return false;
     }
 
+    // A single walking input from rest followed by ordinary ground friction.
+    // Require contact within the short glide and room to coast inside the same cell.
+    static boolean shortContact(AABB body, AABB drop, BlockPos feet, float yaw) {
+        double dx = -Math.sin(Math.toRadians(yaw)), dz = Math.cos(Math.toRadians(yaw));
+        var end = body.move(.34 * dx, 0, .34 * dz);
+        return end.minX >= feet.getX() && end.maxX <= feet.getX() + 1
+                && end.minZ >= feet.getZ() && end.maxZ <= feet.getZ() + 1
+                && !C4FabricExecution.canTouch(body, drop)
+                && C4FabricExecution.canTouch(body.move(.19 * dx, 0, .19 * dz), drop);
+    }
+
     /** Contact even on entering the goal cell, before reaching its centre. */
     static boolean touchesThroughoutCell(Minecraft client, Point cell, ItemEntity item) {
         AABB body = standingBox(client, new BlockPos(cell.x(), cell.y(), cell.z()));

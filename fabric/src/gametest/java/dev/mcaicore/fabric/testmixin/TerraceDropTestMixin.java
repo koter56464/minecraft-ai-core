@@ -17,5 +17,6 @@ abstract class TerraceDropTestMixin {
         TerracePickupGameTest.displace(entity);
         TableStepGameTest.placeDrop(entity);
         CornerPickupGameTest.placeDrop(entity);
+        dev.mcaicore.fabric.CanopyContactGameTest.placeDrop(entity);
     }
 }

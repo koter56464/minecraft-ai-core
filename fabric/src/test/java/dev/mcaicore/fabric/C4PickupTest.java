@@ -22,6 +22,24 @@ import static dev.mcaicore.C4OakMission.Phase.MINING;
 import static dev.mcaicore.C4OakMission.Phase.SELECTING_TARGET;
 
 final class C4PickupTest {
+    @Test void canopyContactNeedsAnInwardStepAndNeverRenewsItsBudget() {
+        var feet = new BlockPos(14, 84, -23);
+        var body = new AABB(14.35, 84, -22.95, 14.95, 85.8, -22.35);
+        var drop = new AABB(12.9984, 84, -21.4615, 13.2484, 84.25, -21.2115);
+        assertTrue(PickupTerrain.shortContact(body, drop, feet, 49));
+        assertFalse(PickupTerrain.shortContact(body, drop, feet, -49));
+        assertFalse(PickupTerrain.shortContact(body, drop.move(-.2, 0, 0), feet, 49));
+        assertFalse(PickupTerrain.shortContact(body.move(-.2, 0, 0), drop, feet, 49));
+        var pending = new GatherDrops.Pending(feet, 0, 0);
+        assertFalse(pending.canAlignForContact(1));
+        pending.recordLocalFailure("STOPPED_WITHOUT_VERIFIED_ARRIVAL", 2);
+        assertTrue(pending.canAlignForContact(10));
+        assertFalse(pending.canAlignForContact(26));
+        pending.contactStepIssued(27);
+        assertTrue(pending.waitingForContact(feet, 28));
+        assertFalse(pending.canAlignForContact(40));
+    }
+
     private static final Point START = new Point(0, 64, 0);
     private static final Point NEAR_SIDE = new Point(1, 64, 0);
     private static final Point OTHER_SIDE = new Point(1, 64, 1);

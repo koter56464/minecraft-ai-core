@@ -1977,6 +1977,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
 
     @Override
     public StepTickResult tickStep(PlanStep step, long tick) {
+        releaseContactStep();
         if (Flight.enabled() && step != null) Flight.plan("goal.execute", "step", step.kind(),
                 "target", step.targetAmount(), "item", step.outputItem(), "pickedUp", pickedUp);
         if (client.player == null || client.level == null || client.gameMode == null) {
@@ -2102,6 +2103,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
 
     @Override
     public void pause() {
+        releaseContactStep();
         if (reclaimTableTarget != null) finishPacking("INTERRUPTED");
         packingForDeparture = false;
         world.releaseBow(false);
@@ -4717,6 +4719,48 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         return false;
     }
 
+    private boolean contactForward;
+
+    private void releaseContactStep() {
+        if (!contactForward) return;
+        baritone.getInputOverrideHandler().setInputForceState(Input.MOVE_FORWARD, false);
+        contactForward = false;
+    }
+
+    // Baritone can finish GoalBlock at the outer edge of the sole valid cell.
+    // Never reissue that goal or treat the correction itself as pickup evidence.
+    private boolean approachWithinCell(ItemEntity item, GatherDrops.Pending pending, long tick) {
+        var p = client.player;
+        var cell = p.blockPosition();
+        if (stepOwner == null || !stepOwner.equals(tokenSupplier.get()) || !nativeNav.settledAfterCancel()
+                || !p.isAlive() || p.isPassenger() || p.isSpectator() || p.isSprinting() || p.isUsingItem()
+                || p.getDeltaMovement().horizontalDistance() > .01 || p.getY() != cell.getY()
+                || !client.isWindowActive() || client.isPaused() || world.isGuiOpen() || world.isManualInputDown()
+                || client.gameMode.isDestroying() || world.hasHostileThreat() || activeDescentPlan != null
+                || !item.isAlive() || !item.onGround() || item.isInWater() || item.getBlockY() != cell.getY()
+                || protection.isProtectedForTravel(cell) || !PickupTerrain.dryStandable(client, toPoint(cell))
+                || !pending.canAlignForContact(tick)) return false;
+        var floor = client.level.getBlockState(cell.below());
+        if (!floor.isCollisionShapeFullBlock(client.level, cell.below()) || floor.getBlock().getFriction() > .65f)
+            return false;
+        var input = baritone.getInputOverrideHandler();
+        for (var key : Input.values()) if (input.isInputForcedDown(key)) return false;
+        float heading = (float) Math.toDegrees(Math.atan2(p.getX() - item.getX(), item.getZ() - p.getZ()));
+        var body = p.getBoundingBox();
+        if (!PickupTerrain.shortContact(body, item.getBoundingBox(), cell, heading)) return false;
+        var turn = world.alignDeparture(heading);
+        if (turn == NativeBaritoneNavigator.Alignment.DENIED) return false;
+        if (Math.abs(Math.IEEEremainder(heading - p.getYRot(), 360)) > 8) return true;
+        if (!PickupTerrain.shortContact(body, item.getBoundingBox(), cell, p.getYRot())
+                || !client.level.noCollision(p, body.expandTowards(-.34 * Math.sin(Math.toRadians(p.getYRot())),
+                        0, .34 * Math.cos(Math.toRadians(p.getYRot()))))) return false;
+        pending.contactStepIssued(tick);
+        contactForward = true;
+        input.setInputForceState(Input.MOVE_FORWARD, true);
+        log.info("MCAICORE pickup_contact_step cell={}", cell);
+        return true;
+    }
+
     private boolean recoverDrop(ItemEntity item, ItemRecipe.GatherSource source,
                                 GatherDrops.Pending pending, long tick) {
         BlockPos drop = item.blockPosition();
@@ -4917,6 +4961,8 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
             BlockPos drop = item.blockPosition();
             boolean dropCeilingSolid = isLoaded(drop)
                     && !client.level.getBlockState(drop.above()).getCollisionShape(client.level, drop.above()).isEmpty();
+            if (source.isTreeLog() && goals.size() == 1 && goals.getFirst().equals(playerCell)
+                    && approachWithinCell(item, pending, tick)) return StepTickResult.RUNNING;
             if (PickupTerrain.shouldOpenRecessContact(
                         goals, playerCell, touching, drop.getY() == departure.getY(), dropCeilingSolid, pending.excavations)
                     && recoverDrop(item, source, pending, tick)) return StepTickResult.RUNNING;
