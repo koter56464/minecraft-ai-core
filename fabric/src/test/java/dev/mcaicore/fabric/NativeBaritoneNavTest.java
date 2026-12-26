@@ -131,6 +131,32 @@ final class NativeBaritoneNavTest {
         nav.cancelHard("DONE");
     }
 
+    @Test void shortDownhillTableApproachTurnsBeforePublishingAndRechecksTheStance() {
+        var env = new FakeBaritoneEnv();
+        var port = new FabricBaritonePort(null, env.baritone, new BaritoneSettingsScope(new FakeSettings()), () -> true);
+        var world = new FakeWorldAccess();
+        var token = new CoreEngine.Token(UUID.randomUUID(), 1L);
+        var nav = new NativeBaritoneNavigator(port, world, () -> token, () -> {}, NOPLogger.NOP_LOGGER);
+        var bearings = new ArrayList<Float>();
+        port.departureLook = (heading, epoch) -> {
+            bearings.add(heading);
+            return NativeBaritoneNavigator.Alignment.TURNING;
+        };
+        for (var point : List.of(new Point(2, 64, -1), new Point(2, 62, -1), new Point(3, 63, 0))) {
+            assertTrue(nav.startLeg("GOAL_RECLAIM_TABLE", List.of(point), point::equals, 1, 40));
+            assertTrue(env.customGoalActive);
+            nav.cancelHard("DONE");
+        }
+        assertTrue(bearings.isEmpty());
+        var target = new Point(2, 63, -1);
+        assertTrue(nav.startLeg("GOAL_RECLAIM_TABLE", List.of(target), target::equals, 2, 40));
+        assertFalse(env.customGoalActive);
+        assertEquals(-116.565, bearings.getFirst(), .01);
+        world.nonStandable.add(target);
+        assertEquals(NativeBaritoneNavigator.Result.FAILED, nav.tick(10));
+        assertFalse(env.customGoalActive);
+    }
+
     private static final class Descent {
         final FakeBaritoneEnv env = new FakeBaritoneEnv();
         final FakeWorldAccess world = new FakeWorldAccess();

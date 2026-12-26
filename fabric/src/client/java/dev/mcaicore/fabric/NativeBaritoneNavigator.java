@@ -538,12 +538,13 @@ final class NativeBaritoneNavigator {
             // interrupt an existing executor, a jump, a pickup or a chase.
             // The first step of a cold executor can be an uninterruptible jump.
             // Subsequent turns use the actual first path, even if HOME is behind a wall.
-            // The one-block descent after a cut can be shorter than a
-            // half-turn. The landing is already certified and unambiguous,
-            // so face it from rest before movement, even in the same epoch.
-            var landing = excavationStep();
+            // A short descent after a cut or a table break can be shorter
+            // than a half-turn. Face the single verified stance from rest,
+            // even in the same epoch, before the first movement input.
+            var landing = activeGoalPoints.size() == 1 ? activeGoalPoints.getFirst() : null;
             boolean stepDown = landing != null && landing.y() == playerBlock.getY() - 1
-                    && Math.abs(landing.x() - playerBlock.getX()) + Math.abs(landing.z() - playerBlock.getZ()) == 1;
+                    && (("GOAL_EXCAVATION_STEP".equals(purpose) && playerBlock.distSqr(toBlockPos(landing)) == 2)
+                    || ("GOAL_RECLAIM_TABLE".equals(purpose) && playerBlock.distSqr(toBlockPos(landing)) <= 6));
             if ((stepDown || (publishedEpoch != identity.controlEpoch() && mayAlign(purpose)))
                     && !follow && atRest(player) && planningLimit > MAX_TURN_TICKS
                     && !world.isPlayerInWater() && idleExecutor() && !targetPredicate.test(player.blockPos())) {
@@ -624,7 +625,9 @@ final class NativeBaritoneNavigator {
         departureBearing = null;
         port.startNativeGoal(activeLeg.goal());
         publishedEpoch = activeLeg.controlEpoch();
-        if (!continuousFollow && mayAlign(activeLeg.purpose()))
+        // A table drop may be behind the player after the breaking action.
+        // Wait for the first actual path segment before choosing a heading.
+        if (!continuousFollow && (mayAlign(activeLeg.purpose()) || "GOAL_RECLAIM_TABLE".equals(activeLeg.purpose())))
             port.prepareDeparture(activeLeg.goal(), activeLeg.controlEpoch());
         port.observeRoute(activeGoalPoints, "SUBMITTED");
         Flight.event("RoutePublished", "native", "status", "SUBMITTED");

@@ -44,7 +44,7 @@ final class PortableTableTest {
         }
     }
 
-    @Test void requireContactAtBothHeightsAndForwardMotion() {
+    @Test void rejectUnsupportedOrOutOfReachDropsAndRequireForwardMotion() {
         assertFalse(brake(CONTACT, MOTION, ITEM.move(0, 2, 0)));
         assertFalse(brake(CONTACT, MOTION, ITEM.move(0, -1, 0)));
         assertFalse(brake(CONTACT, MOTION, ITEM.move(0, 0, -1)));
@@ -52,6 +52,30 @@ final class PortableTableTest {
         assertFalse(brake(CONTACT, new Vec3(-.1, 0, 0), ITEM));
         assertFalse(brake(CONTACT, new Vec3(.01, 0, .1), ITEM));
         assertFalse(brake(CONTACT, Vec3.ZERO, ITEM));
+    }
+
+    @Test void groundedTableCanBeReachedByDescendingAfterATurn() {
+        var resting = ITEM.move(0, -.72, 0);
+        var support = Set.of(START, STEP, new BlockPos(23, 69, -17));
+        assertFalse(C4FabricExecution.canTouch(body(CONTACT), resting));
+        assertTrue(UniversalGoalExecution.brakeAtTableStep(START, CONTACT, MOTION, body(CONTACT),
+                resting, support::contains, p -> true));
+        assertFalse(brake(CONTACT, MOTION, resting));
+        assertFalse(UniversalGoalExecution.brakeAtTableStep(START, CONTACT, MOTION, body(CONTACT),
+                resting.move(0, -.2, 0), support::contains, p -> true));
+        assertFalse(UniversalGoalExecution.brakeAtTableStep(START, CONTACT, MOTION, body(CONTACT),
+                resting.move(.3, 0, 0), support::contains, p -> true));
+    }
+
+    @Test void levelRunoutRequiresBrakingOnlyForAnExactStep() {
+        var level = Set.of(START, STEP, STEP.east());
+        var floor = STEP.east().below();
+        assertTrue(UniversalGoalExecution.brakeAtExcavationStep(START, STEP, CONTACT,
+                MOTION, body(CONTACT), level::contains, p -> !p.equals(floor)));
+        assertFalse(UniversalGoalExecution.brakeAtTableStep(START, CONTACT, MOTION, body(CONTACT),
+                ITEM, level::contains, p -> !p.equals(floor)));
+        assertFalse(UniversalGoalExecution.brakeAtExcavationStep(START, STEP, CONTACT,
+                MOTION, body(CONTACT), level::contains, p -> !p.equals(STEP.east())));
     }
 
     @Test void brakingWorksInEveryCardinalDirection() {

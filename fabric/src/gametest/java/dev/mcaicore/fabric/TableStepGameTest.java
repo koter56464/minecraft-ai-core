@@ -72,6 +72,8 @@ public final class TableStepGameTest implements FabricClientGameTest {
                 double[] minY = {100};
                 long[] landed = {-1};
                 BlockPos[] firstFooting = {null};
+                boolean[] settled = {false};
+                boolean[] overran = {false};
                 long[] collected = {-1};
                 ctx.waitFor(c -> {
                     long elapsed = core.taskSnapshot().activeWorldTick() - begin;
@@ -83,6 +85,11 @@ public final class TableStepGameTest implements FabricClientGameTest {
                         if (landed[0] < 0 && c.player.onGround() && c.player.getY() < START.getY()) {
                             firstFooting[0] = c.player.blockPosition().immutable();
                             landed[0] = elapsed;
+                        }
+                        if (c.player.onGround() && c.player.getBlockY() == STEP.getY()) {
+                            if (!STEP.equals(c.player.blockPosition())) overran[0] = true;
+                            else if (c.player.getDeltaMovement().horizontalDistance()
+                                    <= NativeBaritoneNavigator.SETTLE_MAX_HORIZONTAL_SPEED) settled[0] = true;
                         }
                         if (collected[0] < 0 && c.player.getInventory().countItem(Items.CRAFTING_TABLE) == 1)
                             collected[0] = elapsed;
@@ -101,9 +108,11 @@ public final class TableStepGameTest implements FabricClientGameTest {
                 });
                 System.out.println("TABLE_STEP_RESULT drop=" + dropped + " landing=" + landed[0]
                         + " footing=" + firstFooting[0] + " collected=" + collected[0]
+                        + " settled=" + settled[0] + " overran=" + overran[0]
                         + " minY=" + minY[0] + " delivered=" + delivery
                         + " state=" + result);
                 if (dropped == null || !STEP.equals(firstFooting[0]) || collected[0] < 0 || minY[0] < STEP.getY()
+                        || !settled[0] || overran[0]
                         || !delivery || snap.lastTaskOutcome() != TaskOutcome.COMPLETED_CONFIRMED
                         || result.phase() != UniversalGoalMission.Phase.SUCCEEDED)
                     throw new AssertionError("Table step or delivery failed");

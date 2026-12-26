@@ -3770,24 +3770,38 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
     static boolean brakeAtTableStep(BlockPos start, Vec3 position, Vec3 velocity,
                                     AABB body, AABB item, Predicate<BlockPos> dry,
                                     Predicate<BlockPos> clear) {
-        return C4FabricExecution.canTouch(body, item)
-                && C4FabricExecution.canTouch(body.move(0, -1, 0), item)
-                && crossingNarrowStep(start, position, velocity, dry, clear);
+        AABB lower = body.move(0, -1, 0);
+        if (!C4FabricExecution.canTouch(lower, item)) return false;
+        if (!C4FabricExecution.canTouch(body, item)) {
+            // A turn can outlast the drop's flight. If the item is already
+            // resting on a verified lower floor, allow the descent to make
+            // contact. Check horizontal overlap again after coasting.
+            var landing = BlockPos.containing(position).below();
+            if (Math.abs(item.minY - landing.getY()) > .01 || !dry.test(BlockPos.containing(item.getCenter()))
+                    || !coastsOnto(landing, body, velocity)
+                    || !C4FabricExecution.canTouch(lower.move(velocity.x, 0, velocity.z), item)) return false;
+        }
+        return crossingExposedStep(start, position, velocity, dry, clear, false);
     }
 
     static boolean brakeAtExcavationStep(BlockPos start, BlockPos landing, Vec3 position, Vec3 velocity,
                                          AABB body, Predicate<BlockPos> dry, Predicate<BlockPos> clear) {
         if (start == null || !BlockPos.containing(position).below().equals(landing)) return false;
-        // The player can still be supported by the lip. Let the next unpowered
-        // horizontal move clear it before cancelling a one-block descent.
-        AABB next = body.move(velocity.x, 0, velocity.z);
-        return next.minX >= landing.getX() && next.maxX <= landing.getX() + 1
-                && next.minZ >= landing.getZ() && next.maxZ <= landing.getZ() + 1
-                && crossingNarrowStep(start, position, velocity, dry, clear);
+        return coastsOnto(landing, body, velocity)
+                && crossingExposedStep(start, position, velocity, dry, clear, true);
     }
 
-    private static boolean crossingNarrowStep(BlockPos start, Vec3 position, Vec3 velocity,
-                                              Predicate<BlockPos> dry, Predicate<BlockPos> clear) {
+    // The player can still be supported by the lip. Let the next unpowered
+    // horizontal move clear it before cancelling a one-block descent.
+    private static boolean coastsOnto(BlockPos landing, AABB body, Vec3 velocity) {
+        AABB next = body.move(velocity.x, 0, velocity.z);
+        return next.minX >= landing.getX() && next.maxX <= landing.getX() + 1
+                && next.minZ >= landing.getZ() && next.maxZ <= landing.getZ() + 1;
+    }
+
+    private static boolean crossingExposedStep(BlockPos start, Vec3 position, Vec3 velocity,
+                                               Predicate<BlockPos> dry, Predicate<BlockPos> clear,
+                                               boolean exactLanding) {
         BlockPos over = BlockPos.containing(position);
         if (over.getY() != start.getY() || over.distManhattan(start) != 1
                 || Math.abs(position.y - start.getY()) > .01 || velocity.y > 0) return false;
@@ -3798,8 +3812,13 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         BlockPos landing = over.below();
         BlockPos beyond = landing.offset(dx, 0, dz);
         // The one-block reverse jump needs space above the lower stance.
-        return dry.test(start) && dry.test(landing) && clear.test(landing.above(2))
-                && clear.test(beyond) && clear.test(beyond.below()) && clear.test(beyond.below(2));
+        if (!clear.test(beyond) || !dry.test(start) || !dry.test(landing) || !clear.test(landing.above(2)))
+            return false;
+        // Crossing onto a level floor can also miss an exact excavation
+        // target, forcing Baritone to reverse after landing. A pickup may
+        // continue across that same floor to reach the drop.
+        return (exactLanding && dry.test(beyond))
+                || (clear.test(beyond.below()) && clear.test(beyond.below(2)));
     }
 
     private boolean brakeAtTableStep() {
