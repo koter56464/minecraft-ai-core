@@ -215,6 +215,10 @@ final class NativeBaritoneNavigator {
         planningStartTick = tick;
         bestDistance = Double.POSITIVE_INFINITY;
         port.startNativeGoal(newGoal);
+        var p = world.player();
+        if (p != null && atRest(p) && !world.isPlayerInWater() && activeLeg != null && mayAlign(activeLeg.purpose())) {
+            port.prepareDeparture(newGoal, activeLeg.controlEpoch());
+        }
     }
 
     private void blockActiveGoalsForOverhang(long tick, BlockPos playerBlock) {
@@ -225,23 +229,50 @@ final class NativeBaritoneNavigator {
         }
     }
 
-    private boolean nearingDryGoal() {
-        if (activeLeg == null || bypassGoal != null || !port.isPathing()) return false;
+    private BlockPos upcomingDryShore() {
+        if (activeLeg == null || bypassGoal != null || !port.isPathing()) return null;
         var executor = port.currentPath();
         var path = executor == null ? null : executor.getPath();
-        if (path == null || path.getGoal() != activeLeg.goal() || path.positions().isEmpty()) return false;
-        var end = path.positions().getLast();
-        var p = world.player();
-        if (p == null) return false;
-        double dx = end.getX() + .5 - p.x(), dz = end.getZ() + .5 - p.z();
-        if (dx * dx + dz * dz > 64 || Math.abs(end.getY() - p.y()) > 1.5
-                || dx * p.velX() + dz * p.velZ() <= 0) return false;
+        if (path == null || path.getGoal() != activeLeg.goal() || path.positions().isEmpty()) return null;
+        var positions = path.positions();
+        var end = positions.getLast();
         Point goal = new Point(end.getX(), end.getY(), end.getZ());
-        return activeGoalPoints.contains(goal) && world.isChunkLoaded(end) && world.isStandable(goal);
+        if (!activeGoalPoints.contains(goal) || !world.isChunkLoaded(end) || !world.isStandable(goal)) return null;
+        var p = world.player();
+        if (p == null) return null;
+        int cursor = Math.max(0, Math.min(executor.getPosition(), positions.size() - 1));
+        int nearest = cursor;
+        double bestSq = Double.POSITIVE_INFINITY;
+        for (int i = cursor; i < positions.size(); i++) {
+            BlockPos raw = positions.get(i);
+            double dx = raw.getX() + 0.5 - p.x(), dz = raw.getZ() + 0.5 - p.z();
+            double dSq = dx * dx + dz * dz;
+            if (dSq < bestSq) {
+                bestSq = dSq;
+                nearest = i;
+            }
+        }
+        double maxDistSq = WaterTransit.MAX_REMAINING_SHORE_DIST * WaterTransit.MAX_REMAINING_SHORE_DIST;
+        for (int i = Math.min(nearest + 1, positions.size() - 1); i < positions.size(); i++) {
+            BlockPos raw = positions.get(i);
+            BlockPos cell = new BlockPos(raw.getX(), raw.getY(), raw.getZ());
+            if (!world.isChunkLoaded(cell)) return null;
+            if (!world.isWaterSurface(cell) && world.isStandable(new Point(cell.getX(), cell.getY(), cell.getZ()))) {
+                if (Math.abs(cell.getY() - p.y()) > 2.0) return null;
+                double dx = cell.getX() + 0.5 - p.x(), dz = cell.getZ() + 0.5 - p.z();
+                return dx * dx + dz * dz <= maxDistSq ? cell : null;
+            }
+        }
+        return null;
     }
 
     boolean requestShore(long tick, boolean breathingAtSurface) {
-        if (breathingAtSurface && swim.canFinishCrossing(tick) && nearingDryGoal()) return false;
+        if (breathingAtSurface) {
+            BlockPos shore = upcomingDryShore();
+            if (shore != null && swim.canFinishCrossing(tick, shore.getX() + 0.5, shore.getZ() + 0.5)) {
+                return false;
+            }
+        }
         if (!swim.needsShore(tick)) return false;
         if (!activeGoalPoints.isEmpty()) {
             var p = world.player();

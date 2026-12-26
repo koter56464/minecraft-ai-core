@@ -262,6 +262,7 @@ class WaterOverhangBypassTest {
 
     private static final class StubWorld implements NativeBaritoneNavigator.WorldAccess {
         final SyntheticGrid grid;
+        boolean inWater;
         NativeBaritoneNavigator.PlayerState player = new NativeBaritoneNavigator.PlayerState(
                 new Point(0, DRY_Y, 0), 0.5, DRY_Y, 0.5, 0.0, 0.0, 0.0, true);
 
@@ -273,6 +274,7 @@ class WaterOverhangBypassTest {
         }
 
         @Override public NativeBaritoneNavigator.PlayerState player() { return player; }
+        @Override public boolean isPlayerInWater() { return inWater; }
         @Override public boolean isChunkLoaded(BlockPos pos) { return grid.isLoaded(pos); }
         @Override public boolean isStandable(Point pos) { return grid.isStandable(new BlockPos(pos.x(), pos.y(), pos.z())); }
         @Override public boolean isWithinTravelBounds(BlockPos pos) { return grid.isAllowed(pos); }
@@ -365,5 +367,62 @@ class WaterOverhangBypassTest {
         // Epoch change clears the temporary deferral cleanly.
         epoch[0] = 2L;
         assertTrue(nav.startLeg("GOAL_APPROACH", List.of(target), target::equals, 21L, 40));
+    }
+
+    @Test void shoreCrossingExtensionSupportsInlandAndSlopedBankWhileRejectingTruncatedOrUnsafePaths() {
+        var grid = new SyntheticGrid();
+        grid.maxX = 40;
+        grid.waterMinX = 3;
+        grid.waterMaxX = 22;
+        var port = new StubPort();
+        var world = new StubWorld(grid);
+        var token = new CoreEngine.Token(UUID.randomUUID(), 1L);
+        var nav = new NativeBaritoneNavigator(port, world, () -> token, () -> { }, NOPLogger.NOP_LOGGER);
+
+        // Inland oak log 9 blocks past dry shore (shore x=23, goal x=31)
+        Point inlandTarget = new Point(31, DRY_Y, 0);
+        assertTrue(nav.startLeg("GOAL_ORE_APPROACH", List.of(inlandTarget), inlandTarget::equals, 1L, 40));
+        Goal goal = nav.activeLeg().goal();
+        port.pathingGoal = goal;
+        port.pathing = true;
+
+        List<BlockPos> inlandPath = new ArrayList<>();
+        for (int x = 3; x <= 22; x++) inlandPath.add(new BlockPos(x, WATER_Y, 0));
+        for (int x = 23; x <= 31; x++) inlandPath.add(new BlockPos(x, DRY_Y, 0));
+        port.current = mockExecutor(goal, inlandPath, 14);
+
+        // Swim steadily for 140 ticks across the river toward x=23 shore
+        world.inWater = true;
+        for (int t = 10; t <= 150; t++) {
+            double x = 3.0 + (t - 10) * 0.105;
+            world.player = new NativeBaritoneNavigator.PlayerState(
+                    new Point((int) Math.floor(x), WATER_Y, 0), x, WATER_Y + 0.5, 0.5, 0.0, 0.0, 0.0, false);
+            nav.observeWater(1L, t);
+        }
+        // Even with velX==0 on tick 150 and goal 13+ blocks away, shore at x=23 is 5.8 blocks ahead -> keep going!
+        assertFalse(nav.requestShore(150L, true));
+        // Losing air / underwater immediately overrides extension!
+        assertTrue(nav.requestShore(150L, false));
+
+        // Truncated path ending in water (not reaching activeGoalPoints) must NOT be extended!
+        world.inWater = false;
+        world.moveTo(0, DRY_Y, 0, true);
+        var token2 = new CoreEngine.Token(UUID.randomUUID(), 2L);
+        var nav2 = new NativeBaritoneNavigator(port, world, () -> token2, () -> { }, NOPLogger.NOP_LOGGER);
+        assertTrue(nav2.startLeg("GOAL_ORE_APPROACH", List.of(inlandTarget), inlandTarget::equals, 200L, 40));
+        Goal goal2 = nav2.activeLeg().goal();
+        port.pathingGoal = goal2;
+        port.pathing = true;
+        List<BlockPos> truncated = new ArrayList<>();
+        for (int x = 3; x <= 20; x++) truncated.add(new BlockPos(x, WATER_Y, 0));
+        port.current = mockExecutor(goal2, truncated, 14);
+        world.inWater = true;
+        for (int t = 210; t <= 350; t++) {
+            double x = 3.0 + (t - 210) * 0.105;
+            world.player = new NativeBaritoneNavigator.PlayerState(
+                    new Point((int) Math.floor(x), WATER_Y, 0), x, WATER_Y + 0.5, 0.5, 0.1, 0.0, 0.0, false);
+            nav2.observeWater(2L, t);
+        }
+        assertTrue(nav2.requestShore(350L, true));
     }
 }
