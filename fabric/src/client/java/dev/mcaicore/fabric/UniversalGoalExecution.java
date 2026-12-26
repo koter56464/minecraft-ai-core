@@ -1683,6 +1683,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
             if (result == NativeBaritoneNavigator.Result.MOVING) return StepTickResult.RUNNING;
             explorationLegActive = false;
             if (result == NativeBaritoneNavigator.Result.REACHED) {
+                if (!underground) surfaceWalk.arrived(tick);
                 failedFrontiers = 0;
                 return StepTickResult.COMPLETED;
             }
@@ -1693,7 +1694,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
             }
         }
         explorationLegActive = false;
-        if (explorationAttempts++ >= MAX_EXPLORE_LEGS) return StepTickResult.failed(nativeNav.failureOr("EXPLORATION_LIMIT"));
+        if (explorationAttempts >= MAX_EXPLORE_LEGS) return StepTickResult.failed(nativeNav.failureOr("EXPLORATION_LIMIT"));
         BlockPos player = client.player.blockPosition();
         BlockPos home = world.recordedHome();
         ChunkPos current = new ChunkPos(SectionPos.blockToSectionCoord(player.getX()),
@@ -1719,6 +1720,14 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
                     : frontierCost(player, mid, underground ? null : woodFrontier);
             return cost + penalty;
         }));
+        if (surfaceSurvey && !chunks.isEmpty()) {
+            var velocity = client.player.getDeltaMovement();
+            if (surfaceWalk.brakeForTurn(tick, client.player.getX(), client.player.getZ(),
+                    velocity.x, velocity.z, chunks.getFirst().getMiddleBlockPosition(player.getY()))) {
+                return StepTickResult.RUNNING;
+            }
+        }
+        explorationAttempts++;
         for (ChunkPos chunk : chunks) {
             var goals = new ArrayList<Point>();
             BlockPos center = chunk.getMiddleBlockPosition(player.getY());

@@ -14,7 +14,24 @@ final class SurfaceWalk {
     private final List<BlockPos> stops = new ArrayList<>();
     private double forwardX, forwardZ;
 
-    void clear() { stops.clear(); }
+    private long coastUntil = -1;
+
+    void clear() {
+        stops.clear();
+        coastUntil = -1;
+    }
+
+    void arrived(long tick) { coastUntil = tick + 3; }
+
+    // The next frontier is known only after the resource scan. Let the previous
+    // motion decay before publishing a sharp turn, without spending a route attempt.
+    boolean brakeForTurn(long tick, double x, double z, double vx, double vz, BlockPos center) {
+        if (tick > coastUntil) return false;
+        double speed = Math.hypot(vx, vz);
+        if (speed < .05) return false;
+        double dx = center.getX() + .5 - x, dz = center.getZ() + .5 - z;
+        return vx * dx + vz * dz < Math.cos(Math.toRadians(40)) * speed * Math.hypot(dx, dz);
+    }
 
     void observe(BlockPos feet, float yaw) {
         if (stops.isEmpty()) {

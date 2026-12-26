@@ -10,6 +10,19 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 final class SurfaceWalkTest {
+    @Test void coastOnlyBeforeSharpChangesOfHeadingAndNeverExtendTheWindow() {
+        var walk = new SurfaceWalk();
+        var reverse = new BlockPos(-16, 64, 0);
+        walk.arrived(10);
+        assertFalse(walk.brakeForTurn(11, .5, .5, .15, 0, new BlockPos(16, 64, 4)));
+        assertTrue(walk.brakeForTurn(11, .5, .5, .15, 0, new BlockPos(0, 64, 16)));
+        assertTrue(walk.brakeForTurn(12, .5, .5, .09, 0, reverse));
+        assertFalse(walk.brakeForTurn(13, .5, .5, .04, 0, reverse));
+        assertFalse(walk.brakeForTurn(14, .5, .5, .15, 0, reverse));
+        walk.clear();
+        assertFalse(walk.brakeForTurn(11, .5, .5, .15, 0, reverse));
+    }
+
     @Test void narrowLipAlsoOffersTheValidatedStepAboveIt() {
         var lip = new Point(4, 65, 4);
         var above = new Point(4, 66, 3);
