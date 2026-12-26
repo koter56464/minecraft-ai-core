@@ -272,7 +272,7 @@ final class BaritoneSettingsScope {
      * <ul>
      *   <li>{@link Owner#NONE}: updates all four Baritone sprint settings immediately.</li>
      *   <li>{@link Owner#C4_NATIVE}: updates the restore snapshot for all four settings and
-     *       applies sprint and eligible surface sprint changes live, preserving the C4
+     *       applies {@code allowSprint} live immediately, preserving the C4 safe-navigation
      *       clamp on sprint tricks until the leg finishes.</li>
      *   <li>{@link Owner#GUARD}: defers live Baritone mutations until Guard releases control.</li>
      * </ul>
@@ -297,7 +297,6 @@ final class BaritoneSettingsScope {
                     snapshot.replantCrops(), snapshot.replantNetherWart(), snapshot.mineScanDroppedItems(),
                     snapshot.maxFallHeightNoWater(), snapshot.maxFallHeightBucket());
             settings.allowSprint(user.allowSprint());
-            settings.sprintInWater(waterSprint(snapshot));
             return;
         }
         applySprintToSettings(user);
@@ -418,12 +417,6 @@ final class BaritoneSettingsScope {
         }
     }
 
-    // Let Baritone sprint on surface crossings only when both preferences permit it.
-    // Keep recovery routes starting in water and Guard routes conservative.
-    private boolean waterSprint(Snapshot base) {
-        return owner == Owner.C4_NATIVE && !allowSwim && base.allowSprint() && base.sprintInWater();
-    }
-
     private void applySafeNavigationProfile(Snapshot base) {
         // Disable autonomous breaking, placement, tool switching, inventory manipulation,
         // container interaction, portal traversal, auto-disconnect, conflicting chat control,
@@ -453,7 +446,7 @@ final class BaritoneSettingsScope {
         // sprinting from the path and hunger, without enabling sprint tricks.
         settings.allowSprint(base.allowSprint());
         settings.sprintAscends(false);
-        settings.sprintInWater(waterSprint(base));
+        settings.sprintInWater(false);
         settings.sprintJumping(false);
         settings.allowSwimming(allowSwim);
         settings.assumeWalkOnWater(false);
@@ -491,7 +484,7 @@ final class BaritoneSettingsScope {
                 && !settings.allowVines()
                 && settings.allowSprint() == base.allowSprint()
                 && !settings.sprintAscends()
-                && settings.sprintInWater() == waterSprint(base)
+                && !settings.sprintInWater()
                 && !settings.sprintJumping()
                 && settings.allowSwimming() == allowSwim
                 && !settings.assumeWalkOnWater()
