@@ -3770,15 +3770,31 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
     static boolean brakeAtTableStep(BlockPos start, Vec3 position, Vec3 velocity,
                                     AABB body, AABB item, Predicate<BlockPos> dry,
                                     Predicate<BlockPos> clear) {
+        return C4FabricExecution.canTouch(body, item)
+                && C4FabricExecution.canTouch(body.move(0, -1, 0), item)
+                && crossingNarrowStep(start, position, velocity, dry, clear);
+    }
+
+    static boolean brakeAtExcavationStep(BlockPos start, BlockPos landing, Vec3 position, Vec3 velocity,
+                                         AABB body, Predicate<BlockPos> dry, Predicate<BlockPos> clear) {
+        if (start == null || !BlockPos.containing(position).below().equals(landing)) return false;
+        // The player can still be supported by the lip. Let the next unpowered
+        // horizontal move clear it before cancelling a one-block descent.
+        AABB next = body.move(velocity.x, 0, velocity.z);
+        return next.minX >= landing.getX() && next.maxX <= landing.getX() + 1
+                && next.minZ >= landing.getZ() && next.maxZ <= landing.getZ() + 1
+                && crossingNarrowStep(start, position, velocity, dry, clear);
+    }
+
+    private static boolean crossingNarrowStep(BlockPos start, Vec3 position, Vec3 velocity,
+                                              Predicate<BlockPos> dry, Predicate<BlockPos> clear) {
         BlockPos over = BlockPos.containing(position);
         if (over.getY() != start.getY() || over.distManhattan(start) != 1
                 || Math.abs(position.y - start.getY()) > .01 || velocity.y > 0) return false;
         int dx = over.getX() - start.getX(), dz = over.getZ() - start.getZ();
         double forward = dx * velocity.x + dz * velocity.z;
         double lateral = dz * velocity.x - dx * velocity.z;
-        if (forward <= 0 || Math.abs(lateral) > forward
-                || !C4FabricExecution.canTouch(body, item)
-                || !C4FabricExecution.canTouch(body.move(0, -1, 0), item)) return false;
+        if (forward <= 0 || Math.abs(lateral) > forward) return false;
         BlockPos landing = over.below();
         BlockPos beyond = landing.offset(dx, 0, dz);
         // The one-block reverse jump needs space above the lower stance.
@@ -3795,9 +3811,12 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
                 || !approach.drop().getItem().is(Items.CRAFTING_TABLE)) return false;
         return brakeAtTableStep(approach.start(), player.position(), player.getDeltaMovement(),
                 player.getBoundingBox(), approach.drop().getBoundingBox(),
-                p -> ExecutionBounds.contains(world.recordedHome(), p) && homeTravelAllowed(p)
-                        && standable(toPoint(p)) && PickupTerrain.walkable(client, toPoint(p)),
-                p -> clear(toPoint(p)));
+                this::dryStep, p -> clear(toPoint(p)));
+    }
+
+    private boolean dryStep(BlockPos pos) {
+        return ExecutionBounds.contains(world.recordedHome(), pos) && isLoaded(pos) && homeTravelAllowed(pos)
+                && standable(toPoint(pos)) && PickupTerrain.walkable(client, toPoint(pos));
     }
 
     private void stopTableApproach(long tick, String reason) {
@@ -5408,6 +5427,14 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
             // Feet and head can both fit after a descent, yet a canopy
             // may block the player's head before they leave the lip.
             return PickupTerrain.dryClear(client, landing.offset(0, 2, 0));
+        }
+
+        @Override public boolean shouldBrakeDescent(Point landing) {
+            var player = client.player;
+            return player != null && blockPos(landing).equals(excavationLanding)
+                    && brakeAtExcavationStep(excavationDeparture, excavationLanding, player.position(),
+                        player.getDeltaMovement(), player.getBoundingBox(),
+                        UniversalGoalExecution.this::dryStep, p -> clear(toPoint(p)));
         }
 
         @Override

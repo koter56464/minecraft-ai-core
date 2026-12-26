@@ -53,6 +53,7 @@ final class NativeBaritoneNavigator {
         boolean isChunkLoaded(BlockPos pos);
         boolean isStandable(Point pos);
         default boolean hasDropHeadroom(Point landing) { return false; }
+        default boolean shouldBrakeDescent(Point landing) { return false; }
         default boolean isPickupStandable(Point pos) { return isStandable(pos); }
         default boolean hasPickupExit(BlockPos landing, BlockPos departure) { return false; }
         boolean isWithinTravelBounds(BlockPos pos);
@@ -540,8 +541,7 @@ final class NativeBaritoneNavigator {
             // The one-block descent after a cut can be shorter than a
             // half-turn. The landing is already certified and unambiguous,
             // so face it from rest before movement, even in the same epoch.
-            var landing = "GOAL_EXCAVATION_STEP".equals(purpose) && activeGoalPoints.size() == 1
-                    ? activeGoalPoints.getFirst() : null;
+            var landing = excavationStep();
             boolean stepDown = landing != null && landing.y() == playerBlock.getY() - 1
                     && Math.abs(landing.x() - playerBlock.getX()) + Math.abs(landing.z() - playerBlock.getZ()) == 1;
             if ((stepDown || (publishedEpoch != identity.controlEpoch() && mayAlign(purpose)))
@@ -606,6 +606,18 @@ final class NativeBaritoneNavigator {
     private boolean idleExecutor() {
         return !port.isPathing() && !port.isCustomGoalActive() && !port.isCalcInProgress()
                 && port.currentPath() == null && port.nextPath() == null;
+    }
+
+    private Point excavationStep() {
+        return "GOAL_EXCAVATION_STEP".equals(activeLeg.purpose()) && activeGoalPoints.size() == 1
+                ? activeGoalPoints.getFirst() : null;
+    }
+
+    private void beginSettle(long tick, String reason) {
+        settling = true;
+        settleStartTick = tick;
+        settledTicks = 0;
+        port.cancelNativeGoal(false, reason);
     }
 
     private void publishLeg() {
@@ -721,13 +733,33 @@ final class NativeBaritoneNavigator {
         boolean targetSatisfied = (continuousFollow || (pickupPurpose(activeLeg.purpose())
                 ? world.isPickupStandable(player.blockPos()) : world.isStandable(player.blockPos())))
                 && activeTarget.test(player.blockPos());
+        // A one-cell landing can be shorter than the residual travel after
+        // Baritone stops. Keep the leg fenced while descending under inertia.
+        Point step = excavationStep();
+        if (step != null) {
+            BlockPos landing = toBlockPos(step);
+            boolean above = playerBlock.below().equals(landing);
+            if (!settling && above && pathing && player.onGround() && !world.isPlayerInWater()
+                    && world.shouldBrakeDescent(step)) {
+                beginSettle(tick, "NARROW_STEP_BRAKE");
+            }
+            if (settling) {
+                if (tick - settleStartTick >= SETTLE_TIMEOUT_TICKS) return failHard("ARRIVAL_SETTLE_TIMEOUT");
+                if (!world.isChunkLoaded(landing)) return failHard("GOAL_CHUNK_UNLOADED");
+                if (!world.isWithinTravelBounds(landing)) return failHard("GOAL_OUTSIDE_TRAVEL_BOUNDS");
+                if (world.isProtected(landing)) return failHard("GOAL_IN_PROTECTED_AREA");
+                if (world.isPlayerInWater() || !world.isStandable(step)) return failHard("NO_SAFE_GOAL");
+                if (above && player.velY() <= 0 && settledTicks == 0) return Result.MOVING;
+                if (!player.blockPos().equals(step)) return failHard("DRIFTED_DURING_SETTLE");
+            }
+        }
         if (continuousFollow) {
             if (targetSatisfied) {
                 lastProgressTick = tick;
                 planningStartTick = tick;
             }
         } else if (targetSatisfied && (settling || player.onGround())) {
-            if (isFlowThroughPurpose(activeLeg.purpose())) {
+            if (!settling && isFlowThroughPurpose(activeLeg.purpose())) {
                 // Flow-through arrival: hand off immediately without 2-tick velocity brake or double cancel.
                 LegIdentity done = activeLeg;
                 if (!globalFailure(firstFailure)) firstFailure = null;
@@ -736,14 +768,9 @@ final class NativeBaritoneNavigator {
                         done.purpose(), done.legId(), player.blockPos());
                 return Result.REACHED;
             }
-            if (!settling) {
-                settling = true;
-                settleStartTick = tick;
-                settledTicks = 0;
-                // Routine transition: safe cancel Baritone so movement settles before handoff.
-                port.cancelNativeGoal(false, "ARRIVAL_SETTLE");
-            }
-            boolean quiet = !port.isPathing() && !port.isCalcInProgress() && !port.isCustomGoalActive();
+            if (!settling) beginSettle(tick, "ARRIVAL_SETTLE");
+            boolean quiet = step != null ? idleExecutor()
+                    : !port.isPathing() && !port.isCalcInProgress() && !port.isCustomGoalActive();
             boolean settledNow = player.onGround() && quiet
                     && player.horizontalSpeed() <= SETTLE_MAX_HORIZONTAL_SPEED;
             Flight.event("Wait", "native.settle", "reason", "ARRIVAL", "confirmation", true,

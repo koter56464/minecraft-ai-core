@@ -59,10 +59,34 @@ final class PortableTableTest {
             var landing = START.relative(direction).below();
             var p = Vec3.atBottomCenterOf(landing.above());
             var v = new Vec3(direction.getStepX() * .1, 0, direction.getStepZ() * .1);
+            assertTrue(UniversalGoalExecution.brakeAtExcavationStep(START, landing, p, v, body(p),
+                    Set.of(START, landing)::contains, cell -> true));
             assertTrue(UniversalGoalExecution.brakeAtTableStep(START, p, v, body(p),
                     new AABB(p.x - .125, 69.5, p.z - .125, p.x + .125, 69.75, p.z + .125),
                     Set.of(START, landing)::contains, cell -> true));
         }
+    }
+
+    @Test void coastOnlyOnceTheTrailingEdgeCanClearTheLipOfThePlannedStep() {
+        // The next descent in the same natural world, one tick apart.
+        var start = new BlockPos(22, 69, -16);
+        var landing = start.south().below();
+        var dry = Set.of(start, landing);
+        var early = new Vec3(22.58665, 69, -14.868);
+        var ready = new Vec3(22.57227, 69, -14.66313);
+        var motion = new Vec3(-.00785, -.0784, .11186);
+        assertFalse(UniversalGoalExecution.brakeAtExcavationStep(start, landing, early,
+                new Vec3(-.00711, -.0784, .10714), body(early), dry::contains, p -> true));
+        assertTrue(UniversalGoalExecution.brakeAtExcavationStep(start, landing, ready,
+                motion, body(ready), dry::contains, p -> true));
+        assertFalse(UniversalGoalExecution.brakeAtExcavationStep(null, landing, ready,
+                motion, body(ready), dry::contains, p -> true));
+        assertFalse(UniversalGoalExecution.brakeAtExcavationStep(start, landing.east(), ready,
+                motion, body(ready), dry::contains, p -> true));
+        assertFalse(UniversalGoalExecution.brakeAtExcavationStep(start, landing, ready,
+                motion, body(ready).move(.3, 0, 0), dry::contains, p -> true));
+        assertFalse(UniversalGoalExecution.brakeAtExcavationStep(start, landing, ready,
+                motion, body(ready), dry::contains, p -> !p.equals(landing.south().below())));
     }
 
     @Test void previousContactIsOnlyAnApproachToTheSameOwnedTableFromASafeCell() {

@@ -131,6 +131,79 @@ final class NativeBaritoneNavTest {
         nav.cancelHard("DONE");
     }
 
+    private static final class Descent {
+        final FakeBaritoneEnv env = new FakeBaritoneEnv();
+        final FakeWorldAccess world = new FakeWorldAccess();
+        final AtomicReference<CoreEngine.Token> token = new AtomicReference<>(new CoreEngine.Token(UUID.randomUUID(), 1L));
+        final Point target = new Point(1, 63, 0);
+        final NativeBaritoneNavigator nav;
+
+        Descent() {
+            var port = new FabricBaritonePort(null, env.baritone, new BaritoneSettingsScope(new FakeSettings()), () -> true);
+            nav = new NativeBaritoneNavigator(port, world, token::get, () -> {}, NOPLogger.NOP_LOGGER);
+            assertTrue(nav.startLeg("GOAL_EXCAVATION_STEP", List.of(target), target::equals, 1, 120));
+            world.player = new NativeBaritoneNavigator.PlayerState(
+                    new Point(1, 64, 0), 1.34, 64, .5, .11, -.078, 0, true);
+        }
+
+        void brake() {
+            world.brakeDescent = true;
+            assertEquals(NativeBaritoneNavigator.Result.MOVING, nav.tick(2));
+            assertFalse(env.pathing);
+            assertTrue(nav.isActive());
+        }
+    }
+
+    @Test void earlyBrakeNeedsTwoQuietGroundedSamplesOnTheCertifiedLanding() {
+        var d = new Descent();
+        d.brake();
+        var calls = List.copyOf(d.env.calls);
+        d.world.player = new NativeBaritoneNavigator.PlayerState(d.target, 1.52, 63.92, .5, .03, -.15, 0, false);
+        assertEquals(NativeBaritoneNavigator.Result.MOVING, d.nav.tick(3));
+        assertEquals(NativeBaritoneNavigator.Result.MOVING, d.nav.tick(4));
+        d.world.player = new NativeBaritoneNavigator.PlayerState(d.target, 1.65, 63, .5, .02, -.078, 0, true);
+        d.env.nextPath = FakeBaritoneEnv.pathOf(new BlockPos(1, 63, 0));
+        assertEquals(NativeBaritoneNavigator.Result.MOVING, d.nav.tick(5));
+        d.env.nextPath = null;
+        assertEquals(NativeBaritoneNavigator.Result.MOVING, d.nav.tick(6));
+        assertEquals(NativeBaritoneNavigator.Result.REACHED, d.nav.tick(7));
+        assertFalse(d.nav.isActive());
+        assertEquals(calls, d.env.calls);
+    }
+
+    @Test void ordinaryDescentKeepsFlowThroughAndNeverBrakesOnAirborneContact() {
+        var d = new Descent();
+        assertEquals(NativeBaritoneNavigator.Result.MOVING, d.nav.tick(2));
+        assertTrue(d.env.pathing);
+        d.world.brakeDescent = true;
+        d.world.player = new NativeBaritoneNavigator.PlayerState(
+                new Point(1, 64, 0), 1.34, 64, .5, .11, -.078, 0, false);
+        assertEquals(NativeBaritoneNavigator.Result.MOVING, d.nav.tick(3));
+        assertTrue(d.env.pathing);
+        d.world.player = new NativeBaritoneNavigator.PlayerState(d.target, 1.65, 63, .5, .11, -.078, 0, true);
+        assertEquals(NativeBaritoneNavigator.Result.REACHED, d.nav.tick(4));
+    }
+
+    @Test void brakingDoesNotPermitDriftTimeoutLostSupportOrAStaleToken() {
+        for (String reason : List.of("DRIFTED_DURING_SETTLE", "ARRIVAL_SETTLE_TIMEOUT",
+                "NO_SAFE_GOAL", "GOAL_IN_PROTECTED_AREA", "TOKEN_OR_EPOCH_INVALIDATED")) {
+            var d = new Descent();
+            d.brake();
+            long tick = 3;
+            switch (reason) {
+                case "DRIFTED_DURING_SETTLE" -> d.world.player = new NativeBaritoneNavigator.PlayerState(
+                        new Point(2, 63, 0), 2.01, 63, .5, .02, -.078, 0, true);
+                case "ARRIVAL_SETTLE_TIMEOUT" -> tick = 2 + NativeBaritoneNavigator.SETTLE_TIMEOUT_TICKS;
+                case "NO_SAFE_GOAL" -> d.world.nonStandable.add(d.target);
+                case "GOAL_IN_PROTECTED_AREA" -> d.world.addProtectedBlock(new BlockPos(1, 63, 0));
+                case "TOKEN_OR_EPOCH_INVALIDATED" -> d.token.set(null);
+            }
+            assertEquals(NativeBaritoneNavigator.Result.FAILED, d.nav.tick(tick));
+            assertEquals(reason, d.nav.lastFailure());
+            assertFalse(d.nav.isActive());
+        }
+    }
+
     @Test void newAuthorityNeedsAnotherInitialTurnButRelaysDoNot() {
         var env = new FakeBaritoneEnv();
         var port = new FabricBaritonePort(null, env.baritone, new BaritoneSettingsScope(new FakeSettings()), () -> true);
@@ -432,6 +505,8 @@ final class NativeBaritoneNavTest {
     }
 
     private static final class FakeWorldAccess implements NativeBaritoneNavigator.WorldAccess {
+        boolean brakeDescent;
+        @Override public boolean shouldBrakeDescent(Point landing) { return brakeDescent; }
         boolean pickupExit;
         @Override public boolean hasPickupExit(BlockPos landing, BlockPos departure) { return pickupExit; }
         NativeBaritoneNavigator.PlayerState player = new NativeBaritoneNavigator.PlayerState(
