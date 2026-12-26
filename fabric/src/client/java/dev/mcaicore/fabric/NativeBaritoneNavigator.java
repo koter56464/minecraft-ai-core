@@ -199,6 +199,9 @@ final class NativeBaritoneNavigator {
 
     // Advisory-only callback latches; never directly mutate mission state.
     private boolean advisoryCalcFailed;
+    private IPath failedContinuation;
+    private IPath previousFailedSegment;
+    private int continuationFailures;
     private boolean advisoryCanceled;
     private PathEvent lastAdvisoryEvent;
 
@@ -237,6 +240,12 @@ final class NativeBaritoneNavigator {
         if (currentGoal != activeLeg.goal()) return;
         Flight.event("RouteState", "advisory", "event", event, "attribution", "INDETERMINATE");
         lastAdvisoryEvent = event;
+        if (event == PathEvent.NEXT_CALC_FAILED && "GOAL_EXPLORE_CHUNK".equals(activeLeg.purpose())) {
+            var executor = port.currentPath();
+            failedContinuation = executor == null ? null : executor.getPath();
+        } else if (event != PathEvent.NEXT_SEGMENT_CALC_STARTED) {
+            failedContinuation = previousFailedSegment = null;
+        }
         if (event == PathEvent.CALC_FAILED || event == PathEvent.NEXT_CALC_FAILED) {
             advisoryCalcFailed = true;
         } else if (event == PathEvent.CANCELED) {
@@ -835,6 +844,9 @@ final class NativeBaritoneNavigator {
                 return failSafe("STALLED");
             }
         }
+        if (abandonSurveyDescent(current, next, pathing, activeGoal, player)) {
+            return failSafe("CALC_FAILED");
+        }
         if (advisoryCalcFailed && !pathing && !calculating) {
             return failSafe("CALC_FAILED");
         }
@@ -944,6 +956,38 @@ final class NativeBaritoneNavigator {
         return present ? !same : !ownsProcess && !ownsPath;
     }
 
+    // Baritone can already be calculating another retry when we receive a failure.
+    // Count at most once per tick, only on the exact same partial survey segment.
+    private boolean abandonSurveyDescent(IPathExecutor current, IPathExecutor next, boolean pathing,
+                                         Goal goal, PlayerState player) {
+        if (failedContinuation == null && previousFailedSegment == null) return false;
+        IPath failed = failedContinuation;
+        failedContinuation = null;
+        IPath segment = current == null ? null : current.getPath();
+        if (continuousFollow || !pathing || next != null || segment == null || goal != activeLeg.goal()
+                || segment.getGoal() != goal || !"GOAL_EXPLORE_CHUNK".equals(activeLeg.purpose())) {
+            previousFailedSegment = null;
+            return false;
+        }
+        if (segment != previousFailedSegment) {
+            previousFailedSegment = null;
+            continuationFailures = 0;
+        }
+        if (failed != segment) return false;
+        previousFailedSegment = segment;
+        if (++continuationFailures < 3 || !player.onGround() || world.isPlayerInWater()
+                || !world.isStandable(player.blockPos())) return false;
+        var positions = segment.positions();
+        int cursor = current.getPosition();
+        if (cursor < 0 || cursor >= positions.size()
+                || positions.getLast().getY() > player.blockPos().y() - 2) return false;
+        for (int i = cursor; i < positions.size(); i++) {
+            BlockPos p = positions.get(i);
+            if (activeTarget.test(new Point(p.getX(), p.getY(), p.getZ()))) return false;
+        }
+        return true;
+    }
+
     private Result failSafe(String reason) {
         lastFailure = reason;
         noteFailure(reason);
@@ -982,6 +1026,7 @@ final class NativeBaritoneNavigator {
         checkedProtectionRevision = Long.MIN_VALUE;
         advisoryCalcFailed = false;
         advisoryCanceled = false;
+        previousFailedSegment = failedContinuation = null;
         lastAdvisoryEvent = null;
         try {
             if (hadLeg) {
@@ -1021,6 +1066,7 @@ final class NativeBaritoneNavigator {
         checkedProtectionRevision = Long.MIN_VALUE;
         advisoryCalcFailed = false;
         advisoryCanceled = false;
+        previousFailedSegment = failedContinuation = null;
         lastAdvisoryEvent = null;
         try {
             if (hadLeg && !ownedByForeignActiveGoal) {

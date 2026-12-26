@@ -227,6 +227,41 @@ final class NativeBaritoneNavTest {
         assertEquals(calls, d.env.calls);
     }
 
+    @Test void onlyRepeatedFailuresOnTheSamePartialDownhillSurveyCanEndItEarly() {
+        for (String scenario : List.of("deadEnd", "air", "next", "replaced", "finished", "flat", "home", "goal", "tail", "ore")) {
+            var env = new FakeBaritoneEnv();
+            var port = new FabricBaritonePort(null, env.baritone, new BaritoneSettingsScope(new FakeSettings()), () -> true);
+            var world = new FakeWorldAccess();
+            var token = new CoreEngine.Token(UUID.randomUUID(), 1L);
+            var nav = new NativeBaritoneNavigator(port, world, () -> token, () -> { }, NOPLogger.NOP_LOGGER);
+            Point target = new Point(5, 61, 0);
+            String purpose = scenario.equals("home") ? "GOAL_RETURN_HOME" : "GOAL_EXPLORE_CHUNK";
+            if (scenario.equals("ore")) purpose = "GOAL_ORE_APPROACH";
+            assertTrue(nav.startLeg(purpose, List.of(target), target::equals, 1, 120));
+            BlockPos end = new BlockPos(scenario.equals("goal") ? 5 : 3, scenario.equals("flat") ? 64 : 61, 0);
+            env.currentPath = scenario.equals("tail")
+                    ? FakeBaritoneEnv.pathFor(env.goal, new BlockPos(5, 61, 0), end)
+                    : FakeBaritoneEnv.pathFor(env.goal, end);
+            nav.onPathEvent(PathEvent.NEXT_CALC_FAILED);
+            nav.onPathEvent(PathEvent.NEXT_CALC_FAILED);
+            assertEquals(NativeBaritoneNavigator.Result.MOVING, nav.tick(2), scenario);
+            nav.onPathEvent(PathEvent.NEXT_CALC_FAILED);
+            assertEquals(NativeBaritoneNavigator.Result.MOVING, nav.tick(3), scenario);
+            switch (scenario) {
+                case "next" -> env.nextPath = FakeBaritoneEnv.pathFor(env.goal, end);
+                case "replaced" -> env.currentPath = FakeBaritoneEnv.pathFor(env.goal, end);
+                case "finished" -> nav.onPathEvent(PathEvent.NEXT_SEGMENT_CALC_FINISHED);
+                case "air" -> world.player = new NativeBaritoneNavigator.PlayerState(
+                        new Point(0, 64, 0), .5, 64, .5, .15, -.1, 0, false);
+            }
+            nav.onPathEvent(PathEvent.NEXT_CALC_FAILED);
+            nav.onPathEvent(PathEvent.NEXT_SEGMENT_CALC_STARTED);
+            assertEquals(scenario.equals("deadEnd") ? NativeBaritoneNavigator.Result.FAILED
+                    : NativeBaritoneNavigator.Result.MOVING, nav.tick(4), scenario);
+            if (scenario.equals("deadEnd")) assertEquals("CALC_FAILED", nav.lastFailure());
+        }
+    }
+
     @Test void explorationHandsOffOnGroundedContactWithoutWaitingForBraking() {
         var env = new FakeBaritoneEnv();
         var port = new FabricBaritonePort(null, env.baritone, new BaritoneSettingsScope(new FakeSettings()), () -> true);
@@ -559,12 +594,20 @@ final class NativeBaritoneNavTest {
                 });
 
         static IPathExecutor pathOf(BlockPos... positions) {
+            return pathFor(null, positions);
+        }
+
+        static IPathExecutor pathFor(Goal goal, BlockPos... positions) {
             List<BetterBlockPos> better = new ArrayList<>();
             for (BlockPos p : positions) better.add(new BetterBlockPos(p));
             IPath path = (IPath) Proxy.newProxyInstance(
                     FakeBaritoneEnv.class.getClassLoader(),
                     new Class<?>[]{IPath.class},
-                    (p, m, args) -> "positions".equals(m.getName()) ? better : null);
+                    (p, m, args) -> switch (m.getName()) {
+                        case "positions" -> better;
+                        case "getGoal" -> goal;
+                        default -> null;
+                    });
             return (IPathExecutor) Proxy.newProxyInstance(
                     FakeBaritoneEnv.class.getClassLoader(),
                     new Class<?>[]{IPathExecutor.class},
