@@ -421,9 +421,35 @@ final class NativeBaritoneNavigator {
         return "GOAL_PICKUP".equals(purpose) || "FOOD_PICKUP".equals(purpose);
     }
 
+    private Point surveyStop;
+
+    // Check the residual drift after releasing the route, including both axes
+    // of a diagonal crossing. Let the next path choose its own initial turn.
+    private boolean clearSurveyRunout(PlayerState player) {
+        if (world.isPlayerInWater()) return false;
+        Point p = player.blockPos();
+        int x = (int) Math.floor(player.x() + 2.25 * player.velX());
+        int z = (int) Math.floor(player.z() + 2.25 * player.velZ());
+        if (Math.abs(x - p.x()) > 1 || Math.abs(z - p.z()) > 1) return false;
+        return (x == p.x() || safeSurveyCell(new Point(x, p.y(), p.z())))
+                && (z == p.z() || safeSurveyCell(new Point(p.x(), p.y(), z)))
+                && (x == p.x() || z == p.z() || safeSurveyCell(new Point(x, p.y(), z)));
+    }
+
+    private boolean safeSurveyCell(Point p) {
+        BlockPos b = toBlockPos(p);
+        return world.isChunkLoaded(b) && world.isWithinTravelBounds(b)
+                && !world.isProtected(b) && world.isStandable(p);
+    }
+
+    private boolean adjacentSurveyStop(Point p) {
+        return surveyStop != null && p.y() == surveyStop.y()
+                && (p.x() >> 4) == (surveyStop.x() >> 4) && (p.z() >> 4) == (surveyStop.z() >> 4)
+                && Math.abs(p.x() - surveyStop.x()) <= 1 && Math.abs(p.z() - surveyStop.z()) <= 1
+                && !world.isPlayerInWater();
+    }
+
     private static boolean isFlowThroughPurpose(String purpose) {
-        // A surveyed chunk is a waypoint. Grounded contact completes the visit.
-        if ("GOAL_EXPLORE_CHUNK".equals(purpose)) return true;
         return "GOAL_STEP_OVER".equals(purpose) || "GOAL_HURDLE_APPROACH".equals(purpose)
                 || "GOAL_ORE_APPROACH".equals(purpose) || "GOAL_APPROACH".equals(purpose)
                 || "GOAL_PICKUP".equals(purpose) || "FOOD_PICKUP".equals(purpose)
@@ -521,6 +547,7 @@ final class NativeBaritoneNavigator {
             lastZ = player.z();
             hasLastPos = true;
             settling = false;
+            surveyStop = null;
             landingWaitStart = -1;
             landingCorrectionUsed = false;
             settleStartTick = -1;
@@ -756,7 +783,7 @@ final class NativeBaritoneNavigator {
         // 4. Independent arrival verification (never trust AT_GOAL alone).
         boolean targetSatisfied = (continuousFollow || (pickupPurpose(activeLeg.purpose())
                 ? world.isPickupStandable(player.blockPos()) : world.isStandable(player.blockPos())))
-                && activeTarget.test(player.blockPos());
+                && (activeTarget.test(player.blockPos()) || (settling && adjacentSurveyStop(player.blockPos())));
         // A one-cell landing can be shorter than the residual travel after
         // Baritone stops. Keep the leg fenced while descending under inertia.
         Point step = excavationStep();
@@ -783,7 +810,8 @@ final class NativeBaritoneNavigator {
                 planningStartTick = tick;
             }
         } else if (targetSatisfied && (settling || player.onGround())) {
-            if (!settling && isFlowThroughPurpose(activeLeg.purpose())) {
+            boolean survey = "GOAL_EXPLORE_CHUNK".equals(activeLeg.purpose());
+            if (!settling && (isFlowThroughPurpose(activeLeg.purpose()) || (survey && clearSurveyRunout(player)))) {
                 // Flow-through arrival: hand off immediately without 2-tick velocity brake or double cancel.
                 LegIdentity done = activeLeg;
                 if (!globalFailure(firstFailure)) firstFailure = null;
@@ -792,7 +820,10 @@ final class NativeBaritoneNavigator {
                         done.purpose(), done.legId(), player.blockPos());
                 return Result.REACHED;
             }
-            if (!settling) beginSettle(tick, "ARRIVAL_SETTLE");
+            if (!settling) {
+                if (survey) surveyStop = player.blockPos();
+                beginSettle(tick, "ARRIVAL_SETTLE");
+            }
             boolean quiet = step != null ? idleExecutor()
                     : !port.isPathing() && !port.isCalcInProgress() && !port.isCustomGoalActive();
             boolean settledNow = player.onGround() && quiet

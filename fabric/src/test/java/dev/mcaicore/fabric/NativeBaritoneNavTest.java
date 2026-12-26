@@ -262,6 +262,31 @@ final class NativeBaritoneNavTest {
         }
     }
 
+    @Test void surveyBrakesBeforeALedgeAndAcceptsOnlyAnAdjacentSafeStopInTheVisitedChunk() {
+        for (int x : List.of(5, 15)) {
+            var env = new FakeBaritoneEnv();
+            var port = new FabricBaritonePort(null, env.baritone, new BaritoneSettingsScope(new FakeSettings()), () -> true);
+            var world = new FakeWorldAccess();
+            var token = new CoreEngine.Token(UUID.randomUUID(), 1L);
+            var nav = new NativeBaritoneNavigator(port, world, () -> token, () -> { }, NOPLogger.NOP_LOGGER);
+            Point target = new Point(x, 64, 0);
+            world.nonStandable.add(new Point(x, 64, 1));
+            assertTrue(nav.startLeg("GOAL_EXPLORE_CHUNK", List.of(target), target::equals, 1, 120));
+            world.player = new NativeBaritoneNavigator.PlayerState(target, x + .97, 64, .80, .11, 0, .10, true);
+            assertEquals(NativeBaritoneNavigator.Result.MOVING, nav.tick(2));
+            assertFalse(env.pathing);
+            world.player = new NativeBaritoneNavigator.PlayerState(
+                    new Point(x + 1, 64, 0), x + 1.08, 64, .90, .02, 0, .02, true);
+            if (x == 15) {
+                assertEquals(NativeBaritoneNavigator.Result.FAILED, nav.tick(3));
+                assertEquals("DRIFTED_DURING_SETTLE", nav.lastFailure());
+            } else {
+                assertEquals(NativeBaritoneNavigator.Result.MOVING, nav.tick(3));
+                assertEquals(NativeBaritoneNavigator.Result.REACHED, nav.tick(4));
+            }
+        }
+    }
+
     @Test void explorationHandsOffOnGroundedContactWithoutWaitingForBraking() {
         var env = new FakeBaritoneEnv();
         var port = new FabricBaritonePort(null, env.baritone, new BaritoneSettingsScope(new FakeSettings()), () -> true);
