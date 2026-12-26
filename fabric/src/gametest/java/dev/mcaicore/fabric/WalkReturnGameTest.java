@@ -21,6 +21,12 @@ public final class WalkReturnGameTest implements FabricClientGameTest {
 
     static void run(ClientGameTestContext ctx, long seed, String pose,
                     java.util.function.Consumer<net.minecraft.client.player.LocalPlayer> observe) {
+        run(ctx, seed, pose, observe, commands -> {});
+    }
+
+    static void run(ClientGameTestContext ctx, long seed, String pose,
+                    java.util.function.Consumer<net.minecraft.client.player.LocalPlayer> observe,
+                    java.util.function.Consumer<java.util.function.Consumer<String>> setup) {
         var core = GameplayTestSupport.core();
         try (var world = ctx.worldBuilder().setUseConsistentSettings(false).adjustSettings(s -> {
             s.setWorldType(s.getNormalPresetList().stream()
@@ -32,6 +38,7 @@ public final class WalkReturnGameTest implements FabricClientGameTest {
         }).create()) {
             var spawn = GameplayTestSupport.ready(ctx, world, core);
             var server = world.getServer();
+            setup.accept(server::runCommand);
             final BlockPos start;
             if (pose.equals("spawn")) {
                 start = spawn;
