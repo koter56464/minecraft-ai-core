@@ -1197,6 +1197,9 @@ final class C4FabricExecution implements C4OakMission.Game {
         }
         @Override public boolean isStandable(Point p) { return C4FabricExecution.this.standable(p); }
         @Override public boolean isPlayerInWater() { return client != null && client.player != null && client.player.isInWater(); }
+        @Override public boolean isWaterSurface(BlockPos p) { return WaterOverhangBypass.isWaterSurface(client, p); }
+        @Override public boolean hasLowWaterCeiling(BlockPos p) { return WaterOverhangBypass.hasLowWaterCeiling(client, p); }
+        @Override public boolean isOpenWaterSurface(BlockPos p) { return WaterOverhangBypass.isOpenWaterSurface(client, p); }
         @Override public boolean isWithinTravelBounds(BlockPos p) {
             return C4FabricExecution.this.isWithinTravelBounds(p);
         }

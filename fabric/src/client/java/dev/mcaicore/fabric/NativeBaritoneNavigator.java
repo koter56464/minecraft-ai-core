@@ -62,6 +62,9 @@ final class NativeBaritoneNavigator {
         default long protectionRevision() { return 0L; }
         default boolean requiresReversibleTravel() { return false; }
         default boolean isPlayerInWater() { return false; }
+        default boolean isWaterSurface(BlockPos pos) { return false; }
+        default boolean hasLowWaterCeiling(BlockPos pos) { return false; }
+        default boolean isOpenWaterSurface(BlockPos pos) { return false; }
     }
 
     /** Minimal Baritone leg operations backed by {@link FabricBaritonePort}. */
@@ -158,8 +161,72 @@ final class NativeBaritoneNavigator {
         if (p != null) swim.sample(tick, world.isPlayerInWater(), p.x(), p.y(), p.z());
     }
 
+    private static final int MAX_BYPASS_ACTIVATIONS = 4;
+    private final java.util.ArrayDeque<Point> bypassWaypoints = new java.util.ArrayDeque<>();
+    private Point bypassCurrentWaypoint;
+    private Goal bypassGoal;
+    private Goal previousLegGoal;
+    private int bypassActivations;
+    private BlockPos deferredOverhangPos;
+
+    private Goal activeBaritoneGoal() {
+        return bypassGoal != null ? bypassGoal : (activeLeg != null ? activeLeg.goal() : null);
+    }
+
+    private WaterOverhangBypass.Grid overhangGrid(boolean isPickup) {
+        return new WaterOverhangBypass.Grid() {
+            @Override public boolean isLoaded(BlockPos pos) { return world.isChunkLoaded(pos); }
+            @Override public boolean isAllowed(BlockPos pos) {
+                return world.isWithinTravelBounds(pos)
+                        && !(isPickup ? world.isProtectedForPickup(pos) : world.isProtected(pos));
+            }
+            @Override public boolean isStandable(BlockPos pos) {
+                Point pt = new Point(pos.getX(), pos.getY(), pos.getZ());
+                return isPickup ? world.isPickupStandable(pt) : world.isStandable(pt);
+            }
+            @Override public boolean isWaterSurface(BlockPos pos) { return world.isWaterSurface(pos); }
+            @Override public boolean isOpenWaterSurface(BlockPos pos) { return world.isOpenWaterSurface(pos); }
+            @Override public boolean hasLowWaterCeiling(BlockPos pos) { return world.hasLowWaterCeiling(pos); }
+        };
+    }
+
+    private void advanceBypassWaypoint(long tick) {
+        Goal oldGoal = activeBaritoneGoal();
+        Point next = bypassWaypoints.pollFirst();
+        if (next != null) {
+            bypassCurrentWaypoint = next;
+            bypassGoal = new GoalBlock(toBlockPos(next));
+        } else {
+            bypassCurrentWaypoint = null;
+            bypassGoal = null;
+        }
+        Goal newGoal = activeBaritoneGoal();
+        if (oldGoal != null && oldGoal != newGoal) {
+            previousLegGoal = oldGoal;
+        }
+        checkedCurrent = null;
+        checkedNext = null;
+        checkedCurrentPath = null;
+        checkedNextPath = null;
+        checkedCurrentLength = 0;
+        checkedNextLength = 0;
+        advisoryCalcFailed = false;
+        advisoryCanceled = false;
+        planningStartTick = tick;
+        bestDistance = Double.POSITIVE_INFINITY;
+        port.startNativeGoal(newGoal);
+    }
+
+    private void blockActiveGoalsForOverhang(long tick, BlockPos playerBlock) {
+        if (!activeGoalPoints.isEmpty()) {
+            for (Point point : activeGoalPoints) {
+                loopTargets.put(point, tick + 300);
+            }
+        }
+    }
+
     private boolean nearingDryGoal() {
-        if (activeLeg == null || !port.isPathing()) return false;
+        if (activeLeg == null || bypassGoal != null || !port.isPathing()) return false;
         var executor = port.currentPath();
         var path = executor == null ? null : executor.getPath();
         if (path == null || path.getGoal() != activeLeg.goal() || path.positions().isEmpty()) return false;
@@ -253,7 +320,8 @@ final class NativeBaritoneNavigator {
         if (!port.isClientThread()) return;
         if (!isTokenValid(activeLeg)) return;
         Goal currentGoal = port.activeGoal();
-        if (currentGoal != activeLeg.goal()) return;
+        Goal expectedGoal = activeBaritoneGoal();
+        if (currentGoal != expectedGoal && (previousLegGoal == null || currentGoal != previousLegGoal)) return;
         Flight.event("RouteState", "advisory", "event", event, "attribution", "INDETERMINATE");
         lastAdvisoryEvent = event;
         if (event == PathEvent.NEXT_CALC_FAILED && "GOAL_EXPLORE_CHUNK".equals(activeLeg.purpose())) {
@@ -574,6 +642,12 @@ final class NativeBaritoneNavigator {
             advisoryCalcFailed = false;
             advisoryCanceled = false;
             lastAdvisoryEvent = null;
+            bypassWaypoints.clear();
+            bypassCurrentWaypoint = null;
+            bypassGoal = null;
+            previousLegGoal = null;
+            bypassActivations = 0;
+            deferredOverhangPos = null;
 
             Flight.plan("native.start", "purpose", purpose, "follow", follow, "limit", planningLimit);
             if (Flight.enabled()) {
@@ -766,14 +840,18 @@ final class NativeBaritoneNavigator {
         }
         IPathExecutor current = port.currentPath();
         IPathExecutor next = port.nextPath();
+        IPath currentPathObj = current != null ? current.getPath() : null;
+        int currentPathLen = currentPathObj != null ? currentPathObj.positions().size() : 0;
+        boolean currentPathChanged = current != null && (current != checkedCurrent
+                || currentPathObj != checkedCurrentPath || currentPathLen != checkedCurrentLength);
         String pathViolation = inspectPath(current, checkedCurrent, checkedCurrentPath, checkedCurrentLength);
         if (pathViolation == null) pathViolation = inspectPath(next, checkedNext, checkedNextPath, checkedNextLength);
         if (pathViolation != null) {
             return failHard(pathViolation);
         }
         checkedCurrent = current;
-        checkedCurrentPath = current != null ? current.getPath() : null;
-        checkedCurrentLength = checkedCurrentPath != null ? checkedCurrentPath.positions().size() : 0;
+        checkedCurrentPath = currentPathObj;
+        checkedCurrentLength = currentPathLen;
         checkedNext = next;
         checkedNextPath = next != null ? next.getPath() : null;
         checkedNextLength = checkedNextPath != null ? checkedNextPath.positions().size() : 0;
@@ -784,16 +862,73 @@ final class NativeBaritoneNavigator {
         boolean pathing = port.isPathing();
         boolean calculating = port.isCalcInProgress();
         boolean goalActive = port.isCustomGoalActive();
+        Goal expectedGoal = activeBaritoneGoal();
+        if (activeGoal == expectedGoal) previousLegGoal = null;
+        boolean sameGoal = activeGoal == expectedGoal
+                || (previousLegGoal != null && activeGoal == previousLegGoal);
         if (pathing || goalActive) {
-            boolean ownsProcess = goalActive && port.ownsCustomGoal(activeLeg.goal());
-            boolean ownsPath = current != null && current.getPath() != null
-                    && current.getPath().getGoal() == activeLeg.goal();
-            if (foreignGoal(activeGoal != null, activeGoal == activeLeg.goal(), goalActive, ownsProcess, ownsPath))
+            boolean ownsProcess = goalActive && (port.ownsCustomGoal(expectedGoal)
+                    || (previousLegGoal != null && port.ownsCustomGoal(previousLegGoal)));
+            boolean ownsPath = currentPathObj != null
+                    && (currentPathObj.getGoal() == expectedGoal
+                        || (previousLegGoal != null && currentPathObj.getGoal() == previousLegGoal));
+            if (foreignGoal(activeGoal != null, sameGoal, goalActive, ownsProcess, ownsPath))
                 return failHard("FOREIGN_GOAL_DETECTED");
             // REQUEST_PAUSE keeps the executor but reports isPathing=false.
             // Keep steering only the owned, inspected path during its initial turn.
-            if (ownsPath && (pathing || (ownsProcess && port.awaitingTurn(activeLeg.goal()))))
+            if (ownsPath && (pathing || (ownsProcess && port.awaitingTurn(expectedGoal))))
                 port.facePath(current, activeLeg.controlEpoch());
+        }
+
+        // Advance active water-overhang bypass waypoint once the player enters its column.
+        if (!continuousFollow && !settling && bypassGoal != null && bypassCurrentWaypoint != null
+                && playerBlock.getX() == bypassCurrentWaypoint.x()
+                && playerBlock.getZ() == bypassCurrentWaypoint.z()
+                && Math.abs(player.y() - bypassCurrentWaypoint.y()) <= 1.5) {
+            advanceBypassWaypoint(tick);
+            return Result.MOVING;
+        }
+
+        // Detect low water-overhang obstructions (waterTop+2 and swept diagonal corners) once per
+        // new owned path, steering through bounded open-headroom waypoints or failing cleanly if sealed.
+        if (!continuousFollow && !settling && currentPathObj != null && currentPathObj.getGoal() == expectedGoal
+                && (currentPathChanged
+                    || (deferredOverhangPos != null && playerBlock.distSqr(deferredOverhangPos) <= 64))) {
+            boolean isPickupLeg = pickupPurpose(activeLeg.purpose());
+            var grid = overhangGrid(isPickupLeg);
+            var violation = WaterOverhangBypass.findViolation(currentPathObj.positions(), current.getPosition(), grid);
+            if (violation == null) {
+                deferredOverhangPos = null;
+            } else {
+                if (bypassActivations >= MAX_BYPASS_ACTIVATIONS) {
+                    blockActiveGoalsForOverhang(tick, playerBlock);
+                    log.info("MCAICORE water_overhang_blocked purpose={} reason=MAX_BYPASS pos={}",
+                            activeLeg.purpose(), violation.firstBadPos());
+                    return failSafe("WATER_OVERHANG_BLOCKED");
+                }
+                var plan = WaterOverhangBypass.plan(playerBlock, currentPathObj.positions(), violation,
+                        activeGoalPoints, grid);
+                if (plan.status() == WaterOverhangBypass.Status.BYPASS_FOUND && !plan.waypoints().isEmpty()) {
+                    bypassActivations++;
+                    deferredOverhangPos = null;
+                    bypassWaypoints.clear();
+                    bypassWaypoints.addAll(plan.waypoints());
+                    advanceBypassWaypoint(tick);
+                    log.info("MCAICORE water_overhang_bypass purpose={} bad={} waypoints={}",
+                            activeLeg.purpose(), violation.firstBadPos(), plan.waypoints());
+                    Flight.event("RouteState", "native", "event", "WATER_OVERHANG_BYPASS",
+                            "bad", violation.firstBadPos(), "waypoints", plan.waypoints().size());
+                    return Result.MOVING;
+                } else if (plan.status() == WaterOverhangBypass.Status.SEALED
+                        || playerBlock.distSqr(violation.firstBadPos()) <= 64) {
+                    blockActiveGoalsForOverhang(tick, playerBlock);
+                    log.info("MCAICORE water_overhang_blocked purpose={} status={} pos={}",
+                            activeLeg.purpose(), plan.status(), violation.firstBadPos());
+                    return failSafe("WATER_OVERHANG_BLOCKED");
+                } else {
+                    deferredOverhangPos = violation.firstBadPos();
+                }
+            }
         }
 
         // 4. Independent arrival verification (never trust AT_GOAL alone).
@@ -869,9 +1004,9 @@ final class NativeBaritoneNavigator {
         }
 
         // 5. Verify Baritone is still driving our exact goal.
-        if (activeGoal == activeLeg.goal()) pendingGoalRefresh = false;
+        if (sameGoal) pendingGoalRefresh = false;
         if (Flight.enabled()) Flight.event("RouteState", "native", "pathing", pathing,
-                "calculating", calculating, "goalActive", goalActive, "sameGoal", activeGoal == activeLeg.goal(),
+                "calculating", calculating, "goalActive", goalActive, "sameGoal", sameGoal,
                 "targetSatisfied", targetSatisfied);
         // A player can keep swimming while Baritone recalculates. Include those
         // samples and anchor a second window at water entry, excluding the run-up.
@@ -895,12 +1030,25 @@ final class NativeBaritoneNavigator {
             return failSafe("CALC_FAILED");
         }
         if (advisoryCalcFailed && !pathing && !calculating) {
+            if (bypassGoal != null) {
+                blockActiveGoalsForOverhang(tick, playerBlock);
+                return failSafe("WATER_OVERHANG_BLOCKED");
+            }
             return failSafe("CALC_FAILED");
         }
         if (advisoryCanceled && !pathing && !calculating && !goalActive) {
             return failSafe("BARITONE_CANCELED");
         }
         if (!pathing && !calculating && !goalActive) {
+            if (bypassGoal != null) {
+                if (bypassCurrentWaypoint != null
+                        && playerBlock.distSqr(toBlockPos(bypassCurrentWaypoint)) <= 4) {
+                    advanceBypassWaypoint(tick);
+                    return Result.MOVING;
+                }
+                blockActiveGoalsForOverhang(tick, playerBlock);
+                return failSafe("WATER_OVERHANG_BLOCKED");
+            }
             if (continuousFollow) {
                 if (targetSatisfied) return Result.MOVING;
                 if (tick - lastProgressTick >= planningLimit) return failSafe("FOLLOW_TARGET_UNREACHABLE");
@@ -1075,6 +1223,12 @@ final class NativeBaritoneNavigator {
         advisoryCanceled = false;
         previousFailedSegment = failedContinuation = null;
         lastAdvisoryEvent = null;
+        bypassWaypoints.clear();
+        bypassCurrentWaypoint = null;
+        bypassGoal = null;
+        previousLegGoal = null;
+        bypassActivations = 0;
+        deferredOverhangPos = null;
         try {
             if (hadLeg) {
                 Flight.event("RouteCancelled", "native", "reason", Flight.code(reason), "hard", false);
@@ -1086,13 +1240,14 @@ final class NativeBaritoneNavigator {
 
     private void clearStateAndCancel(boolean hard, String reason) {
         LegIdentity previousLeg = activeLeg;
+        Goal previousActiveGoal = activeBaritoneGoal();
         boolean published = departureBearing == null;
         departureBearing = null;
         if (previousLeg != null && published) port.observeRoute(activeGoalPoints, reason);
         boolean hadLeg = previousLeg != null || inputOwner != InputOwner.NONE;
         boolean ownedByForeignActiveGoal = previousLeg != null && !isTokenValid(previousLeg)
-                && port.activeGoal() != null && port.activeGoal() != previousLeg.goal()
-                && !port.ownsCustomGoal(previousLeg.goal());
+                && port.activeGoal() != null && port.activeGoal() != previousActiveGoal
+                && !port.ownsCustomGoal(previousActiveGoal);
         activeLeg = null;
         activeGoalPoints = List.of();
         activeTarget = null;
@@ -1115,6 +1270,12 @@ final class NativeBaritoneNavigator {
         advisoryCanceled = false;
         previousFailedSegment = failedContinuation = null;
         lastAdvisoryEvent = null;
+        bypassWaypoints.clear();
+        bypassCurrentWaypoint = null;
+        bypassGoal = null;
+        previousLegGoal = null;
+        bypassActivations = 0;
+        deferredOverhangPos = null;
         try {
             if (hadLeg && !ownedByForeignActiveGoal) {
                 if (published) {
@@ -1178,6 +1339,10 @@ final class NativeBaritoneNavigator {
     }
 
     private double nearestGoalDistance(PlayerState player) {
+        if (bypassGoal != null && bypassCurrentWaypoint != null) {
+            Point g = bypassCurrentWaypoint;
+            return Math.sqrt(sq(g.x() + 0.5 - player.x()) + sq(g.y() - player.y()) + sq(g.z() + 0.5 - player.z()));
+        }
         if (activeGoalPoints.isEmpty() && activeLeg != null) {
             return activeLeg.goal().heuristic(player.blockPos().x(), player.blockPos().y(), player.blockPos().z());
         }
