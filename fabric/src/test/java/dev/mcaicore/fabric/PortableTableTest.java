@@ -1,10 +1,70 @@
 package dev.mcaicore.fabric;
 
 import dev.mcaicore.autonomy.ItemRecipe.ToolTier;
+import java.util.Set;
+import net.minecraft.core.BlockPos;
+import net.minecraft.world.phys.AABB;
+import net.minecraft.world.phys.Vec3;
 import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 final class PortableTableTest {
+    // A one-step descent followed immediately by a second, deeper drop.
+    // Positions are from the natural return trial, before the take receipt.
+    private static final BlockPos START = new BlockPos(21, 70, -16);
+    private static final BlockPos STEP = START.east().below();
+    private static final Vec3 CONTACT = new Vec3(22.296846, 70, -15.496134);
+    private static final Vec3 MOTION = new Vec3(.112136, -.0784, .000347);
+    private static final AABB ITEM = new AABB(23.554, 69.72, -16.61, 23.804, 69.97, -16.36);
+
+    private static AABB body(Vec3 p) {
+        return new AABB(p.x - .3, p.y, p.z - .3, p.x + .3, p.y + 1.8, p.z + .3);
+    }
+
+    private static boolean brake(Vec3 position, Vec3 motion, AABB item) {
+        return UniversalGoalExecution.brakeAtTableStep(START, position, motion, body(position), item,
+                Set.of(START, STEP)::contains, p -> true);
+    }
+
+    @Test void brakeAtTheFirstObservedOverlapBeforeTheTakePacket() {
+        assertFalse(brake(new Vec3(22.091468, 70, -15.496769), MOTION, ITEM));
+        assertTrue(brake(CONTACT, MOTION, ITEM));
+        assertTrue(brake(new Vec3(22.506972, 70, -15.494425), MOTION, ITEM));
+        assertFalse(brake(new Vec3(22.85544, 69.766368, -15.49486), MOTION, ITEM));
+    }
+
+    @Test void aNormalStairOrABlockedReturnDoesNotQualify() {
+        for (var blocked : Set.of(STEP.above(2), STEP.east(), STEP.east().below(), STEP.east().below(2))) {
+            assertFalse(UniversalGoalExecution.brakeAtTableStep(START, CONTACT, MOTION, body(CONTACT), ITEM,
+                    Set.of(START, STEP)::contains, p -> !p.equals(blocked)));
+        }
+        for (var missing : Set.of(START, STEP)) {
+            assertFalse(UniversalGoalExecution.brakeAtTableStep(START, CONTACT, MOTION, body(CONTACT), ITEM,
+                    p -> !p.equals(missing), p -> true));
+        }
+    }
+
+    @Test void requireContactAtBothHeightsAndForwardMotion() {
+        assertFalse(brake(CONTACT, MOTION, ITEM.move(0, 2, 0)));
+        assertFalse(brake(CONTACT, MOTION, ITEM.move(0, -1, 0)));
+        assertFalse(brake(CONTACT, MOTION, ITEM.move(0, 0, -1)));
+        assertFalse(brake(CONTACT, MOTION.scale(-1), ITEM));
+        assertFalse(brake(CONTACT, new Vec3(-.1, 0, 0), ITEM));
+        assertFalse(brake(CONTACT, new Vec3(.01, 0, .1), ITEM));
+        assertFalse(brake(CONTACT, Vec3.ZERO, ITEM));
+    }
+
+    @Test void brakingWorksInEveryCardinalDirection() {
+        for (var direction : net.minecraft.core.Direction.Plane.HORIZONTAL) {
+            var landing = START.relative(direction).below();
+            var p = Vec3.atBottomCenterOf(landing.above());
+            var v = new Vec3(direction.getStepX() * .1, 0, direction.getStepZ() * .1);
+            assertTrue(UniversalGoalExecution.brakeAtTableStep(START, p, v, body(p),
+                    new AABB(p.x - .125, 69.5, p.z - .125, p.x + .125, 69.75, p.z + .125),
+                    Set.of(START, landing)::contains, cell -> true));
+        }
+    }
+
     @Test void previousContactIsOnlyAnApproachToTheSameOwnedTableFromASafeCell() {
         var table = net.minecraft.core.BlockPos.ZERO;
         var contact = new UniversalGoalExecution.TableContact(table, table.east());

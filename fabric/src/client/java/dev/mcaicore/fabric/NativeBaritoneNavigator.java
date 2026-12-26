@@ -594,6 +594,15 @@ final class NativeBaritoneNavigator {
         return player.onGround() && player.horizontalSpeed() < SETTLE_MAX_HORIZONTAL_SPEED;
     }
 
+    // A soft cancellation may release our leg before Baritone finishes its step.
+    boolean settledAfterCancel() {
+        requireClientThread();
+        if (isActive() || !idleExecutor()) return false;
+        var player = world.player();
+        return player != null && atRest(player) && !world.isPlayerInWater()
+                && world.isStandable(player.blockPos());
+    }
+
     private boolean idleExecutor() {
         return !port.isPathing() && !port.isCustomGoalActive() && !port.isCalcInProgress()
                 && port.currentPath() == null && port.nextPath() == null;

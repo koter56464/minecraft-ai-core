@@ -41,6 +41,42 @@ import org.slf4j.helpers.NOPLogger;
 import static org.junit.jupiter.api.Assertions.*;
 
 final class NativeBaritoneNavTest {
+    @Test void cancellingTableApproachIsNotALandingOrPermissionToCancelAnotherGoal() {
+        var env = new FakeBaritoneEnv();
+        var port = new FabricBaritonePort(null, env.baritone, new BaritoneSettingsScope(new FakeSettings()), () -> true);
+        var world = new FakeWorldAccess();
+        var token = new CoreEngine.Token(UUID.randomUUID(), 1L);
+        var nav = new NativeBaritoneNavigator(port, world, () -> token, () -> { }, NOPLogger.NOP_LOGGER);
+        var target = new Point(2, 63, -1);
+        assertTrue(nav.startLeg("GOAL_RECLAIM_TABLE", List.of(target), target::equals, 1, 40));
+        assertFalse(nav.settledAfterCancel());
+        nav.cancelSafe("TABLE_STEP_CONTACT");
+        var calls = List.copyOf(env.calls);
+        env.pathing = true;
+        assertFalse(nav.settledAfterCancel());
+        env.pathing = false;
+        env.calculating = true;
+        assertFalse(nav.settledAfterCancel());
+        env.calculating = false;
+        env.customGoalActive = true;
+        assertFalse(nav.settledAfterCancel());
+        env.customGoalActive = false;
+        env.currentPath = FakeBaritoneEnv.pathOf(BlockPos.ZERO);
+        assertFalse(nav.settledAfterCancel());
+        env.currentPath = null;
+        var cell = new Point(1, 63, 0);
+        world.player = new NativeBaritoneNavigator.PlayerState(cell, 1.6, 63.1, .5, 0, -.2, 0, false);
+        assertFalse(nav.settledAfterCancel());
+        world.player = new NativeBaritoneNavigator.PlayerState(cell, 1.6, 63, .5, .12, 0, 0, true);
+        assertFalse(nav.settledAfterCancel());
+        world.player = new NativeBaritoneNavigator.PlayerState(cell, 1.6, 63, .5, .01, 0, 0, true);
+        world.nonStandable.add(cell);
+        assertFalse(nav.settledAfterCancel());
+        world.nonStandable.clear();
+        assertTrue(nav.settledAfterCancel());
+        assertEquals(calls, env.calls);
+    }
+
     @Test void lowCeilingAboveALowerStanceCannotBeUsedAsADirectExitCue() {
         var env = new FakeBaritoneEnv();
         var port = new FabricBaritonePort(null, env.baritone, new BaritoneSettingsScope(new FakeSettings()), () -> true);

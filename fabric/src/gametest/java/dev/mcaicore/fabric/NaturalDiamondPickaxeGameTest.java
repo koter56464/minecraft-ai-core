@@ -42,7 +42,7 @@ public final class NaturalDiamondPickaxeGameTest implements FabricClientGameTest
             settings.setGameMode(WorldCreationUiState.SelectedGameMode.SURVIVAL);
             settings.setDifficulty(difficulty);
             settings.setBonusChest(false);
-        }).create()) {
+        }).create(); var video = trial == null ? new TrialVideo("natural") : null) {
             GameplayTestSupport.ready(context, world, core);
             world.getConnection().waitForChunksDownload();
             context.waitFor(c -> c.player.onGround(), 240);
@@ -80,6 +80,7 @@ public final class NaturalDiamondPickaxeGameTest implements FabricClientGameTest
                 var snap = core.taskSnapshot();
                 long elapsed = snap.activeWorldTick() - start;
                 if (trial != null) trial.tick(c, elapsed, core.recordedMissionHome());
+                if (video != null) video.sample(c, elapsed);
                 if (!firstLog[0] && c.player != null && c.player.getInventory().contains(
                         stack -> stack.is(net.minecraft.tags.ItemTags.LOGS))) {
                     firstLog[0] = true;

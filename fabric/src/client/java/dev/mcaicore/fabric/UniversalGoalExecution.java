@@ -52,6 +52,7 @@ import net.minecraft.tags.ItemTags;
 import net.minecraft.tags.BlockTags;
 import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.Items;
 import net.minecraft.world.level.ClipContext;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.GameType;
@@ -60,6 +61,7 @@ import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.levelgen.Heightmap;
+import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.HitResult;
 import net.minecraft.world.phys.Vec3;
@@ -162,6 +164,9 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
     private final Set<Point> tableStances = new HashSet<>();
     private boolean tableWasRouted;
     private long tablePickupSettle;
+    private record TableApproach(BlockPos start, ItemEntity drop, long leg) {}
+    private TableApproach tableApproach;
+    private long tableBrakeUntil;
     private String primaryStepFailure;
     private BlockPos originCatchPos;
     private record Deferred(BlockPos from, long revision, boolean forbidden) {}
@@ -3725,6 +3730,8 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         if (reclaimTableBroken) workstations.forgetReclaimedTable(reclaimTableTarget);
         reclaimTableTarget = null;
         reclaimTableBroken = false;
+        tableApproach = null;
+        tableBrakeUntil = 0;
         return false;
     }
 
@@ -3750,18 +3757,79 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
             log.info("MCAICORE workstation_stance_rejected cell={} reason={}", goal, nativeNav.lastFailure());
             if (nativeNav.fatalFailure() != null || tableStances.size() >= 2)
                 return finishPacking("ROUTE_REJECTED");
+        } else if (drop != null && client.player.onGround() && goal.y() < here.y()) {
+            tableApproach = new TableApproach(blockPos(here), drop, nativeNav.activeLeg().legId());
         }
         return true;
     }
 
+    // On a descending approach the pickup box can overlap the item while the
+    // trailing edge of the player is still supported by the higher floor.
+    // Stop driving at contact, before a delayed inventory update carries us
+    // across a one-cell landing. Never count overlap as a successful pickup.
+    static boolean brakeAtTableStep(BlockPos start, Vec3 position, Vec3 velocity,
+                                    AABB body, AABB item, Predicate<BlockPos> dry,
+                                    Predicate<BlockPos> clear) {
+        BlockPos over = BlockPos.containing(position);
+        if (over.getY() != start.getY() || over.distManhattan(start) != 1
+                || Math.abs(position.y - start.getY()) > .01 || velocity.y > 0) return false;
+        int dx = over.getX() - start.getX(), dz = over.getZ() - start.getZ();
+        double forward = dx * velocity.x + dz * velocity.z;
+        double lateral = dz * velocity.x - dx * velocity.z;
+        if (forward <= 0 || Math.abs(lateral) > forward
+                || !C4FabricExecution.canTouch(body, item)
+                || !C4FabricExecution.canTouch(body.move(0, -1, 0), item)) return false;
+        BlockPos landing = over.below();
+        BlockPos beyond = landing.offset(dx, 0, dz);
+        // The one-block reverse jump needs space above the lower stance.
+        return dry.test(start) && dry.test(landing) && clear.test(landing.above(2))
+                && clear.test(beyond) && clear.test(beyond.below()) && clear.test(beyond.below(2));
+    }
+
+    private boolean brakeAtTableStep() {
+        var approach = tableApproach;
+        var player = client.player;
+        if (approach == null || !player.onGround() || player.isInWater()
+                || nativeNav.activeLeg().legId() != approach.leg()
+                || !approach.drop().isAlive() || approach.drop().level() != client.level
+                || !approach.drop().getItem().is(Items.CRAFTING_TABLE)) return false;
+        return brakeAtTableStep(approach.start(), player.position(), player.getDeltaMovement(),
+                player.getBoundingBox(), approach.drop().getBoundingBox(),
+                p -> ExecutionBounds.contains(world.recordedHome(), p) && homeTravelAllowed(p)
+                        && standable(toPoint(p)) && PickupTerrain.walkable(client, toPoint(p)),
+                p -> clear(toPoint(p)));
+    }
+
+    private void stopTableApproach(long tick, String reason) {
+        nativeNav.cancelSafe(reason);
+        tableApproach = null;
+        tableBrakeUntil = tick + NativeBaritoneNavigator.SETTLE_TIMEOUT_TICKS;
+        tablePickupSettle = tick + 8;
+    }
+
     private boolean tickReclaimBotTable(long tick) {
         if (reclaimTableTarget == null) return false;
-        if (world.inventoryCount(RecipeCatalog.CRAFTING_TABLE) >= 1) return finishPacking("INVENTORY_OBSERVED");
         if (stepOwner == null || !stepOwner.equals(tokenSupplier.get())) return finishPacking("STALE_LEASE");
         if (tick - reclaimTableStartedTick > 160) return finishPacking("TIMEOUT");
         if (!isLoaded(reclaimTableTarget)) return finishPacking("UNLOADED");
         if (world.unsafeToPackTable(reclaimTableTarget)) return finishPacking("UNSAFE");
         if (tableWasRouted && world.hasHostileThreat()) return finishPacking("HOSTILE_ROUTE");
+        boolean collected = world.inventoryCount(RecipeCatalog.CRAFTING_TABLE) >= 1;
+        // A fast receipt can beat the next observation of the dropped entity.
+        // Both event orders must wait for footing before releasing departure packing.
+        if (collected && tableApproach != null && nativeNav.isActive()
+                && nativeNav.activeLeg().legId() == tableApproach.leg()) {
+            stopTableApproach(tick, "RECLAIM_INVENTORY_OBSERVED");
+            return true;
+        }
+        if (tableBrakeUntil != 0) {
+            if (!nativeNav.settledAfterCancel()) {
+                if (tick < tableBrakeUntil) return true;
+                return finishPacking("LANDING_TIMEOUT");
+            }
+            tableBrakeUntil = 0;
+        }
+        if (collected) return finishPacking("INVENTORY_OBSERVED");
         if (!reclaimTableBroken) {
             if (!client.level.getBlockState(reclaimTableTarget).is(Blocks.CRAFTING_TABLE)) {
                 stopBreaking();
@@ -3836,8 +3904,13 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         // time to arrive and bound this optional leg independently of route IDs.
         if (nativeNav.isActive()) {
             var res = nativeNav.tick(tick);
-            if (res == NativeBaritoneNavigator.Result.MOVING) return true;
+            if (res == NativeBaritoneNavigator.Result.MOVING) {
+                if (brakeAtTableStep()) stopTableApproach(tick, "TABLE_STEP_CONTACT");
+                return true;
+            }
+            tableApproach = null;
             tablePickupSettle = tick + 8;
+            return true;
         }
         if (tick < tablePickupSettle) return true;
         if (!canRetryTablePickup(tablePickupAttempts, tick, tablePickupSettle))
