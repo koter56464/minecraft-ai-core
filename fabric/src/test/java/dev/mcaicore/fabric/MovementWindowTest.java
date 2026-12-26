@@ -30,6 +30,19 @@ final class MovementWindowTest {
         assertFalse(water.needsShore(300));
     }
 
+    @Test void surfaceExtensionRequiresRecentProgressAndExpiresEvenOnAStraightPath() {
+        var water = new WaterTransit();
+        for (int i = 0; i <= 220; i++) {
+            water.sample(i, true, i * .1, 0, 0);
+            assertEquals(i >= 140 && i < 220, water.canFinishCrossing(i));
+        }
+        assertTrue(water.needsShore(220));
+        water.clear();
+        for (int i = 0; i <= 140; i++) water.sample(i, true, Math.min(115, i) * .1, 0, 0);
+        assertFalse(water.canFinishCrossing(140));
+        assertTrue(water.needsShore(140));
+    }
+
     @Test void longSwimSeeksShoreEvenWithoutLoopButNewEpochDoesNotInheritIt() {
         var water = new WaterTransit();
         for (int i = 0; i <= 140; i++) water.sample(i, true, i * .15, 2, 0);

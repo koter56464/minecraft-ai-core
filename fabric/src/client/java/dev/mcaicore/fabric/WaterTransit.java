@@ -34,6 +34,13 @@ final class WaterTransit {
 
     boolean looped() { return loop; }
 
+    // Give an owned surface route at most four more seconds to finish.
+    // Require recent movement, even before the normal 45-tick stall limit.
+    boolean canFinishCrossing(long tick) {
+        return entered >= 0 && last == tick && !loop && retry == 0
+                && tick - entered >= 140 && tick - entered < 220 && tick - anchored < 20;
+    }
+
     boolean needsShore(long tick) {
         if (entered < 0 || tick < retry || (!loop && tick - entered < 140 && tick - anchored < 45)) return false;
         retry = tick + 60;

@@ -158,7 +158,23 @@ final class NativeBaritoneNavigator {
         if (p != null) swim.sample(tick, world.isPlayerInWater(), p.x(), p.y(), p.z());
     }
 
-    boolean requestShore(long tick) {
+    private boolean nearingDryGoal() {
+        if (activeLeg == null || !port.isPathing()) return false;
+        var executor = port.currentPath();
+        var path = executor == null ? null : executor.getPath();
+        if (path == null || path.getGoal() != activeLeg.goal() || path.positions().isEmpty()) return false;
+        var end = path.positions().getLast();
+        var p = world.player();
+        if (p == null) return false;
+        double dx = end.getX() + .5 - p.x(), dz = end.getZ() + .5 - p.z();
+        if (dx * dx + dz * dz > 64 || Math.abs(end.getY() - p.y()) > 1.5
+                || dx * p.velX() + dz * p.velZ() <= 0) return false;
+        Point goal = new Point(end.getX(), end.getY(), end.getZ());
+        return activeGoalPoints.contains(goal) && world.isChunkLoaded(end) && world.isStandable(goal);
+    }
+
+    boolean requestShore(long tick, boolean breathingAtSurface) {
+        if (breathingAtSurface && swim.canFinishCrossing(tick) && nearingDryGoal()) return false;
         if (!swim.needsShore(tick)) return false;
         if (!activeGoalPoints.isEmpty()) {
             var p = world.player();

@@ -2413,7 +2413,8 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
                 && drops.pendingDrops.isEmpty() && pendingGatherPickups.isEmpty() && excavationLanding == null && hurdlePlan == null
                 && reclaimTableTarget == null && client.player.isInWater()
                 && (!nativeNav.isActive() || blockApproach || explorationLegActive || !oreApproaches.isEmpty())
-                && nativeNav.requestShore(tick)) {
+                && nativeNav.requestShore(tick, !client.player.isUnderWater()
+                        && client.player.getAirSupply() == client.player.getMaxAirSupply())) {
             if (targetBlock != null) {
                 blockCooldowns.recordFailure(targetBlock, tick);
                 targetBlock = null;
@@ -4856,7 +4857,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
                 && !PickupDescentPolicy.isHighValueItem(source.itemId()), touching,
                 activeDescentPlan != null || originCatchPos != null || breaking || !pendingGatherPickups.isEmpty())
                 && (!nativeNav.isActive() || "GOAL_PICKUP".equals(nativeNav.activeLeg().purpose()))
-                && nativeNav.requestShore(tick)) {
+                && nativeNav.requestShore(tick, false)) {
             if (nativeNav.isActive()) nativeNav.cancelSafe("WATER_EXIT");
             drops.abandon(pending, item.blockPosition());
             routedDrop = null;
