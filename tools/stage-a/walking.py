@@ -50,6 +50,32 @@ def fluid_holds(samples, minimum=20):
             for s in spans if s["fluidTicks"] and s["last"] - s["first"] + 1 >= minimum]
 
 
+def landing_alert(view, target, previous, launch_y, crossed_target, tick, leg, purpose):
+    """Review a touchdown over air or across the lip of an exact step.
+
+    Vanilla can report ground contact with only the edge of the player's
+    box supported. Only classify integer-height landings with direct evidence.
+    """
+    x, y, z = (view[k] for k in ("x", "y", "z"))
+    px, py, pz = previous
+    if not (y == math.floor(y) and 0 < py - y < 1):
+        return None
+    cells = view.get("cells", {}).get("rows", ())
+    over_air = any(c.get("block") == "air" and c.get("collision") is False
+                   and c.get("fluid") is False and (c["dx"], c["dy"], c["dz"]) == (0, -1, 0)
+                   for c in cells)
+    miss = None
+    if target and y == target[1] and (crossed_target or (math.floor(px), math.floor(pz)) == (target[0], target[2])):
+        tx, _, tz = target
+        if (math.floor(x), math.floor(z)) != (tx, tz):
+            miss = round(math.hypot(max(tx - x, 0, x - tx - 1), max(tz - z, 0, z - tz - 1)), 4)
+    # When climbing a staircase the front of the box commonly reaches
+    # the next tread one tick before the center. That is normal.
+    if miss is not None or (over_air and launch_y is not None and y < launch_y):
+        return dict(tick=tick, leg=leg, purpose=purpose, overAir=over_air, stepMissXZ=miss)
+    return None
+
+
 def analyze(events):
     """Report each mission separately. Use snapshot scope, never infer authority from a missing change event."""
     state = replay.State()
@@ -61,16 +87,20 @@ def analyze(events):
     stationary = None
     slow = None
     fluid = defaultdict(list)
+    landings = defaultdict(list)
+    steps = {}
+    launch_y = None
+    saw_step = None
     for event in events:
         k, p, tick = (event[key] for key in ("kind", "payload", "worldTick"))
         scope = event.get("scope") or {}
         mission = scope.get("missionId")
         if k in ("RecordingGap", "Disconnect"):
+            steps.clear()
             slow = None
             state.apply(event)
             gaps += int(k == "RecordingGap")
-            previous = None
-            stationary = None
+            previous = stationary = launch_y = saw_step = None
             continue
         world = tuple(scope.get(i) for i in ("sessionRef", "generation", "life"))
         if event.get("source") == "FOOD":
@@ -84,7 +114,7 @@ def analyze(events):
             if k in ("WorldKeyframe", "WorldDelta"):
                 slow = None
                 state.apply(event)
-                previous = stationary = None
+                previous = stationary = launch_y = saw_step = None
             continue
         key = (world, mission)
         leg = scope.get("routeLeg", 0)
@@ -101,6 +131,15 @@ def analyze(events):
         # pathing flag across cancellation, mission handoff or a lost record.
         group = (key, scope.get("owner", "UNKNOWN"))
         route = (group, leg, scope.get("epoch"))
+        if k == "RouteRequested" and p.get("purpose") == "GOAL_EXCAVATION_STEP" and p.get("goals") == 1:
+            steps[route] = None
+        if k == "RouteCandidate" and route in steps and p.get("candidate") == 0:
+            dest = p.get("destination") or {}
+            coords = dest.get("rows", [])
+            if not dest.get("truncated") and len(coords) == 3 and all(isinstance(v, int) for v in coords):
+                steps[route] = tuple(coords)
+        if k == "RouteCancelled":
+            steps.pop(route, None)
         if k == "Observed" and slow and slow[:2] == (route, tick):
             if p.get("pathing") and not p.get("paused") and p.get("hold", "NONE") == "NONE":
                 fluid[group].append((tick - starts[key], leg, route[2], legs.get((key, leg)), *slow[2:]))
@@ -116,22 +155,48 @@ def analyze(events):
         stationary = slow = None
         view = state.apply(event)
         if view is None or key not in starts or key in ends:
-            previous = None
+            previous = launch_y = saw_step = None
             continue
         x, y, z, yaw = (view[i] for i in ("x", "y", "z", "yaw"))
-        before, previous = previous, (key, tick, x, y, z, yaw, route)
+        now_ground = view.get("ground")
+        before, previous = previous, (key, tick, x, y, z, yaw, route, now_ground)
         if not before or before[:2] != (key, tick - 1):
+            launch_y = saw_step = None
             continue
-        _, _, px, py, pz, old_yaw, old_route = before
+        _, _, px, py, pz, old_yaw, old_route, grounded = before
         dx, dz = x - px, z - pz
         distance = math.hypot(dx, dz)
         lengths[group] += distance
         elapsed = tick - starts[key]
+        levels = {c["dy"] for c in view.get("cells", {}).get("rows", ())
+                  if c.get("fluid") and c["dx"] == c["dz"] == 0}
+        if old_route[0] != group or old_route[2] != route[2] or grounded is None or now_ground is None:
+            launch_y = saw_step = None
+        elif grounded:
+            if now_ground is False and 0 not in levels:
+                launch_y = py
+                target = steps.get(route) if route == old_route else None
+                saw_step = route if target and (math.floor(x), math.floor(z)) == (target[0], target[2]) else None
+            else:
+                launch_y = saw_step = None
+        elif now_ground is True:
+            target = steps.get(route) if route == old_route else None
+            alert = landing_alert(view, target, (px, py, pz), launch_y, saw_step == route,
+                                  elapsed, leg, legs.get((key, leg)))
+            if alert:
+                landings[group].append(alert)
+            launch_y = saw_step = None
+        elif 0 in levels:
+            launch_y = saw_step = None
+        elif route != old_route:
+            saw_step = None
+        else:
+            target = steps.get(route)
+            if target and (math.floor(x), math.floor(z)) == (target[0], target[2]):
+                saw_step = route
         if (leg and route == old_route and distance < .02
                 and not (view.get("mining") or view.get("using"))):
             # At the crest of a bob the feet cell changes to air.
-            levels = {c["dy"] for c in view.get("cells", {}).get("rows", ())
-                      if c.get("fluid") and c["dx"] == c["dz"] == 0}
             if 0 in levels or -1 in levels:
                 slow = (route, tick, distance, y, 0 in levels)
         if (leg and distance < .02 and abs(y - py) < .02
@@ -152,7 +217,8 @@ def analyze(events):
                 continue
             paused = max((b - a + 1 for a, b, leg in holds[group]), default=0)
             owners[group[1]] = dict(**summary(samples[group]), totalXZ=round(dist, 2),
-                                    longestStillPathTicks=paused, fluidHolds=fluid_holds(fluid[group]))
+                                    longestStillPathTicks=paused, fluidHolds=fluid_holds(fluid[group]),
+                                    landingAlerts=landings[group])
         missions.append(dict(missionId=key[1], start=start, elapsed=end - start if end is not None else None,
                              result=result, reason=reason, firstLog=first_log[key] - start if key in first_log else None,
                              owners=owners))

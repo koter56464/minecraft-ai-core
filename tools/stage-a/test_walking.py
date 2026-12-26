@@ -15,6 +15,83 @@ def pose(t, z, yaw=0, **kwargs):
 
 class WalkingTests(unittest.TestCase):
     @staticmethod
+    def landing(z=-13.98571576, block="air", y=68, **opts):
+        events = [row(100, "LeaseBound"),
+                  row(100, "RouteRequested", purpose="GOAL_EXCAVATION_STEP", goals=opts.get("goals", 1)),
+                  row(100, "RouteCandidate", candidate=0,
+                      destination=dict(rows=[22, 68, -15], truncated=opts.get("truncated", False))),
+                  row(100, "WorldKeyframe", baseRevision=0, x=22.55, y=opts.get("start", 69),
+                      z=-14.4, yaw=0, ground=True),
+                  row(101, "WorldKeyframe", baseRevision=0, x=22.53, y=68.23, z=-14.08, yaw=0, ground=False)]
+        if opts.get("gap"):
+            events.append(row(101, "RecordingGap"))
+        if opts.get("cancel"):
+            events.append(row(101, "RouteCancelled"))
+        events.append(row(102, "WorldKeyframe", baseRevision=0, x=22.52, y=y, z=z, yaw=0,
+                          leg=opts.get("leg", 1), ground=opts.get("ground", True),
+                          cells=dict(rows=[dict(dx=0, dy=-1, dz=0, block=block,
+                                                collision=block == "solid", fluid=block == "water")])))
+        if opts.get("epoch"):
+            events[-1]["scope"]["epoch"] = 2
+        mission, = analyze(events)["missions"]
+        return mission["owners"].get("AGENT", {}).get("landingAlerts", [])
+
+    def test_exact_step_and_center_support_are_separate_signals(self):
+        alert, = self.landing()
+        self.assertEqual(dict(tick=2, leg=1, purpose="GOAL_EXCAVATION_STEP",
+                              overAir=True, stepMissXZ=.0143), alert)
+        alert, = self.landing(block="solid")
+        self.assertFalse(alert["overAir"])
+        self.assertEqual(.0143, alert["stepMissXZ"])
+        self.assertEqual([], self.landing(z=-14.3, block="solid"))
+        alert, = self.landing(leg=0)
+        self.assertTrue(alert["overAir"])
+        self.assertIsNone(alert["stepMissXZ"])
+        self.assertIsNone(alert["purpose"])
+
+    def test_landing_does_not_infer_a_step_through_gaps_or_ambiguous_routes(self):
+        for case in (dict(gap=True), dict(epoch=True), dict(ground=False), dict(y=68.125)):
+            self.assertEqual([], self.landing(**case), case)
+        for case in (dict(cancel=True), dict(truncated=True), dict(goals=2), dict(leg=2)):
+            self.assertEqual([], self.landing(block="solid", **case), case)
+        for material in ("water", "unknown", None):
+            self.assertEqual([], self.landing(block=material, z=-14.5))
+        for height in (67, 68):
+            self.assertEqual([], self.landing(start=height, leg=0))
+
+    def test_landing_continuity_across_multitick_overshoot_fluid_and_missing_ground(self):
+        # Crossing the step lip one tick before touchdown still reports stepMissXZ.
+        events = [row(100, "LeaseBound"),
+                  row(100, "RouteRequested", purpose="GOAL_EXCAVATION_STEP", goals=1),
+                  row(100, "RouteCandidate", candidate=0, destination=dict(rows=[22, 68, -15], truncated=False)),
+                  row(100, "WorldKeyframe", baseRevision=0, x=22.55, y=69, z=-15.4, yaw=0, ground=True),
+                  row(101, "WorldKeyframe", baseRevision=0, x=22.54, y=68.7, z=-14.6, yaw=0, ground=False),
+                  row(102, "WorldKeyframe", baseRevision=0, x=22.53, y=68.3, z=-13.95, yaw=0, ground=False),
+                  row(103, "WorldKeyframe", baseRevision=0, x=22.52, y=68, z=-13.85, yaw=0, ground=True,
+                      cells=dict(rows=[dict(dx=0, dy=-1, dz=0, block="solid", collision=True, fluid=False)]))]
+        alert, = analyze(events)["missions"][0]["owners"]["AGENT"]["landingAlerts"]
+        self.assertEqual(dict(tick=3, leg=1, purpose="GOAL_EXCAVATION_STEP", overAir=False, stepMissXZ=.15), alert)
+
+        # Swimming breaks launch height so climbing out of water onto a lower bank is not a descent alert.
+        swim = [row(100, "LeaseBound"),
+                row(100, "WorldKeyframe", baseRevision=0, x=0, y=69, z=0, yaw=0, ground=True),
+                row(101, "WorldKeyframe", baseRevision=0, x=0, y=63.2, z=1, yaw=0, ground=False,
+                    cells=dict(rows=[dict(dx=0, dy=0, dz=0, block="water", collision=False, fluid=True)])),
+                row(102, "WorldKeyframe", baseRevision=0, x=0, y=64.3, z=2, yaw=0, ground=False),
+                row(103, "WorldKeyframe", baseRevision=0, x=0, y=64, z=2.2, yaw=0, ground=True,
+                    cells=dict(rows=[dict(dx=0, dy=-1, dz=0, block="air", collision=False, fluid=False)]))]
+        self.assertEqual([], analyze(swim)["missions"][0]["owners"]["AGENT"]["landingAlerts"])
+
+        # A missing ground flag mid-air breaks descending over-air continuity.
+        unknown = [row(100, "LeaseBound"),
+                   row(100, "WorldKeyframe", baseRevision=0, x=0, y=69, z=0, yaw=0, ground=True),
+                   row(101, "WorldKeyframe", baseRevision=0, x=0, y=68.7, z=0.4, yaw=0, ground=False),
+                   row(102, "WorldKeyframe", baseRevision=0, x=0, y=68.3, z=0.8, yaw=0),
+                   row(103, "WorldKeyframe", baseRevision=0, x=0, y=68, z=1.1, yaw=0, ground=True,
+                       cells=dict(rows=[dict(dx=0, dy=-1, dz=0, block="air", collision=False, fluid=False)]))]
+        self.assertEqual([], analyze(unknown)["missions"][0]["owners"]["AGENT"]["landingAlerts"])
+
+    @staticmethod
     def water_run(**options):
         events = [row(0, "LeaseBound"), row(0, "RouteRequested", purpose="GOAL_RETURN_HOME")]
         for t in range(31):
