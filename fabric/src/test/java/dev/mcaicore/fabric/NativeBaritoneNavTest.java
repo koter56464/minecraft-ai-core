@@ -227,6 +227,22 @@ final class NativeBaritoneNavTest {
         assertEquals(calls, d.env.calls);
     }
 
+    @Test void explorationHandsOffOnGroundedContactWithoutWaitingForBraking() {
+        var env = new FakeBaritoneEnv();
+        var port = new FabricBaritonePort(null, env.baritone, new BaritoneSettingsScope(new FakeSettings()), () -> true);
+        var world = new FakeWorldAccess();
+        var token = new CoreEngine.Token(UUID.randomUUID(), 1L);
+        var nav = new NativeBaritoneNavigator(port, world, () -> token, () -> { }, NOPLogger.NOP_LOGGER);
+        Point target = new Point(5, 64, 0);
+        assertTrue(nav.startLeg("GOAL_EXPLORE_CHUNK", List.of(target), target::equals, 1, 120));
+        world.player = new NativeBaritoneNavigator.PlayerState(target, 5.3, 64.2, .5, .15, -.1, 0, false);
+        assertEquals(NativeBaritoneNavigator.Result.MOVING, nav.tick(2));
+        world.player = new NativeBaritoneNavigator.PlayerState(target, 5.5, 64, .5, .14, 0, 0, true);
+        assertEquals(NativeBaritoneNavigator.Result.REACHED, nav.tick(3));
+        assertFalse(nav.isActive());
+        assertEquals(NativeBaritoneNavigator.InputOwner.NONE, nav.inputOwner());
+    }
+
     @Test void ordinaryDescentKeepsFlowThroughAndNeverBrakesOnAirborneContact() {
         var d = new Descent();
         assertEquals(NativeBaritoneNavigator.Result.MOVING, d.nav.tick(2));

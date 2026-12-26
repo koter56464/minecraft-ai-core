@@ -413,6 +413,8 @@ final class NativeBaritoneNavigator {
     }
 
     private static boolean isFlowThroughPurpose(String purpose) {
+        // A surveyed chunk is a waypoint. Grounded contact completes the visit.
+        if ("GOAL_EXPLORE_CHUNK".equals(purpose)) return true;
         return "GOAL_STEP_OVER".equals(purpose) || "GOAL_HURDLE_APPROACH".equals(purpose)
                 || "GOAL_ORE_APPROACH".equals(purpose) || "GOAL_APPROACH".equals(purpose)
                 || "GOAL_PICKUP".equals(purpose) || "FOOD_PICKUP".equals(purpose)
