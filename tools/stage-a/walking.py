@@ -140,16 +140,16 @@ def analyze(events):
                 steps[route] = tuple(coords)
         if k == "RouteCancelled":
             steps.pop(route, None)
-        if k == "Observed" and slow and slow[:2] == (route, tick):
-            if p.get("pathing") and not p.get("paused") and p.get("hold", "NONE") == "NONE":
+        if k == "Observed":
+            driving = p.get("pathing") and not p.get("paused") and p.get("hold", "NONE") == "NONE"
+            if driving and slow and slow[:2] == (route, tick):
                 fluid[group].append((tick - starts[key], leg, route[2], legs.get((key, leg)), *slow[2:]))
-            slow = None
-        if k == "Observed" and p.get("pathing") and stationary == (group, tick, leg):
-            elapsed = tick - starts[key]
-            if not holds[group] or holds[group][-1][1] != elapsed - 1 or holds[group][-1][2] != leg:
-                holds[group].append([elapsed, elapsed, leg])
-            holds[group][-1][1] = elapsed
-            stationary = None
+            if driving and stationary == (route, tick):
+                elapsed = tick - starts[key]
+                if not holds[group] or holds[group][-1][1] != elapsed - 1 or holds[group][-1][2] != route:
+                    holds[group].append([elapsed, elapsed, route])
+                holds[group][-1][1] = elapsed
+            slow = stationary = None
         if k not in ("WorldKeyframe", "WorldDelta"):
             continue
         stationary = slow = None
@@ -199,10 +199,10 @@ def analyze(events):
             # At the crest of a bob the feet cell changes to air.
             if 0 in levels or -1 in levels:
                 slow = (route, tick, distance, y, 0 in levels)
-        if (leg and distance < .02 and abs(y - py) < .02
+        if (leg and route == old_route and distance < .02 and abs(y - py) < .02
                 and abs(math.remainder(yaw - old_yaw, 360)) < 2
                 and not (view.get("mining") or view.get("using"))):
-            stationary = (group, tick, leg)
+            stationary = (route, tick)
         if distance >= .08:
             course = math.degrees(math.atan2(-dx, dz))
             angle = abs(math.remainder(course - yaw, 360))
@@ -215,9 +215,12 @@ def analyze(events):
         for group, dist in lengths.items():
             if group[0] != key:
                 continue
-            paused = max((b - a + 1 for a, b, leg in holds[group]), default=0)
+            paused = max((b - a + 1 for a, b, _ in holds[group]), default=0)
+            still = [dict(first=a, last=b, leg=r[1], epoch=r[2], purpose=legs.get((key, r[1])))
+                     for a, b, r in holds[group] if b - a + 1 >= 3]
             owners[group[1]] = dict(**summary(samples[group]), totalXZ=round(dist, 2),
-                                    longestStillPathTicks=paused, fluidHolds=fluid_holds(fluid[group]),
+                                    longestStillPathTicks=paused, stillPathIntervals=still,
+                                    fluidHolds=fluid_holds(fluid[group]),
                                     landingAlerts=landings[group])
         missions.append(dict(missionId=key[1], start=start, elapsed=end - start if end is not None else None,
                              result=result, reason=reason, firstLog=first_log[key] - start if key in first_log else None,

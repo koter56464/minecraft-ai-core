@@ -167,6 +167,30 @@ class WalkingTests(unittest.TestCase):
         self.assertEqual(0, report["missions"][0]["owners"]["AGENT"]["longestStillPathTicks"])
         self.assertEqual(1, report["recordingGaps"])
 
+    def test_still_path_requires_continuous_authority_and_unpaused_observations(self):
+        events = [row(0, "LeaseBound"), pose(0, 0)]
+        for tick in range(1, 10):
+            position = pose(tick, 0)
+            observed = row(tick, "Observed", pathing=True, paused=tick == 2,
+                           hold="HUMAN" if tick == 4 else "NONE")
+            position["scope"]["epoch"] = 1 if tick < 6 else 2
+            observed["scope"]["epoch"] = 1 if tick < 6 or tick == 8 else 2
+            events.extend([position, observed])
+        events[1]["scope"]["epoch"] = 1
+        mission, = analyze(events)["missions"]
+        self.assertEqual(1, mission["owners"]["AGENT"]["longestStillPathTicks"])
+
+    def test_falling_is_not_a_stall_and_still_intervals_are_seekable(self):
+        events = [row(100, "LeaseBound"), row(100, "RouteRequested", purpose="GOAL_PICKUP")]
+        for i, y in enumerate([69, 68.7, 68.3, 68, 68, 68, 68]):
+            events.append(row(100+i, "WorldKeyframe", baseRevision=0, x=0, y=y, z=0, yaw=0))
+            events.append(row(100+i, "Observed", pathing=True))
+        mission, = analyze(events)["missions"]
+        agent = mission["owners"]["AGENT"]
+        self.assertEqual(3, agent["longestStillPathTicks"])
+        self.assertEqual([dict(first=4, last=6, leg=1, epoch=None, purpose="GOAL_PICKUP")],
+                         agent["stillPathIntervals"])
+
     def test_food_end_after_lease_restores_parent_scope(self):
         # The recorder switches back to GOAL at LeaseEnded, before FOOD reports its result.
         rows = [dict(row(0, "LeaseBound"), source="GOAL"), pose(0, 0), pose(1, .2),
