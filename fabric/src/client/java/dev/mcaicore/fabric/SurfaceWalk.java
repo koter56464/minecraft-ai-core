@@ -55,6 +55,16 @@ final class SurfaceWalk {
         return !underground && !inWater && (canSeeSky || feetY >= openSurfaceY - 2);
     }
 
+    // Mark chunks physically traversed on dry surface during a survey leg so
+    // hitting a shore or ring boundary does not reverse back through them.
+    static boolean recordTraversedChunk(boolean underground, boolean onGround, boolean inWater,
+                                        BlockPos feet, java.util.Set<ChunkPos> explored) {
+        if (underground || !onGround || inWater || feet == null || explored == null) return false;
+        return explored.add(new ChunkPos(
+                SectionPos.blockToSectionCoord(feet.getX()),
+                SectionPos.blockToSectionCoord(feet.getZ())));
+    }
+
     // Prefer continuing forward into terrain far from prior stops (excluding the
     // current stop so a fresh lateral chunk is not double-penalized against a
     // reversal), while avoiding short micro-hops across an adjacent chunk border.

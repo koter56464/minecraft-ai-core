@@ -528,34 +528,41 @@ public final class UniversalGoalMission {
         }
 
         if (phase == Phase.PLANNING) {
-            if (!planningAfterExploration) {
-                PlanResult plan = planner.plan(targetItem, targetCount, actuator.planningInventorySnapshot(),
-                        actuator.hasNearbyCraftingTable(), actuator.hasNearbyFurnace(), actuator.availableSources(searchRadius, targetItem));
-                if (plan.ok()) {
-                    actuator.stop();
-                    steps = plan.steps();
-                    if (steps.isEmpty() && !hasAcquisitionProof()) {
-                        finish(Phase.FAILED, "TARGET_POSSESSION_WITHOUT_ACQUISITION_PROOF", TaskOutcome.PATH_FAILED);
-                        return;
+            for (int attempt = 0; attempt < 2; attempt++) {
+                if (!planningAfterExploration) {
+                    PlanResult plan = planner.plan(targetItem, targetCount, actuator.planningInventorySnapshot(),
+                            actuator.hasNearbyCraftingTable(), actuator.hasNearbyFurnace(), actuator.availableSources(searchRadius, targetItem));
+                    if (plan.ok()) {
+                        actuator.stop();
+                        steps = plan.steps();
+                        if (steps.isEmpty() && !hasAcquisitionProof()) {
+                            finish(Phase.FAILED, "TARGET_POSSESSION_WITHOUT_ACQUISITION_PROOF", TaskOutcome.PATH_FAILED);
+                            return;
+                        }
+                        phase = steps.isEmpty() ? Phase.RETURNING_HOME : Phase.EXECUTING;
+                        if (phase == Phase.RETURNING_HOME) return;
+                        break;
+                    } else {
+                        if (!missingObservedSource(plan)) {
+                            finish(Phase.FAILED, plan.failureReason(), TaskOutcome.PATH_FAILED);
+                            return;
+                        }
+                        planningAfterExploration = true;
                     }
-                    phase = steps.isEmpty() ? Phase.RETURNING_HOME : Phase.EXECUTING;
-                    if (phase == Phase.RETURNING_HOME) return;
-                } else {
-                    if (!missingObservedSource(plan)) {
-                        finish(Phase.FAILED, plan.failureReason(), TaskOutcome.PATH_FAILED);
-                        return;
+                }
+                if (phase == Phase.PLANNING) {
+                    StepTickResult exploration = actuator.exploreForSources(searchRadius, now);
+                    if (exploration.outcome() == StepOutcome.STEP_COMPLETED) {
+                        planningAfterExploration = false;
+                        continue;
                     }
-                    planningAfterExploration = true;
+                    if (exploration.outcome() != StepOutcome.RUNNING) {
+                        finish(Phase.FAILED, exploration.detail(), TaskOutcome.PATH_FAILED);
+                    }
+                    return;
                 }
             }
-            if (phase == Phase.PLANNING) {
-                StepTickResult exploration = actuator.exploreForSources(searchRadius, now);
-                if (exploration.outcome() == StepOutcome.STEP_COMPLETED) planningAfterExploration = false;
-                else if (exploration.outcome() != StepOutcome.RUNNING) {
-                    finish(Phase.FAILED, exploration.detail(), TaskOutcome.PATH_FAILED);
-                }
-                return;
-            }
+            if (phase == Phase.PLANNING) return;
         }
 
         for (int chain = 0; chain < 2; chain++) {

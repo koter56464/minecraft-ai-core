@@ -1681,6 +1681,8 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         searchRadius = radius;
         rememberTravel();
         if (explorationLegActive && nativeNav.isActive()) {
+            SurfaceWalk.recordTraversedChunk(underground, client.player.onGround(),
+                    client.player.isInWater(), client.player.blockPosition(), exploredChunks);
             var result = nativeNav.tick(tick);
             if (result == NativeBaritoneNavigator.Result.MOVING) return StepTickResult.RUNNING;
             explorationLegActive = false;
@@ -1702,82 +1704,87 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         ChunkPos current = new ChunkPos(SectionPos.blockToSectionCoord(player.getX()),
                 SectionPos.blockToSectionCoord(player.getZ()));
         exploredChunks.add(current);
-        // AltoClef's search-then-explore pattern: spend a bounded leg on a new loaded chunk,
-        // then let the vanilla chunk stream supply the next resource scan.
-        var chunks = new ArrayList<ChunkPos>();
-        for (int dx = -2; dx <= 2; dx++) {
-            for (int dz = -2; dz <= 2; dz++) {
-                ChunkPos chunk = new ChunkPos(current.x() + dx, current.z() + dz);
-                if (!exploredChunks.contains(chunk)
-                        && client.level.getChunkSource().hasChunk(chunk.x(), chunk.z())) chunks.add(chunk);
-            }
-        }
         int openSurfaceY = client.level.getHeight(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES,
                 player.getX(), player.getZ());
         boolean surfaceSurvey = SurfaceWalk.onSurface(underground, client.player.isInWater(),
                 client.level.canSeeSky(player), player.getY(), openSurfaceY);
         if (surfaceSurvey) surfaceWalk.observe(player, client.player.getYRot());
-        chunks.sort(Comparator.comparingDouble(chunk -> {
-            BlockPos mid = chunk.getMiddleBlockPosition(player.getY());
-            double penalty = home != null && horizontalDistanceSq(home, mid) > 68L * 68L ? 4096.0 : 0.0;
-            double cost = surfaceSurvey && woodFrontier == null ? surfaceWalk.cost(player, mid)
-                    : frontierCost(player, mid, underground ? null : woodFrontier);
-            return cost + penalty;
-        }));
+        // AltoClef's search-then-explore pattern: spend a bounded leg on a new loaded chunk,
+        // then let the vanilla chunk stream supply the next resource scan.
+        // Fall back to a [-3..3] ring only if every chunk in [-2..2] is explored or unreachable.
         boolean attempted = false;
-        for (ChunkPos chunk : chunks) {
-            var goals = new ArrayList<Point>();
-            BlockPos center = chunk.getMiddleBlockPosition(player.getY());
-            if (home != null && horizontalDistanceSq(home, center) > (ExecutionBounds.RADIUS - 12L) * (ExecutionBounds.RADIUS - 12L)) {
-                exploredChunks.add(chunk);
-                continue;
-            }
-            if (!ExecutionBounds.contains(home, center)) continue;
-            for (int dx = -4; dx <= 4; dx += 4) {
-                for (int dz = -4; dz <= 4; dz += 4) {
-                    BlockPos column = center.offset(dx, 0, dz);
-                    int surface = client.level.getHeight(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES,
-                            column.getX(), column.getZ());
-                    if (Math.abs(surface - player.getY()) <= 18) addStandable(goals, column.atY(surface));
-                    for (int dy = underground ? -24 : -8; dy <= 8; dy++) addStandable(goals, column.offset(0, dy, 0));
+        for (int span = 2; span <= 3; span++) {
+            var chunks = new ArrayList<ChunkPos>();
+            for (int dx = -span; dx <= span; dx++) {
+                for (int dz = -span; dz <= span; dz++) {
+                    if (span == 3 && Math.abs(dx) <= 2 && Math.abs(dz) <= 2) continue;
+                    ChunkPos chunk = new ChunkPos(current.x() + dx, current.z() + dz);
+                    if (!exploredChunks.contains(chunk)
+                            && client.level.getChunkSource().hasChunk(chunk.x(), chunk.z())) chunks.add(chunk);
                 }
             }
-            if (goals.isEmpty()) {
+            chunks.sort(Comparator.comparingDouble(chunk -> {
+                BlockPos mid = chunk.getMiddleBlockPosition(player.getY());
+                double penalty = home != null && horizontalDistanceSq(home, mid) > 68L * 68L ? 4096.0 : 0.0;
+                double cost = surfaceSurvey && woodFrontier == null ? surfaceWalk.cost(player, mid)
+                        : frontierCost(player, mid, underground ? null : woodFrontier);
+                return cost + penalty;
+            }));
+            for (ChunkPos chunk : chunks) {
+                var goals = new ArrayList<Point>();
+                BlockPos center = chunk.getMiddleBlockPosition(player.getY());
+                if (home != null && horizontalDistanceSq(home, center) > (ExecutionBounds.RADIUS - 12L) * (ExecutionBounds.RADIUS - 12L)) {
+                    exploredChunks.add(chunk);
+                    continue;
+                }
+                if (!ExecutionBounds.contains(home, center)) continue;
+                for (int dx = -4; dx <= 4; dx += 4) {
+                    for (int dz = -4; dz <= 4; dz += 4) {
+                        BlockPos column = center.offset(dx, 0, dz);
+                        int surface = client.level.getHeight(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES,
+                                column.getX(), column.getZ());
+                        if (Math.abs(surface - player.getY()) <= 18) addStandable(goals, column.atY(surface));
+                        for (int dy = underground ? -24 : -8; dy <= 8; dy++) addStandable(goals, column.offset(0, dy, 0));
+                    }
+                }
+                if (goals.isEmpty()) {
+                    exploredChunks.add(chunk);
+                    continue;
+                }
+                if (surfaceSurvey) SurfaceWalk.addLandings(player, chunk, goals, p -> {
+                    var cell = blockPos(p);
+                    return ExecutionBounds.contains(home, cell) && isLoaded(cell)
+                            && !protection.isProtectedForTravel(cell) && standable(p);
+                });
+                // The nearest connected landing is a better bridge than a blind drop
+                // to a lower cavern. Retain the other valid endpoints as alternatives.
+                if (underground) goals.sort(Comparator.comparingDouble(pt ->
+                        player.distSqr(blockPos(pt)) + 3.0 * Math.abs(pt.y() - player.getY())));
+                var reach = LocalReachabilityFilter.classify(client, player, goals, client.player.isInWater(),
+                        pos -> ExecutionBounds.contains(home, pos), protection::isProtectedForTravel);
+                if (reach == LocalReachabilityFilter.Verdict.PROVEN_SEALED_TARGET_POCKET) {
+                    exploredChunks.add(chunk);
+                    continue;
+                }
+                if (surfaceSurvey && client.player.onGround()) {
+                    var velocity = client.player.getDeltaMovement();
+                    if (surfaceWalk.brakeForTurn(tick, client.player.getX(), client.player.getZ(),
+                            velocity.x, velocity.z, center)) {
+                        return StepTickResult.RUNNING;
+                    }
+                }
                 exploredChunks.add(chunk);
-                continue;
-            }
-            if (surfaceSurvey) SurfaceWalk.addLandings(player, chunk, goals, p -> {
-                var cell = blockPos(p);
-                return ExecutionBounds.contains(home, cell) && isLoaded(cell)
-                        && !protection.isProtectedForTravel(cell) && standable(p);
-            });
-            // The nearest connected landing is a better bridge than a blind drop
-            // to a lower cavern. Retain the other valid endpoints as alternatives.
-            if (underground) goals.sort(Comparator.comparingDouble(pt ->
-                    player.distSqr(blockPos(pt)) + 3.0 * Math.abs(pt.y() - player.getY())));
-            var reach = LocalReachabilityFilter.classify(client, player, goals, client.player.isInWater(),
-                    pos -> ExecutionBounds.contains(home, pos), protection::isProtectedForTravel);
-            if (reach == LocalReachabilityFilter.Verdict.PROVEN_SEALED_TARGET_POCKET) {
-                exploredChunks.add(chunk);
-                continue;
-            }
-            if (surfaceSurvey && client.player.onGround()) {
-                var velocity = client.player.getDeltaMovement();
-                if (surfaceWalk.brakeForTurn(tick, client.player.getX(), client.player.getZ(),
-                        velocity.x, velocity.z, center)) {
+                if (!attempted) {
+                    explorationAttempts++;
+                    attempted = true;
+                }
+                originAnchor = null;
+                if (nativeNav.startLeg("GOAL_EXPLORE_CHUNK", goals, goals::contains,
+                        tick, C4SegmentedRoute.PLANNING_TIMEOUT)) {
+                    explorationLegActive = true;
                     return StepTickResult.RUNNING;
                 }
-            }
-            exploredChunks.add(chunk);
-            if (!attempted) {
-                explorationAttempts++;
-                attempted = true;
-            }
-            originAnchor = null;
-            if (nativeNav.startLeg("GOAL_EXPLORE_CHUNK", goals, goals::contains,
-                    tick, C4SegmentedRoute.PLANNING_TIMEOUT)) {
-                explorationLegActive = true;
-                return StepTickResult.RUNNING;
+                if (nativeNav.fatalFailure() != null) break;
             }
             if (nativeNav.fatalFailure() != null) break;
         }

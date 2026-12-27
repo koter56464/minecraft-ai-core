@@ -99,4 +99,17 @@ final class SurfaceWalkTest {
         assertFalse(SurfaceWalk.onSurface(true, false, true, 70, 70));
         assertFalse(SurfaceWalk.onSurface(false, true, true, 70, 70));
     }
+
+    @Test void traversedDrySurfaceChunksAreMarkedWhileUndergroundAirAndWaterAreNot() {
+        var explored = new java.util.HashSet<ChunkPos>();
+        assertTrue(SurfaceWalk.recordTraversedChunk(false, true, false, new BlockPos(35, 70, 20), explored));
+        assertTrue(explored.contains(new ChunkPos(2, 1)));
+        // Duplicate chunk returns false without side effects.
+        assertFalse(SurfaceWalk.recordTraversedChunk(false, true, false, new BlockPos(40, 70, 22), explored));
+        // Negative controls: underground, airborne, or in water must not mark chunks explored.
+        assertFalse(SurfaceWalk.recordTraversedChunk(true, true, false, new BlockPos(50, 40, 20), explored));
+        assertFalse(SurfaceWalk.recordTraversedChunk(false, false, false, new BlockPos(66, 70, 20), explored));
+        assertFalse(SurfaceWalk.recordTraversedChunk(false, true, true, new BlockPos(82, 62, 20), explored));
+        assertEquals(1, explored.size());
+    }
 }
