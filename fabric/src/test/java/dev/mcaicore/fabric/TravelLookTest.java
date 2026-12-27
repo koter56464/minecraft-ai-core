@@ -146,6 +146,16 @@ class TravelLookTest {
         assertEquals(179f, TravelLook.align(179, 6, -180).yaw());
     }
 
+    @Test void shelfAlignmentFinishesOnTheShortArcWithoutPitchDriftOrAnEasingTail() {
+        var look = new TravelLook(-151, 13);
+        for (float yaw : new float[]{-159, -167, -175, -180, -180}) {
+            look = TravelLook.shelf(look.yaw(), look.pitch(), 180);
+            assertEquals(new TravelLook(yaw, 13), look);
+        }
+        assertEquals(180, TravelLook.shelf(179, 6, -180).yaw());
+        assertEquals(8, TravelLook.shelf(0, 0, 90).yaw());
+    }
+
     @Test void boundedTurnsAndStableVerticalAim() {
         var back = TravelLook.toward(0,0,0,0,-1,42);
         assertEquals(42f,Math.abs(back.yaw()));

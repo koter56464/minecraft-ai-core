@@ -4808,10 +4808,9 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         for (var key : Input.values()) if (input.isInputForcedDown(key)) return false;
         var dir = shelf.towardWall();
         float heading = (float) Math.toDegrees(Math.atan2(-dir.getStepX(), dir.getStepZ()));
-        if (world.alignDeparture(heading) == NativeBaritoneNavigator.Alignment.DENIED) return false;
-        // TravelLook stops easing inside two degrees. Keep a full pulse of
-        // lateral drift over the supported floor even at the edge of this tolerance.
-        if (Math.abs(Math.IEEEremainder(heading - p.getYRot(), 360)) > 3) return true;
+        var turn = world.alignShelf(heading);
+        if (turn == NativeBaritoneNavigator.Alignment.DENIED) return false;
+        if (turn == NativeBaritoneNavigator.Alignment.TURNING) return true;
         double lateral = dir.getStepX() == 0 ? p.getX() - cell.getX() : p.getZ() - cell.getZ();
         if (lateral < .35 || lateral > .65) return false;
         pending.shelfSteps++;

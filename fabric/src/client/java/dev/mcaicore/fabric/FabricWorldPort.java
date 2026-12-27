@@ -995,6 +995,16 @@ public final class FabricWorldPort implements GuardPort {
     }
 
     NativeBaritoneNavigator.Alignment alignDeparture(float bearing) {
+        return alignStationary(bearing, false);
+    }
+
+    NativeBaritoneNavigator.Alignment alignShelf(float bearing) {
+        return alignStationary(bearing, true);
+    }
+
+    private NativeBaritoneNavigator.Alignment alignStationary(float bearing, boolean shelf) {
+        // Skipping a preview is fine for a path. A contact step requires positive clearance.
+        var skipped = shelf ? NativeBaritoneNavigator.Alignment.DENIED : NativeBaritoneNavigator.Alignment.READY;
         var p = client.player;
         if (p == null || !p.isAlive() || p.isSpectator() || p.isPassenger() || isManualInputDown()
                 || client.isPaused() || client.gameMode == null) return NativeBaritoneNavigator.Alignment.DENIED;
@@ -1002,20 +1012,21 @@ public final class FabricWorldPort implements GuardPort {
         // existing autonomy settings and do not initiate an extra turn.
         if (!isWindowActive() || isGuiOpen() || client.gameMode.isDestroying() || p.isUsingItem()
                 || emergencyForward || (melee != null && melee.hasAim(p.tickCount)))
-            return NativeBaritoneNavigator.Alignment.READY;
+            return skipped;
         var input = baritone.getInputOverrideHandler();
         if (input.isInputForcedDown(Input.CLICK_LEFT) || input.isInputForcedDown(Input.CLICK_RIGHT))
-            return NativeBaritoneNavigator.Alignment.READY;
-        if (!stableFooting()) return NativeBaritoneNavigator.Alignment.READY;
+            return skipped;
+        if (!stableFooting()) return skipped;
         if (p.tickCount != lastTravelLookTick) {
-            var look = TravelLook.align(p.getYRot(), p.getXRot(), bearing);
+            var look = shelf ? TravelLook.shelf(p.getYRot(), p.getXRot(), bearing)
+                    : TravelLook.align(p.getYRot(), p.getXRot(), bearing);
             lastTravelLookTick = p.tickCount;
             long call = Flight.attempt("FabricWorldPort.travelLook");
             p.setYRot(look.yaw());
             p.setXRot(look.pitch());
             Flight.returned("FabricWorldPort.travelLook", call);
         }
-        return Math.abs(Math.IEEEremainder((double) bearing - p.getYRot(), 360)) > 40
+        return Math.abs(Math.IEEEremainder((double) bearing - p.getYRot(), 360)) > (shelf ? .1 : 40)
                 ? NativeBaritoneNavigator.Alignment.TURNING : NativeBaritoneNavigator.Alignment.READY;
     }
 

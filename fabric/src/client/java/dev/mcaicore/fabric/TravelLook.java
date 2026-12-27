@@ -88,6 +88,13 @@ record TravelLook(float yaw, float pitch) {
         return false;
     }
 
+    // The wall bearing is fixed and movement must wait for it. Avoid the
+    // long easing tail of path tracking without pitching away from the drop.
+    static TravelLook shelf(float yaw, float pitch, float heading) {
+        double error = Math.IEEEremainder((double) heading - yaw, 360);
+        return new TravelLook(yaw + (float) Math.clamp(error, -8, 8), pitch);
+    }
+
     static TravelLook align(float yaw, float pitch, float heading) {
         double error = Math.IEEEremainder((double) heading - yaw, 360);
         return new TravelLook(yaw + turn(error, 16), pitch + turn(6 - pitch, 8));
