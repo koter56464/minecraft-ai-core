@@ -119,6 +119,7 @@ final class NativeBaritoneNavigator {
     private long lastProgressTick;
     private double bestDistance;
     private double lastX, lastY, lastZ;
+    private double legInitialGoalDist, legTravelXZ, legPrevX, legPrevZ;
     private boolean hasLastPos;
     private boolean settling;
     private boolean continuousFollow;
@@ -660,6 +661,10 @@ final class NativeBaritoneNavigator {
             lastX = player.x();
             lastY = player.y();
             lastZ = player.z();
+            legPrevX = player.x();
+            legPrevZ = player.z();
+            legTravelXZ = 0.0;
+            legInitialGoalDist = (!follow && !activeGoalPoints.isEmpty()) ? nearestGoalDistance(player) : 0.0;
             hasLastPos = true;
             settling = false;
             surveyStop = null;
@@ -1146,10 +1151,23 @@ final class NativeBaritoneNavigator {
 
         // Track movement progress while pathing using Euclidean distance to nearest goal cell
         // (avoids static BaritoneAPI/Minecraft registry initialization during heuristic queries).
+        double stepXZ = Math.hypot(player.x() - legPrevX, player.z() - legPrevZ);
+        if (stepXZ <= 2.0) legTravelXZ += stepXZ;
+        legPrevX = player.x();
+        legPrevZ = player.z();
         double moved = hasLastPos
                 ? Math.sqrt(sq(player.x() - lastX) + sq(player.y() - lastY) + sq(player.z() - lastZ))
                 : 0.0;
         double goalDist = nearestGoalDistance(player);
+        if (!continuousFollow && "GOAL_EXPLORE_CHUNK".equals(activeLeg.purpose())
+                && player.onGround() && !world.isPlayerInWater() && world.isStandable(player.blockPos())
+                && SurfaceWalk.excessiveSurveyDetour(legTravelXZ, legInitialGoalDist, goalDist)) {
+            log.info("MCAICORE survey_detour_abort travelXZ={} initialDist={} remaining={}",
+                    String.format(java.util.Locale.ROOT, "%.1f", legTravelXZ),
+                    String.format(java.util.Locale.ROOT, "%.1f", legInitialGoalDist),
+                    String.format(java.util.Locale.ROOT, "%.1f", goalDist));
+            return failSafe("SURVEY_DETOUR_LIMIT");
+        }
         if (goalDist + 0.04 < bestDistance || moved >= 0.08) {
             bestDistance = Math.min(bestDistance, goalDist);
             lastProgressTick = tick;

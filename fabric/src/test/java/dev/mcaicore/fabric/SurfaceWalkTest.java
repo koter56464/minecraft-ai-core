@@ -73,4 +73,77 @@ final class SurfaceWalkTest {
         SurfaceWalk.addLandings(new BlockPos(6, 72, 19), new ChunkPos(0, 0), goals, p -> false);
         assertEquals(2, goals.size());
     }
+
+    @Test void perimeterTurnPrefersFreshLateralChunkOverParallelReversal() {
+        // Reproduces walkanti82dj L21->L22 geometry: walking East along z=-36..-40,
+        // hitting the home ring at (52, 127, -40) with prior stops at (20,-36) and (36,-36).
+        var walk = new SurfaceWalk();
+        walk.observe(new BlockPos(20, 128, -36), -90);
+        walk.observe(new BlockPos(36, 128, -36), -90);
+        var edge = new BlockPos(52, 127, -40);
+        walk.observe(edge, -90);
+        var freshSouth = new BlockPos(56, 127, -24);     // 89 deg right turn into unexplored East
+        var reverseParallel = new BlockPos(40, 127, -56); // 113 deg reversal parallel to prior trail
+        assertTrue(walk.cost(edge, freshSouth) < walk.cost(edge, reverseParallel),
+                "Fresh lateral turn must beat a >100 deg parallel reversal");
+    }
+
+    @Test void forestCanopyStaysOnSurfaceWhileCavesAndWaterStayOffSurface() {
+        // Under tree leaves: canSeeSky=false, but MOTION_BLOCKING_NO_LEAVES equals feetY.
+        assertTrue(SurfaceWalk.onSurface(false, false, false, 70, 70));
+        assertTrue(SurfaceWalk.onSurface(false, false, false, 68, 70));
+        // Open sky always counts as dry surface unless underground/in water.
+        assertTrue(SurfaceWalk.onSurface(false, false, true, 64, 70));
+        // Negative controls: real cave roof, underground ore mode, or in water.
+        assertFalse(SurfaceWalk.onSurface(false, false, false, 52, 70));
+        assertFalse(SurfaceWalk.onSurface(true, false, true, 70, 70));
+        assertFalse(SurfaceWalk.onSurface(false, true, true, 70, 70));
+    }
+
+    @Test void traversedDrySurfaceChunksAreMarkedWhileUndergroundAirAndWaterAreNot() {
+        var explored = new java.util.HashSet<ChunkPos>();
+        assertTrue(SurfaceWalk.recordTraversedChunk(false, true, false, new BlockPos(35, 70, 20), explored));
+        assertTrue(explored.contains(new ChunkPos(2, 1)));
+        // Duplicate chunk returns false without side effects.
+        assertFalse(SurfaceWalk.recordTraversedChunk(false, true, false, new BlockPos(40, 70, 22), explored));
+        // Negative controls: underground, airborne, or in water must not mark chunks explored.
+        assertFalse(SurfaceWalk.recordTraversedChunk(true, true, false, new BlockPos(50, 40, 20), explored));
+        assertFalse(SurfaceWalk.recordTraversedChunk(false, false, false, new BlockPos(66, 70, 20), explored));
+        assertFalse(SurfaceWalk.recordTraversedChunk(false, true, true, new BlockPos(82, 62, 20), explored));
+        assertEquals(1, explored.size());
+    }
+
+    @Test void penalizesElevationRidgesCrossedExploredChunksAndEnclosedPockets() {
+        var walk = new SurfaceWalk();
+        var start = new BlockPos(164, 80, 356);
+        walk.observe(start, -90);
+        var flat = new BlockPos(184, 80, 356);
+        // Positive: intervening ridge (midSurfaceY=94) or steep climb (targetSurfaceY=100) costs more than level ground.
+        assertTrue(walk.cost(start, flat, 80, 80, 0, 1) < walk.cost(start, flat, 100, 90, 0, 1));
+        assertTrue(walk.cost(start, flat, 80, 80, 0, 1) < walk.cost(start, flat, 76, 94, 0, 1));
+        // Positive: crossing an already-explored chunk or entering a 3-sided interior pocket is penalized.
+        assertTrue(walk.cost(start, flat, 80, 80, 0, 2) < walk.cost(start, flat, 80, 80, 1, 2));
+        assertTrue(walk.cost(start, flat, 80, 80, 0, 2) < walk.cost(start, flat, 80, 80, 0, 3));
+        // Negative control: normal gentle slope (<=4 blocks) and <=2 explored neighbors add zero terrain/pocket penalty.
+        assertEquals(walk.cost(start, flat, 80, 80, 0, 0), walk.cost(start, flat, 84, 82, 0, 2), 1e-6);
+    }
+
+    @Test void countsCrossedExploredChunksAndCardinalsAndFiltersCliffUndercuts() {
+        var explored = new java.util.HashSet<>(List.of(
+                new ChunkPos(10, 22), new ChunkPos(10, 21), new ChunkPos(8, 21), new ChunkPos(9, 22)));
+        assertEquals(0, SurfaceWalk.crossedExploredChunks(new ChunkPos(10, 22), new ChunkPos(11, 22), explored));
+        assertEquals(1, SurfaceWalk.crossedExploredChunks(new ChunkPos(11, 22), new ChunkPos(9, 21), explored));
+        assertEquals(3, SurfaceWalk.exploredCardinalNeighbors(new ChunkPos(9, 21), explored));
+        assertEquals(1, SurfaceWalk.exploredCardinalNeighbors(new ChunkPos(11, 21), explored));
+        // Cliff undercut (y=76 under y=100 surface) rejected on dry surface, allowed underground.
+        assertFalse(SurfaceWalk.isSurfaceGoal(true, 76, 100));
+        assertTrue(SurfaceWalk.isSurfaceGoal(true, 96, 100));
+        assertTrue(SurfaceWalk.isSurfaceGoal(false, 76, 100));
+        // Excessive detour threshold triggers only when both travel > min(72, max(48, 1.9*init)) and remaining > 10.
+        assertTrue(SurfaceWalk.excessiveSurveyDetour(53.0, 27.0, 18.0));
+        assertTrue(SurfaceWalk.excessiveSurveyDetour(74.0, 43.0, 18.0));
+        assertFalse(SurfaceWalk.excessiveSurveyDetour(47.8, 25.0, 18.0));
+        assertFalse(SurfaceWalk.excessiveSurveyDetour(52.6, 42.0, 18.0));
+        assertFalse(SurfaceWalk.excessiveSurveyDetour(74.0, 43.0, 8.0));
+    }
 }
