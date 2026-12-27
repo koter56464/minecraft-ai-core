@@ -53,6 +53,18 @@ public record ItemRecipe(
         }
     }
 
+    public record MobDropSource(
+            String itemId,
+            List<String> entityTypes,
+            String preferredWeapon) {
+        public MobDropSource {
+            Objects.requireNonNull(itemId, "itemId");
+            entityTypes = List.copyOf(Objects.requireNonNull(entityTypes, "entityTypes"));
+            preferredWeapon = (preferredWeapon == null || preferredWeapon.isBlank()) ? "SWORD" : preferredWeapon;
+            if (entityTypes.isEmpty()) throw new IllegalArgumentException("entityTypes must not be empty");
+        }
+    }
+
     public ItemRecipe {
         Objects.requireNonNull(outputItem, "outputItem");
         if (outputCount < 1) throw new IllegalArgumentException("outputCount must be >= 1");

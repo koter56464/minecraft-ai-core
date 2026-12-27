@@ -1,6 +1,7 @@
 package dev.mcaicore.autonomy;
 
 import dev.mcaicore.autonomy.ItemRecipe.GatherSource;
+import dev.mcaicore.autonomy.ItemRecipe.MobDropSource;
 import dev.mcaicore.autonomy.ItemRecipe.ToolTier;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -30,11 +31,12 @@ public final class ResourceDependencyPlanner {
     }
 
     public static final int MAX_DEPTH = 12;
-    public static final int MAX_STEPS = 64;
+    public static final int MAX_STEPS = 96;
     public static final int MAX_TARGET_COUNT = 64;
 
     public enum StepKind {
         GATHER_BLOCK,
+        HUNT_MOB,
         CRAFT_2X2,
         ENSURE_CRAFTING_TABLE,
         CRAFT_3X3,
@@ -47,11 +49,18 @@ public final class ResourceDependencyPlanner {
             String outputItem,
             int targetAmount,
             ItemRecipe recipe,
-            GatherSource gatherSource) {
+            GatherSource gatherSource,
+            MobDropSource mobDropSource) {
+        public PlanStep(StepKind kind, String outputItem, int targetAmount,
+                        ItemRecipe recipe, GatherSource gatherSource) {
+            this(kind, outputItem, targetAmount, recipe, gatherSource, null);
+        }
+
         public String summary() {
             String shortItem = outputItem == null ? "table" : outputItem.replace("minecraft:", "");
             return switch (kind) {
                 case GATHER_BLOCK -> "Gather " + targetAmount + "x " + shortItem;
+                case HUNT_MOB -> "Hunt " + targetAmount + "x " + shortItem;
                 case CRAFT_2X2 -> "Craft(2x2) " + targetAmount + "x " + shortItem;
                 case ENSURE_CRAFTING_TABLE -> "Ensure crafting_table";
                 case CRAFT_3X3 -> "Craft(3x3) " + targetAmount + "x " + shortItem;
@@ -200,9 +209,10 @@ public final class ResourceDependencyPlanner {
                     ctx.steps.addAll(bestResult.steps);
                     return null;
                 }
-                // Fall back to direct world gathering if crafting wasn't satisfiable (e.g. coal or raw blocks).
+                // Fall back to direct world gathering or mob hunting if crafting wasn't satisfiable.
                 var gatherOpt = catalog.gatherSourceFor(itemId);
-                if (gatherOpt.isEmpty()) {
+                var mobOpt = catalog.mobDropSourceFor(itemId);
+                if (gatherOpt.isEmpty() && mobOpt.isEmpty()) {
                     return lastErr != null ? lastErr : "UNSATISFIABLE_RECIPE:" + itemId;
                 }
             }
@@ -210,7 +220,20 @@ public final class ResourceDependencyPlanner {
             // 2. Direct world gathering.
             var sourceOpt = catalog.gatherSourceFor(itemId);
             if (sourceOpt.isEmpty()) {
-                return "NO_ACQUISITION_PATH:" + itemId;
+                var mobOpt = catalog.mobDropSourceFor(itemId);
+                if (mobOpt.isEmpty()) {
+                    return "NO_ACQUISITION_PATH:" + itemId;
+                }
+                MobDropSource mob = mobOpt.get();
+                int remaining = deficit;
+                while (remaining > 0) {
+                    if (ctx.steps.size() >= MAX_STEPS) return "MAX_PLAN_STEPS_EXCEEDED";
+                    int chunk = Math.min(remaining, MAX_TARGET_COUNT);
+                    ctx.steps.add(new PlanStep(StepKind.HUNT_MOB, itemId, chunk, null, null, mob));
+                    remaining -= chunk;
+                }
+                ctx.inv.merge(itemId, deficit, Integer::sum);
+                return null;
             }
             GatherSource source = sourceOpt.get();
             if (!ctx.available.test(source)) return "NO_OBSERVED_SOURCE:" + itemId;
@@ -222,8 +245,13 @@ public final class ResourceDependencyPlanner {
                 String toolErr = acquire(neededPickaxe, 1, ctx, stack, depth + 1);
                 if (toolErr != null) return toolErr;
             }
-            if (ctx.steps.size() >= MAX_STEPS) return "MAX_PLAN_STEPS_EXCEEDED";
-            ctx.steps.add(new PlanStep(StepKind.GATHER_BLOCK, itemId, deficit, null, source));
+            int remaining = deficit;
+            while (remaining > 0) {
+                if (ctx.steps.size() >= MAX_STEPS) return "MAX_PLAN_STEPS_EXCEEDED";
+                int chunk = Math.min(remaining, MAX_TARGET_COUNT);
+                ctx.steps.add(new PlanStep(StepKind.GATHER_BLOCK, itemId, chunk, null, source));
+                remaining -= chunk;
+            }
             ctx.inv.merge(itemId, deficit, Integer::sum);
             return null;
         } finally {
@@ -333,7 +361,9 @@ public final class ResourceDependencyPlanner {
             }
             if (!merged.isEmpty() && step.kind() == StepKind.GATHER_BLOCK) {
                 PlanStep prev = merged.getLast();
-                if (prev.kind() == StepKind.GATHER_BLOCK && Objects.equals(prev.outputItem(), step.outputItem())) {
+                if (prev.kind() == StepKind.GATHER_BLOCK
+                        && Objects.equals(prev.outputItem(), step.outputItem())
+                        && prev.targetAmount() + step.targetAmount() <= MAX_TARGET_COUNT) {
                     if (portable >= 0) portable = merged.size() - 1;
                     merged.set(merged.size() - 1, new PlanStep(
                             StepKind.GATHER_BLOCK,

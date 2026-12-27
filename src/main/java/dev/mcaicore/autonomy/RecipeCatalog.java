@@ -1,6 +1,7 @@
 package dev.mcaicore.autonomy;
 
 import dev.mcaicore.autonomy.ItemRecipe.GatherSource;
+import dev.mcaicore.autonomy.ItemRecipe.MobDropSource;
 import dev.mcaicore.autonomy.ItemRecipe.ToolTier;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -26,18 +27,31 @@ public final class RecipeCatalog {
     public static final String FURNACE = "minecraft:furnace";
     public static final String RAW_IRON = "minecraft:raw_iron";
     public static final String DIAMOND = "minecraft:diamond";
+    public static final String DIAMOND_PICKAXE = "minecraft:diamond_pickaxe";
+    public static final String DIAMOND_SWORD = "minecraft:diamond_sword";
+    public static final String OBSIDIAN = "minecraft:obsidian";
+    public static final String LAPIS_LAZULI = "minecraft:lapis_lazuli";
+    public static final String LEATHER = "minecraft:leather";
+    public static final String SUGAR_CANE = "minecraft:sugar_cane";
+    public static final String PAPER = "minecraft:paper";
+    public static final String BOOK = "minecraft:book";
+    public static final String BOOKSHELF = "minecraft:bookshelf";
+    public static final String ENCHANTING_TABLE = "minecraft:enchanting_table";
 
     private static final RecipeCatalog DEFAULT = createDefault();
 
     private final Map<String, List<ItemRecipe>> recipesByOutput;
     private final Map<String, GatherSource> gatherSources;
+    private final Map<String, MobDropSource> mobDropSources;
     private final Map<String, ToolTier> pickaxeTiers;
 
     private RecipeCatalog(Map<String, List<ItemRecipe>> recipesByOutput,
                           Map<String, GatherSource> gatherSources,
+                          Map<String, MobDropSource> mobDropSources,
                           Map<String, ToolTier> pickaxeTiers) {
         this.recipesByOutput = recipesByOutput;
         this.gatherSources = gatherSources;
+        this.mobDropSources = mobDropSources;
         this.pickaxeTiers = pickaxeTiers;
     }
 
@@ -78,6 +92,12 @@ public final class RecipeCatalog {
         return Optional.ofNullable(gatherSources.get(id));
     }
 
+    public Optional<MobDropSource> mobDropSourceFor(String itemId) {
+        String id = normalizeItemId(itemId);
+        if (id == null) return Optional.empty();
+        return Optional.ofNullable(mobDropSources.get(id));
+    }
+
     public ToolTier pickaxeTierOf(String itemId) {
         String id = normalizeItemId(itemId);
         if (id == null) return ToolTier.NONE;
@@ -111,12 +131,14 @@ public final class RecipeCatalog {
         var set = new java.util.TreeSet<String>();
         set.addAll(recipesByOutput.keySet());
         set.addAll(gatherSources.keySet());
+        set.addAll(mobDropSources.keySet());
         return Collections.unmodifiableSet(set);
     }
 
     private static RecipeCatalog createDefault() {
         Map<String, List<ItemRecipe>> recipes = new LinkedHashMap<>();
         Map<String, GatherSource> gather = new LinkedHashMap<>();
+        Map<String, MobDropSource> mobDrops = new LinkedHashMap<>();
         Map<String, ToolTier> pickaxes = new LinkedHashMap<>();
 
         pickaxes.put("minecraft:wooden_pickaxe", ToolTier.WOOD);
@@ -176,6 +198,10 @@ public final class RecipeCatalog {
                     null, null, null,
                     planks, null, planks,
                     null, planks, null));
+            addRecipe(recipes, ItemRecipe.grid3x3(BOOKSHELF, 1,
+                    planks, planks, planks,
+                    BOOK, BOOK, BOOK,
+                    planks, planks, planks));
         }
 
         gather.put(COBBLESTONE, new GatherSource(COBBLESTONE,
@@ -200,13 +226,31 @@ public final class RecipeCatalog {
                 List.of("minecraft:clay"), ToolTier.NONE, "SHOVEL", false));
         gather.put("minecraft:sugar_cane", new GatherSource("minecraft:sugar_cane",
                 List.of("minecraft:sugar_cane"), ToolTier.NONE, "ANY", false));
+        gather.put(LAPIS_LAZULI, new GatherSource(LAPIS_LAZULI,
+                List.of("minecraft:lapis_ore", "minecraft:deepslate_lapis_ore"), ToolTier.STONE, "PICKAXE", false));
+        gather.put(OBSIDIAN, new GatherSource(OBSIDIAN,
+                List.of("minecraft:obsidian"), ToolTier.DIAMOND, "PICKAXE", false));
+
+        mobDrops.put(LEATHER, new MobDropSource(LEATHER,
+                List.of("minecraft:cow", "minecraft:mooshroom", "minecraft:horse", "minecraft:llama"), "SWORD"));
 
         addRecipe(recipes, ItemRecipe.smelting(IRON_INGOT, RAW_IRON, COAL));
         addRecipe(recipes, ItemRecipe.smelting(IRON_INGOT, RAW_IRON, "minecraft:charcoal"));
-        addRecipe(recipes, ItemRecipe.grid3x3("minecraft:diamond_pickaxe", 1,
+        addRecipe(recipes, ItemRecipe.grid3x3(DIAMOND_PICKAXE, 1,
                 DIAMOND, DIAMOND, DIAMOND,
                 null, STICK, null,
                 null, STICK, null));
+        addRecipe(recipes, ItemRecipe.grid3x3(DIAMOND_SWORD, 1,
+                null, DIAMOND, null,
+                null, DIAMOND, null,
+                null, STICK, null));
+        addRecipe(recipes, ItemRecipe.grid2x2(BOOK, 1,
+                PAPER, PAPER,
+                PAPER, LEATHER));
+        addRecipe(recipes, ItemRecipe.grid3x3(ENCHANTING_TABLE, 1,
+                null, BOOK, null,
+                DIAMOND, OBSIDIAN, DIAMOND,
+                OBSIDIAN, OBSIDIAN, OBSIDIAN));
 
         // Stone tier tools & furnace.
         addRecipe(recipes, ItemRecipe.grid3x3("minecraft:furnace", 1,
@@ -335,6 +379,7 @@ public final class RecipeCatalog {
         return new RecipeCatalog(
                 Collections.unmodifiableMap(frozenRecipes),
                 Collections.unmodifiableMap(gather),
+                Collections.unmodifiableMap(mobDrops),
                 Collections.unmodifiableMap(pickaxes));
     }
 
