@@ -1043,8 +1043,10 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
             Flight.returned("UniversalGoalExecution.setSelectedSlot", swap);
         }
         long aim = Flight.attempt("UniversalGoalExecution.lookAt");
-        lookAt(hit.getLocation());
+        boolean aligned = turnForMining(hit.getLocation());
         Flight.returned("UniversalGoalExecution.lookAt", aim);
+        // Keep the pending cut, but revalidate the landing, ownership and hit next tick.
+        if (!aligned) return true;
         String action = breaking ? "UniversalGoalExecution.onPlayerDamageBlock" : "UniversalGoalExecution.clickBlock";
         long call = Flight.attempt(action, "block", cell, "face", hit.getDirection());
         var controller = baritone.getPlayerContext().playerController();
