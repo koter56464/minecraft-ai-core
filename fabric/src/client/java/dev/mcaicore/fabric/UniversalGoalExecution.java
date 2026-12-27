@@ -27,6 +27,7 @@ import dev.mcaicore.autonomy.ItemRecipe;
 import dev.mcaicore.autonomy.FoodPolicy;
 import dev.mcaicore.autonomy.LoopErasedTrail;
 import dev.mcaicore.autonomy.MiningBudget;
+import dev.mcaicore.autonomy.ReachableComponentSolver;
 import dev.mcaicore.autonomy.RecipeCatalog;
 import dev.mcaicore.autonomy.ResourceDependencyPlanner.PlanStep;
 import dev.mcaicore.autonomy.UniversalGoalMission;
@@ -174,6 +175,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
     private record Deferred(BlockPos from, long revision, boolean forbidden) {}
     private final java.util.LinkedHashMap<BlockPos, Deferred> deferred = new java.util.LinkedHashMap<>();
     private final ApproachAttemptMemory approachMemory = new ApproachAttemptMemory();
+    private final ReachableComponentCache reachableComponent = new ReachableComponentCache();
     private boolean awaitingFreshScanEvidence;
     private int failedGatherApproaches;
     private int failedLocalRoutes;
@@ -709,6 +711,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         explorationAttempts = 0;
         primaryStepFailure = null;
         approachMemory.clear();
+        reachableComponent.invalidate();
         awaitingFreshScanEvidence = false;
     }
 
@@ -1708,6 +1711,11 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         if (explorationAttempts >= MAX_EXPLORE_LEGS) return StepTickResult.failed(nativeNav.failureOr("EXPLORATION_LIMIT"));
         BlockPos player = client.player.blockPosition();
         BlockPos home = world.recordedHome();
+        var compStatus = reachableComponent.update(client, player, tick,
+                pos -> ExecutionBounds.contains(home, pos), protection::isProtectedForTravel);
+        if (compStatus == ReachableComponentSolver.Status.BUILDING) {
+            return StepTickResult.RUNNING;
+        }
         ChunkPos current = new ChunkPos(SectionPos.blockToSectionCoord(player.getX()),
                 SectionPos.blockToSectionCoord(player.getZ()));
         exploredChunks.add(current);
@@ -1804,8 +1812,15 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
                 // to a lower cavern. Retain the other valid endpoints as alternatives.
                 if (underground) goals.sort(Comparator.comparingDouble(pt ->
                         player.distSqr(blockPos(pt)) + 3.0 * Math.abs(pt.y() - player.getY())));
-                var reach = LocalReachabilityFilter.classify(client, player, goals, client.player.isInWater(),
-                        pos -> ExecutionBounds.contains(home, pos), protection::isProtectedForTravel);
+                var compVerdict = reachableComponent.classify(goals);
+                if (compVerdict == LocalReachabilityFilter.Verdict.PROVEN_SEALED_TARGET_POCKET) {
+                    exploredChunks.add(chunk);
+                    continue;
+                }
+                var reach = compVerdict == LocalReachabilityFilter.Verdict.CERTIFIED_LOCAL_REACHABLE
+                        ? compVerdict
+                        : LocalReachabilityFilter.classify(client, player, goals, client.player.isInWater(),
+                                pos -> ExecutionBounds.contains(home, pos), protection::isProtectedForTravel);
                 if (reach == LocalReachabilityFilter.Verdict.PROVEN_SEALED_TARGET_POCKET) {
                     exploredChunks.add(chunk);
                     continue;
@@ -2021,6 +2036,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         rankedHints = null;
         deferred.clear();
         approachMemory.clear();
+        reachableComponent.invalidate();
         awaitingFreshScanEvidence = false;
         blockedSince = -1;
         progressHint = null;
@@ -3336,6 +3352,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
                 failedLocalRoutes = 0;
                 switchingApproach = false;
                 awaitingFreshScanEvidence = false;
+                reachableComponent.invalidate();
                 excavationVisited.clear();
                 progressHint = null;
                 blockedSince = -1;
@@ -4480,6 +4497,8 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         BlockPos danger = world.recentPursuer();
         boolean oreSource = isOre(source);
         ApproachAttemptMemory.Cell playerCell = toCell(player);
+        var compStatus = reachableComponent.update(client, player, tick,
+                cell -> ExecutionBounds.contains(returnAnchor, cell), protection::isProtectedForTravel);
         if (oreCandidates.size() > 1) {
             oreCandidates.sort(Comparator.comparingDouble(pos -> {
                 if (blockCooldowns.isOnCooldown(pos, tick)) return 1_000_000.0 + player.distSqr(pos);
@@ -4608,11 +4627,23 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
                 if (diag != null && diag.size() < 5) diag.add(new CandidateEval(pos.toShortString(), costCache.get(pos), "NO_APPROACH_CELL"));
                 continue;
             }
-            var reachVerdict = LocalReachabilityFilter.classify(client, player, approaches, client.player.isInWater(),
-                    cell -> ExecutionBounds.contains(world.recordedHome(), cell),
-                    protection::isProtectedForTravel);
-            // Filter ONLY targets proven sealed in their own closed pocket; never discard all 300+
-            // valid targets on PROVEN_TRAPPED_PLAYER_POCKET (the player must climb out of the pocket).
+            if (compStatus == ReachableComponentSolver.Status.BUILDING
+                    && !reachableComponent.reachesAny(approaches)) {
+                if (!ores.isEmpty()) {
+                    oreCandidates.addFirst(pos);
+                    break;
+                }
+                oreCandidates.addFirst(pos);
+                return true;
+            }
+            var compVerdict = reachableComponent.classify(approaches);
+            var reachVerdict = compVerdict == LocalReachabilityFilter.Verdict.OPEN_DELEGATE_BARITONE
+                    ? LocalReachabilityFilter.classify(client, player, approaches, client.player.isInWater(),
+                            cell -> ExecutionBounds.contains(world.recordedHome(), cell),
+                            protection::isProtectedForTravel)
+                    : compVerdict;
+            // Filter ONLY targets proven sealed in their own closed pocket or outside a proven
+            // closed player component (with fail-open on unloaded/parkour/unsupported boundaries).
             if (reachVerdict == LocalReachabilityFilter.Verdict.PROVEN_SEALED_TARGET_POCKET) {
                 if (!isOre(source) || !veinHints.contains(pos)) defer(pos, tick, false);
                 if (diag != null && diag.size() < 5) diag.add(new CandidateEval(pos.toShortString(), costCache.get(pos), reachVerdict.name()));
