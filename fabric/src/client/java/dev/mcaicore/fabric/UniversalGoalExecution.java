@@ -1728,17 +1728,37 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
                 double penalty = home != null && horizontalDistanceSq(home, mid) > 68L * 68L ? 4096.0 : 0.0;
                 double cost;
                 if (surfaceSurvey && woodFrontier == null) {
-                    int targetSurfaceY = client.level.getHeight(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES,
+                    // Average 5 surface samples in the target chunk so a single low notch
+                    // does not mask a surrounding cliff plateau.
+                    int sumY = client.level.getHeight(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES,
                             mid.getX(), mid.getZ());
-                    int midX = (player.getX() + mid.getX()) >> 1;
-                    int midZ = (player.getZ() + mid.getZ()) >> 1;
-                    int midSurfaceY = client.level.getChunkSource().hasChunk(
-                            SectionPos.blockToSectionCoord(midX), SectionPos.blockToSectionCoord(midZ))
-                            ? client.level.getHeight(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, midX, midZ)
-                            : targetSurfaceY;
+                    for (int ox : new int[]{-4, 4}) {
+                        for (int oz : new int[]{-4, 4}) {
+                            sumY += client.level.getHeight(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES,
+                                    mid.getX() + ox, mid.getZ() + oz);
+                        }
+                    }
+                    int targetSurfaceY = Math.round(sumY / 5.0f);
+                    // Sample 3 points (1/4, 1/2, 3/4) along the line to detect intervening ridges or canyons.
+                    int worstMidY = targetSurfaceY;
+                    int worstBarrier = -1;
+                    int high = Math.max(player.getY(), targetSurfaceY);
+                    int low = Math.min(player.getY(), targetSurfaceY);
+                    for (int k = 1; k <= 3; k++) {
+                        int sx = player.getX() + (mid.getX() - player.getX()) * k / 4;
+                        int sz = player.getZ() + (mid.getZ() - player.getZ()) * k / 4;
+                        if (!client.level.getChunkSource().hasChunk(
+                                SectionPos.blockToSectionCoord(sx), SectionPos.blockToSectionCoord(sz))) continue;
+                        int sy = client.level.getHeight(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, sx, sz);
+                        int barrier = Math.max(0, Math.max(sy - high, low - sy));
+                        if (barrier > worstBarrier) {
+                            worstBarrier = barrier;
+                            worstMidY = sy;
+                        }
+                    }
                     int crossed = SurfaceWalk.crossedExploredChunks(current, chunk, exploredChunks);
                     int neighbors = SurfaceWalk.exploredCardinalNeighbors(chunk, exploredChunks);
-                    cost = surfaceWalk.cost(player, mid, targetSurfaceY, midSurfaceY, crossed, neighbors);
+                    cost = surfaceWalk.cost(player, mid, targetSurfaceY, worstMidY, crossed, neighbors);
                 } else {
                     cost = frontierCost(player, mid, underground ? null : woodFrontier);
                 }

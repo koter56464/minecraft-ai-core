@@ -89,7 +89,7 @@ final class SurfaceWalk {
         double priorPenalty = Double.isFinite(nearestPriorSq)
                 ? 1.2 * Math.max(0, 28 - Math.sqrt(nearestPriorSq)) : 0;
         double shortPenalty = 2.0 * Math.max(0, 14 - distance);
-        double stridePenalty = 0.7 * Math.abs(distance - 20) + 0.8 * Math.max(0, distance - 26);
+        double stridePenalty = 0.7 * Math.abs(distance - 20) + 1.4 * Math.max(0, distance - 24);
         double heading = (dx * forwardX + dz * forwardZ) / Math.max(1, distance);
         double headingPenalty = 10 * (1 - heading) + 14 * Math.max(0, -heading);
         int feetY = feet.getY();
@@ -97,7 +97,7 @@ final class SurfaceWalk {
         int ridgeBarrier = Math.max(0, Math.max(
                 midSurfaceY - Math.max(feetY, targetSurfaceY),
                 Math.min(feetY, targetSurfaceY) - midSurfaceY));
-        double terrainPenalty = 0.8 * Math.max(0, verticalDelta - 4)
+        double terrainPenalty = 1.0 * Math.max(0, verticalDelta - 4)
                 + 1.5 * Math.max(0, ridgeBarrier - 3);
         double crossingPenalty = 14.0 * Math.max(0, crossedExplored)
                 + 6.0 * Math.max(0, exploredNeighbors - 2);
@@ -145,7 +145,8 @@ final class SurfaceWalk {
     // Abort an exploration leg that wraps far around a cliff/valley barrier
     // without closing on the survey chunk. Never applies to resource/pickup/HOME legs.
     static boolean excessiveSurveyDetour(double traveledXZ, double initialGoalDist, double remainingDist) {
-        return remainingDist > 10.0 && traveledXZ > Math.max(56.0, 2.4 * initialGoalDist);
+        double limit = Math.min(72.0, Math.max(48.0, 1.9 * initialGoalDist));
+        return remainingDist > 10.0 && traveledXZ > limit;
     }
 
     // Offer a second exact, dry stop in the same survey chunk. A step

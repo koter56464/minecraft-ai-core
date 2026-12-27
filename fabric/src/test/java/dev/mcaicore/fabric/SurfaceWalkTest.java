@@ -139,9 +139,11 @@ final class SurfaceWalkTest {
         assertFalse(SurfaceWalk.isSurfaceGoal(true, 76, 100));
         assertTrue(SurfaceWalk.isSurfaceGoal(true, 96, 100));
         assertTrue(SurfaceWalk.isSurfaceGoal(false, 76, 100));
-        // Excessive detour threshold triggers only when both travel > max(56, 2.4*init) and remaining > 10.
-        assertTrue(SurfaceWalk.excessiveSurveyDetour(66.0, 27.0, 18.0));
-        assertFalse(SurfaceWalk.excessiveSurveyDetour(48.0, 27.0, 18.0));
-        assertFalse(SurfaceWalk.excessiveSurveyDetour(70.0, 27.0, 8.0));
+        // Excessive detour threshold triggers only when both travel > min(72, max(48, 1.9*init)) and remaining > 10.
+        assertTrue(SurfaceWalk.excessiveSurveyDetour(53.0, 27.0, 18.0));
+        assertTrue(SurfaceWalk.excessiveSurveyDetour(74.0, 43.0, 18.0));
+        assertFalse(SurfaceWalk.excessiveSurveyDetour(47.8, 25.0, 18.0));
+        assertFalse(SurfaceWalk.excessiveSurveyDetour(52.6, 42.0, 18.0));
+        assertFalse(SurfaceWalk.excessiveSurveyDetour(74.0, 43.0, 8.0));
     }
 }
