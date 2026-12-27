@@ -78,6 +78,23 @@ final class PortableTableTest {
                 MOTION, body(CONTACT), level::contains, p -> !p.equals(STEP.east())));
     }
 
+    @Test void diagonalDescentAtTheHomeBoundaryBrakesBeforeTheTakePacket() {
+        var home = new BlockPos(4, 75, 9);
+        var start = new BlockPos(-50, 76, 86);
+        var pos = new Vec3(-50.2614, 76, 87.065);
+        var motion = new Vec3(-.1057, -.0784, .0374);
+        var table = new AABB(-50.245, 75, 87.515, -49.995, 75.25, 87.765);
+        var landing = new BlockPos(-51, 75, 87);
+        assertTrue(ExecutionBounds.contains(home, landing));
+        assertFalse(ExecutionBounds.contains(home, landing.west()));
+        assertTrue(UniversalGoalExecution.brakeAtHomeEdge(home, start, pos, motion, body(pos), table, landing::equals));
+        assertFalse(UniversalGoalExecution.brakeAtHomeEdge(home.west(), start, pos, motion, body(pos), table, landing::equals));
+        assertFalse(UniversalGoalExecution.brakeAtHomeEdge(home, start, pos, motion, body(pos), table, p -> false));
+        assertFalse(UniversalGoalExecution.brakeAtHomeEdge(home, start, pos, motion, body(pos), table.move(3,0,0), landing::equals));
+        assertFalse(UniversalGoalExecution.brakeAtHomeEdge(home, start, pos, motion.scale(.1), body(pos), table, landing::equals));
+        assertFalse(UniversalGoalExecution.brakeAtHomeEdge(home, start, pos, motion.scale(-1), body(pos), table, landing::equals));
+    }
+
     @Test void brakingWorksInEveryCardinalDirection() {
         for (var direction : net.minecraft.core.Direction.Plane.HORIZONTAL) {
             var landing = START.relative(direction).below();

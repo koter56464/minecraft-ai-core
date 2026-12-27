@@ -3,7 +3,7 @@ package dev.mcaicore.fabric;
 import net.fabricmc.fabric.api.client.gametest.v1.context.ClientGameTestContext;
 import net.minecraft.client.Minecraft;
 
-public final class DiamondRaceGameTest extends DiamondTrial {
+public class DiamondRaceGameTest extends DiamondTrial {
     private MinecraftAiCoreClient core;
     @Override String side() { return "core"; }
     @Override void start(ClientGameTestContext ctx) {

@@ -18,6 +18,7 @@ abstract class DiamondTrial implements FabricClientGameTest {
     abstract void start(ClientGameTestContext ctx);
     abstract boolean step(Minecraft c, int tick);
     abstract String side();
+    boolean toolsOnly() { return false; }
     private final boolean delivery = Boolean.getBoolean("mcaicore.duel.returnHome");
     private final int budget = delivery ? 24_000 : 18_000;
     protected BlockPos home;
@@ -65,6 +66,7 @@ abstract class DiamondTrial implements FabricClientGameTest {
                 if (t % 200 == 0) System.out.println("DUEL_PROGRESS t="+t+" pos="+p.blockPosition()+" hp="+p.getHealth()
                         +" food="+p.getFoodData().getFoodLevel()+" inv="+p.getInventory().getNonEquipmentItems().stream()
                         .filter(stack -> !stack.isEmpty()).toList());
+                if (toolsOnly() && p.getInventory().countItem(Items.STONE_PICKAXE) > 0) return true;
                 boolean carrying = p.getInventory().countItem(Items.DIAMOND)>0;
                 if (carrying && acquired[0] < 0) {
                     acquired[0] = t;
@@ -79,6 +81,12 @@ abstract class DiamondTrial implements FabricClientGameTest {
             }, budget+500);
             boolean pass = server.computeOnServer(s -> {
                 var p = s.getPlayerList().getPlayers().getFirst();
+                if (toolsOnly()) {
+                    int tools = p.getInventory().countItem(Items.STONE_PICKAXE);
+                    int crafted = p.getStats().getValue(Stats.ITEM_CRAFTED, Items.STONE_PICKAXE);
+                    System.out.println("TOOLS_END ticks="+n[0]+" alive="+p.isAlive()+" pickaxes="+tools+" crafted="+crafted);
+                    return p.isAlive() && tools > 0 && crafted > 0 && n[0] <= budget;
+                }
                 int mined = p.getStats().getValue(Stats.BLOCK_MINED, Blocks.DIAMOND_ORE)
                         + p.getStats().getValue(Stats.BLOCK_MINED, Blocks.DEEPSLATE_DIAMOND_ORE);
                 int count = p.getInventory().countItem(Items.DIAMOND);
@@ -91,6 +99,7 @@ abstract class DiamondTrial implements FabricClientGameTest {
                 return p.isAlive() && count>0 && mined>0 && n[0]<=budget
                         && (!delivery || (returned && acquired[0] >= 0 && acquired[0] < n[0]));
             });
+            if (!pass && toolsOnly()) throw new AssertionError("Server did not confirm crafted stone pickaxe");
             if (!pass) throw new AssertionError("Server did not confirm diamond objective, returnHome=" + delivery);
         } catch (java.io.IOException ex) {
             throw new java.io.UncheckedIOException(ex);

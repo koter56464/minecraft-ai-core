@@ -3906,6 +3906,25 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
                 || (clear.test(beyond.below()) && clear.test(beyond.below(2)));
     }
 
+    // A diagonal descent can have level runout outside the mission radius.
+    // Release as soon as inertia will clear the supporting lip. A take packet
+    // can arrive several ticks later, when there is no ground friction left.
+    static boolean brakeAtHomeEdge(BlockPos home, BlockPos start, Vec3 position, Vec3 velocity,
+                                   AABB body, AABB item, Predicate<BlockPos> dry) {
+        if (home == null || velocity.y > 0 || Math.abs(position.y - start.getY()) > .01) return false;
+        var landing = BlockPos.containing(position).below();
+        int dx = landing.getX() - start.getX(), dz = landing.getZ() - start.getZ();
+        if (Math.abs(dx) > 1 || Math.abs(dz) > 1 || !ExecutionBounds.contains(home, landing)
+                || Math.abs(item.minY - landing.getY()) > .01) return false;
+        AABB next = body.move(velocity.x, -1, velocity.z);
+        boolean exitsX = dx * velocity.x > 0 && !ExecutionBounds.contains(home, landing.offset(dx, 0, 0))
+                && next.minX >= landing.getX() && next.maxX <= landing.getX() + 1;
+        boolean exitsZ = dz * velocity.z > 0 && !ExecutionBounds.contains(home, landing.offset(0, 0, dz))
+                && next.minZ >= landing.getZ() && next.maxZ <= landing.getZ() + 1;
+        return (exitsX || exitsZ) && BlockPos.containing(next.getCenter()).equals(landing)
+                && C4FabricExecution.canTouch(next, item) && dry.test(landing);
+    }
+
     private boolean brakeAtTableStep() {
         var approach = tableApproach;
         var player = client.player;
@@ -3913,6 +3932,8 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
                 || nativeNav.activeLeg().legId() != approach.leg()
                 || !approach.drop().isAlive() || approach.drop().level() != client.level
                 || !approach.drop().getItem().is(Items.CRAFTING_TABLE)) return false;
+        if (brakeAtHomeEdge(world.recordedHome(), approach.start(), player.position(), player.getDeltaMovement(),
+                player.getBoundingBox(), approach.drop().getBoundingBox(), this::dryStep)) return true;
         return brakeAtTableStep(approach.start(), player.position(), player.getDeltaMovement(),
                 player.getBoundingBox(), approach.drop().getBoundingBox(),
                 this::dryStep, p -> clear(toPoint(p)));
