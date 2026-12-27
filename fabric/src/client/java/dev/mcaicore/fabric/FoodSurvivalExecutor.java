@@ -234,13 +234,18 @@ final class FoodSurvivalExecutor {
         if (client.player == null || client.level == null || world.recordedHome() == null) return false;
         currentTick = tick;
         boolean previous = localSupplyOnly;
+        var previousAnchor = startAnchor;
+        startAnchor = client.player.blockPosition().immutable();
         localSupplyOnly = true;
         try {
             boolean available = FoodPolicy.calculateFoodPotential(world.collectPlayerFoodCandidates(), world.inventorySnapshot()) >= target
                     || findBestFoodDrop() != null || findBestFoodMob() != null || scanFoodBlocks().any();
             log.info("MCAICORE departure_supply target={} available={} margin={}", target, available, supplyMargin());
             return available;
-        } finally { localSupplyOnly = previous; }
+        } finally {
+            localSupplyOnly = previous;
+            startAnchor = previousAnchor;
+        }
     }
     private int partialFloor = Integer.MAX_VALUE;
     void partialReserveFloor(int minimum) { partialFloor = minimum; }
@@ -805,9 +810,20 @@ final class FoodSurvivalExecutor {
                 + Math.clamp((int) food.getSaturationLevel(), 0, 4);
     }
 
+    // A sequence of individually short hunts must not move the search area
+    // away from the interrupted mining step. Use the lease start for the
+    // outer limit, even when the next animal is close to the previous one.
+    static boolean withinSupplyArea(BlockPos anchor, BlockPos pos, int margin) {
+        if (anchor == null) return false;
+        long dx = (long) pos.getX() - anchor.getX(), dz = (long) pos.getZ() - anchor.getZ();
+        long radius = localSupplyRadius(margin);
+        return dx * dx + dz * dz <= radius * radius;
+    }
+
     // Only opportunistic trips must fit the current out-and-back margin.
     private boolean affordableSupply(BlockPos pos) {
         if (!localSupplyOnly) return true;
+        if (!withinSupplyArea(startAnchor, pos, supplyMargin())) return false;
         BlockPos from = client.player.blockPosition();
         int effort = 2 * (Math.abs(pos.getX()-from.getX()) + Math.abs(pos.getZ()-from.getZ()))
                 + 5 * Math.abs(pos.getY()-from.getY());

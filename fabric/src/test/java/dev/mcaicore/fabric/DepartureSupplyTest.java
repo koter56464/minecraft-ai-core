@@ -27,6 +27,18 @@ final class DepartureSupplyTest {
         assertEquals(48, FoodSurvivalExecutor.localSupplyRadius(16));
     }
 
+    @Test void localHuntsCannotLeapfrogAwayFromTheInterruptedStep() {
+        var camp = new net.minecraft.core.BlockPos(48, 77, 38);
+        var first = new net.minecraft.core.BlockPos(7, 77, 54);
+        var next = new net.minecraft.core.BlockPos(-10, 75, 48);
+        assertTrue(FoodSurvivalExecutor.withinSupplyArea(camp, first, 16));
+        assertTrue(FoodSurvivalExecutor.withinSupplyArea(first, next, 16));
+        assertFalse(FoodSurvivalExecutor.withinSupplyArea(camp, next, 16));
+        assertFalse(FoodSurvivalExecutor.withinSupplyArea(camp, first, 2));
+        assertTrue(FoodSurvivalExecutor.withinSupplyArea(camp, camp.east(48), 16));
+        assertFalse(FoodSurvivalExecutor.withinSupplyArea(camp, camp.east(48).north(), 16));
+    }
+
     @Test void noSpeculativeExcursionsFromStationOrUnderground() {
         assertTrue(UniversalGoalExecution.canResupplyOnRoute(4, true, false));
         assertFalse(UniversalGoalExecution.canResupplyOnRoute(4, false, false));
