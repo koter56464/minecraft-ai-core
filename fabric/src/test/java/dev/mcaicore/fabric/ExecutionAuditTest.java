@@ -88,6 +88,15 @@ final class ExecutionAuditTest {
         assertTrue(WorkstationManager.considerVerifiedTable(1, true, false, true));
     }
 
+    @Test void firstWoodFarFromHomeDoesNotForceAWalkToADistantCliff() {
+        double camp = 20 * 20 + 40 * 40;
+        assertTrue(UniversalGoalExecution.allowFieldQuarry(41 * 41, camp, 57));
+        assertTrue(UniversalGoalExecution.allowFieldQuarry(Double.POSITIVE_INFINITY, camp, 8));
+        assertFalse(UniversalGoalExecution.allowFieldQuarry(20 * 20, camp, 57));
+        assertFalse(UniversalGoalExecution.allowFieldQuarry(41 * 41, camp, 7));
+        assertFalse(UniversalGoalExecution.allowFieldQuarry(41 * 41, 87 * 87, 57));
+    }
+
     @Test void limitedQuarryScanStartsLocallyAndStillCoversTheSameVolume() {
         var offsets = UniversalGoalExecution.orderedQuarryOffsets();
         assertEquals(317 * 8, offsets.size());

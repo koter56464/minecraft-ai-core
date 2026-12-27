@@ -2771,26 +2771,29 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
                             targetBlock = null;
                             if (startExcavation(step.gatherSource(), tick, null)) return StepTickResult.RUNNING;
                         }
-                        // For cobblestone near HOME, avoid marching 60-90 blocks to hazardous cliff overhangs:
-                        // if no safe flat exposed stone exists within 20 blocks, open a clean 2-4 step
-                        // local overburden staircase quarry right near HOME.
+                        // The first tree can be well outside the home area. Try a short
+                        // local cut before walking to a distant exposed cliff.
                         if (RecipeCatalog.COBBLESTONE.equals(step.outputItem()) && world.recordedHome() != null
-                                && !stoneQuarryMode && !quarryStalled(excavationLegs, lastQuarryPickupLeg)
-                                && (targetBlock == null
-                                    || horizontalDistanceSq(client.player.blockPosition(), targetBlock) > 20L * 20L)) {
+                                && !stoneQuarryMode && !quarryStalled(excavationLegs, lastQuarryPickupLeg)) {
+                            var feet = client.player.blockPosition();
                             double nearestDistSq = targetBlock == null ? Double.POSITIVE_INFINITY
-                                    : horizontalDistanceSq(client.player.blockPosition(), targetBlock);
-                            double homeDistSq = horizontalDistanceSq(client.player.blockPosition(), world.recordedHome());
+                                    : horizontalDistanceSq(feet, targetBlock);
+                            double homeDistSq = horizontalDistanceSq(feet, world.recordedHome());
                             if (ExpeditionLogisticsPolicy.shouldOpenLocalStoneQuarry(
-                                    step.outputItem(), nearestDistSq, homeDistSq)) {
+                                    step.outputItem(), nearestDistSq, homeDistSq)
+                                    || (client.player.onGround() && !client.player.isInWater()
+                                        && allowFieldQuarry(nearestDistSq, homeDistSq, totalUsablePickaxeCuts() - reservedTierCuts))) {
                                 boolean quarryReady = seedLocalStoneQuarryHints(step.gatherSource());
                                 if (quarryReady && veinHints.isEmpty() && quarryScanCursor < QuarryOffsets.ORDERED.size()) {
                                     return StepTickResult.RUNNING;
                                 }
                                 if (quarryReady && !veinHints.isEmpty()) {
                                     stoneQuarryMode = true;
-                                    targetBlock = null;
-                                    if (startExcavation(step.gatherSource(), tick, null)) return StepTickResult.RUNNING;
+                                    if (startExcavation(step.gatherSource(), tick, null)) {
+                                        targetBlock = null;
+                                        return StepTickResult.RUNNING;
+                                    }
+                                    stoneQuarryMode = false;
                                 }
                             }
 
@@ -4071,6 +4074,15 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         return routeTable(PickupTerrain.goals(client, drop), drop, tick);
     }
 
+    private static final int QUARRY_RADIUS = 10;
+
+    static boolean allowFieldQuarry(double nearestStoneSq, double homeSq, int spareCuts) {
+        // Fit the entire scan inside the envelope and keep the same tool
+        // reserve as the ore approach. Nearby exposed stone still wins.
+        int margin = ExecutionBounds.RADIUS - QUARRY_RADIUS;
+        return nearestStoneSq > 20 * 20 && homeSq <= margin * margin && spareCuts >= 8;
+    }
+
     // Geometry only. Keep the candidate cap independent of the scan origin
     // and avoid sorting loaded world state on the client thread.
     private static final class QuarryOffsets {
@@ -4079,9 +4091,9 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
 
     static List<BlockPos> orderedQuarryOffsets() {
         var offsets = new ArrayList<BlockPos>();
-        for (int dx = -10; dx <= 10; dx++) {
-            for (int dz = -10; dz <= 10; dz++) {
-                if (dx * dx + dz * dz > 100) continue;
+        for (int dx = -QUARRY_RADIUS; dx <= QUARRY_RADIUS; dx++) {
+            for (int dz = -QUARRY_RADIUS; dz <= QUARRY_RADIUS; dz++) {
+                if (dx * dx + dz * dz > QUARRY_RADIUS * QUARRY_RADIUS) continue;
                 for (int dy = -6; dy <= 1; dy++) offsets.add(new BlockPos(dx, dy, dz));
             }
         }
