@@ -73,4 +73,30 @@ final class SurfaceWalkTest {
         SurfaceWalk.addLandings(new BlockPos(6, 72, 19), new ChunkPos(0, 0), goals, p -> false);
         assertEquals(2, goals.size());
     }
+
+    @Test void perimeterTurnPrefersFreshLateralChunkOverParallelReversal() {
+        // Reproduces walkanti82dj L21->L22 geometry: walking East along z=-36..-40,
+        // hitting the home ring at (52, 127, -40) with prior stops at (20,-36) and (36,-36).
+        var walk = new SurfaceWalk();
+        walk.observe(new BlockPos(20, 128, -36), -90);
+        walk.observe(new BlockPos(36, 128, -36), -90);
+        var edge = new BlockPos(52, 127, -40);
+        walk.observe(edge, -90);
+        var freshSouth = new BlockPos(56, 127, -24);     // 89 deg right turn into unexplored East
+        var reverseParallel = new BlockPos(40, 127, -56); // 113 deg reversal parallel to prior trail
+        assertTrue(walk.cost(edge, freshSouth) < walk.cost(edge, reverseParallel),
+                "Fresh lateral turn must beat a >100 deg parallel reversal");
+    }
+
+    @Test void forestCanopyStaysOnSurfaceWhileCavesAndWaterStayOffSurface() {
+        // Under tree leaves: canSeeSky=false, but MOTION_BLOCKING_NO_LEAVES equals feetY.
+        assertTrue(SurfaceWalk.onSurface(false, false, false, 70, 70));
+        assertTrue(SurfaceWalk.onSurface(false, false, false, 68, 70));
+        // Open sky always counts as dry surface unless underground/in water.
+        assertTrue(SurfaceWalk.onSurface(false, false, true, 64, 70));
+        // Negative controls: real cave roof, underground ore mode, or in water.
+        assertFalse(SurfaceWalk.onSurface(false, false, false, 52, 70));
+        assertFalse(SurfaceWalk.onSurface(true, false, true, 70, 70));
+        assertFalse(SurfaceWalk.onSurface(false, true, true, 70, 70));
+    }
 }

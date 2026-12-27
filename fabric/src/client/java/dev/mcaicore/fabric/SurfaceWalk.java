@@ -48,19 +48,33 @@ final class SurfaceWalk {
         stops.add(feet.immutable());
     }
 
-    // A nearby chunk centre can be only a few blocks past the last stop.
-    // Prefer a new view about one chunk beyond the previous observations,
-    // with room for the four-block inset of the nearest actual waypoint.
+    // Treat forest canopy as surface travel (heightmap without leaves) while
+    // keeping underground caves and water out of surface frontier scoring.
+    static boolean onSurface(boolean underground, boolean inWater, boolean canSeeSky,
+                             int feetY, int openSurfaceY) {
+        return !underground && !inWater && (canSeeSky || feetY >= openSurfaceY - 2);
+    }
+
+    // Prefer continuing forward into terrain far from prior stops (excluding the
+    // current stop so a fresh lateral chunk is not double-penalized against a
+    // reversal), while avoiding short micro-hops across an adjacent chunk border.
     double cost(BlockPos feet, BlockPos center) {
         double dx = center.getX() - feet.getX(), dz = center.getZ() - feet.getZ();
         double distance = Math.hypot(dx, dz);
-        double nearestSq = distance * distance;
+        double nearestPriorSq = Double.POSITIVE_INFINITY;
         for (var stop : stops) {
+            double fx = stop.getX() - feet.getX(), fz = stop.getZ() - feet.getZ();
+            if (fx * fx + fz * fz < 16) continue;
             double x = center.getX() - stop.getX(), z = center.getZ() - stop.getZ();
-            nearestSq = Math.min(nearestSq, x*x + z*z);
+            nearestPriorSq = Math.min(nearestPriorSq, x * x + z * z);
         }
+        double priorPenalty = Double.isFinite(nearestPriorSq)
+                ? 1.5 * Math.max(0, 32 - Math.sqrt(nearestPriorSq)) : 0;
+        double shortPenalty = 2.0 * Math.max(0, 14 - distance);
+        double stridePenalty = 0.6 * Math.abs(distance - 22);
         double heading = (dx * forwardX + dz * forwardZ) / Math.max(1, distance);
-        return Math.abs(distance - 20) + 2 * Math.max(0, 20 - Math.sqrt(nearestSq)) + 10 * (1 - heading);
+        double headingPenalty = 10 * (1 - heading) + 14 * Math.max(0, -heading);
+        return stridePenalty + shortPenalty + priorPenalty + headingPenalty;
     }
 
     // Offer a second exact, dry stop in the same survey chunk. A step

@@ -1712,8 +1712,10 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
                         && client.level.getChunkSource().hasChunk(chunk.x(), chunk.z())) chunks.add(chunk);
             }
         }
-        boolean surfaceSurvey = !underground && client.player.onGround() && !client.player.isInWater()
-                && client.level.canSeeSky(player);
+        int openSurfaceY = client.level.getHeight(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES,
+                player.getX(), player.getZ());
+        boolean surfaceSurvey = SurfaceWalk.onSurface(underground, client.player.isInWater(),
+                client.level.canSeeSky(player), player.getY(), openSurfaceY);
         if (surfaceSurvey) surfaceWalk.observe(player, client.player.getYRot());
         chunks.sort(Comparator.comparingDouble(chunk -> {
             BlockPos mid = chunk.getMiddleBlockPosition(player.getY());
@@ -1722,14 +1724,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
                     : frontierCost(player, mid, underground ? null : woodFrontier);
             return cost + penalty;
         }));
-        if (surfaceSurvey && !chunks.isEmpty()) {
-            var velocity = client.player.getDeltaMovement();
-            if (surfaceWalk.brakeForTurn(tick, client.player.getX(), client.player.getZ(),
-                    velocity.x, velocity.z, chunks.getFirst().getMiddleBlockPosition(player.getY()))) {
-                return StepTickResult.RUNNING;
-            }
-        }
-        explorationAttempts++;
+        boolean attempted = false;
         for (ChunkPos chunk : chunks) {
             var goals = new ArrayList<Point>();
             BlockPos center = chunk.getMiddleBlockPosition(player.getY());
@@ -1747,8 +1742,10 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
                     for (int dy = underground ? -24 : -8; dy <= 8; dy++) addStandable(goals, column.offset(0, dy, 0));
                 }
             }
-            exploredChunks.add(chunk);
-            if (goals.isEmpty()) continue;
+            if (goals.isEmpty()) {
+                exploredChunks.add(chunk);
+                continue;
+            }
             if (surfaceSurvey) SurfaceWalk.addLandings(player, chunk, goals, p -> {
                 var cell = blockPos(p);
                 return ExecutionBounds.contains(home, cell) && isLoaded(cell)
@@ -1760,7 +1757,22 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
                     player.distSqr(blockPos(pt)) + 3.0 * Math.abs(pt.y() - player.getY())));
             var reach = LocalReachabilityFilter.classify(client, player, goals, client.player.isInWater(),
                     pos -> ExecutionBounds.contains(home, pos), protection::isProtectedForTravel);
-            if (reach == LocalReachabilityFilter.Verdict.PROVEN_SEALED_TARGET_POCKET) continue;
+            if (reach == LocalReachabilityFilter.Verdict.PROVEN_SEALED_TARGET_POCKET) {
+                exploredChunks.add(chunk);
+                continue;
+            }
+            if (surfaceSurvey && client.player.onGround()) {
+                var velocity = client.player.getDeltaMovement();
+                if (surfaceWalk.brakeForTurn(tick, client.player.getX(), client.player.getZ(),
+                        velocity.x, velocity.z, center)) {
+                    return StepTickResult.RUNNING;
+                }
+            }
+            exploredChunks.add(chunk);
+            if (!attempted) {
+                explorationAttempts++;
+                attempted = true;
+            }
             originAnchor = null;
             if (nativeNav.startLeg("GOAL_EXPLORE_CHUNK", goals, goals::contains,
                     tick, C4SegmentedRoute.PLANNING_TIMEOUT)) {
@@ -1769,6 +1781,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
             }
             if (nativeNav.fatalFailure() != null) break;
         }
+        if (!attempted) explorationAttempts++;
         return StepTickResult.failed(nativeNav.failureOr("NO_REACHABLE_EXPLORATION_FRONTIER"));
     }
 
