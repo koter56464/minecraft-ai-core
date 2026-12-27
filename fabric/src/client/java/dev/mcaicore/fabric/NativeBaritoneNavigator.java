@@ -267,7 +267,7 @@ final class NativeBaritoneNavigator {
     }
 
     boolean requestShore(long tick, boolean breathingAtSurface) {
-        if (breathingAtSurface) {
+        if (breathingAtSurface && swim.needsShoreCheck(tick)) {
             BlockPos shore = upcomingDryShore();
             if (shore != null && swim.canFinishCrossing(tick, shore.getX() + 0.5, shore.getZ() + 0.5)) {
                 return false;

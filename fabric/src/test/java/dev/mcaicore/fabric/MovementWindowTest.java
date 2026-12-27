@@ -32,15 +32,32 @@ final class MovementWindowTest {
 
     @Test void surfaceExtensionRequiresRecentProgressAndExpiresEvenOnAStraightPath() {
         var water = new WaterTransit();
-        for (int i = 0; i <= 220; i++) {
+        for (int i = 0; i <= 320; i++) {
             water.sample(i, true, i * .1, 0, 0);
-            assertEquals(i >= 140 && i < 220, water.canFinishCrossing(i));
+            assertEquals(i >= 140 && i < 320, water.needsShoreCheck(i));
         }
-        assertTrue(water.needsShore(220));
+        assertTrue(water.needsShore(320));
         water.clear();
         for (int i = 0; i <= 140; i++) water.sample(i, true, Math.min(115, i) * .1, 0, 0);
-        assertFalse(water.canFinishCrossing(140));
+        assertFalse(water.needsShoreCheck(140));
         assertTrue(water.needsShore(140));
+    }
+
+    @Test void fartherExitAfterReplanStillCreditsRealApproach() {
+        var water = new WaterTransit();
+        for (int tick = 0; tick <= 180; tick++) {
+            water.sample(tick, true, tick * .1, 144.5, .5);
+            if (tick >= 140) assertTrue(water.canFinishCrossing(tick, tick < 150 ? 18.5 : 24.5, .5));
+        }
+    }
+
+    @Test void nearerReplacementBehindPlayerDoesNotBuyMoreTime() {
+        var water = new WaterTransit();
+        for (int tick = 0; tick <= 140; tick++) water.sample(tick, true, tick * .1, 144.5, .5);
+        assertTrue(water.canFinishCrossing(140, 24.5, .5));
+        water.sample(141, true, 14.1, 144.5, .5);
+        assertFalse(water.canFinishCrossing(141, 10.5, .5));
+        assertTrue(water.needsShore(141));
     }
 
     @Test void longSwimSeeksShoreEvenWithoutLoopButNewEpochDoesNotInheritIt() {

@@ -16,7 +16,7 @@ final class WaterTransit {
     private boolean hasPrevAnchor;
     private double lastX, lastZ;
     private long anchored;
-    private double bestShoreDist = Double.POSITIVE_INFINITY;
+    private double progressX, progressZ, trackedShoreX, trackedShoreZ;
     private long shoreProgressTick = -1;
 
     void clear() {
@@ -24,7 +24,6 @@ final class WaterTransit {
         loop = false;
         retry = 0;
         hasPrevAnchor = false;
-        bestShoreDist = Double.POSITIVE_INFINITY;
         shoreProgressTick = -1;
         path.clear();
     }
@@ -53,11 +52,11 @@ final class WaterTransit {
 
     boolean looped() { return loop; }
 
-    // Give an owned surface route at most four more seconds to finish.
-    // Require recent movement, even before the normal 45-tick stall limit.
-    boolean canFinishCrossing(long tick) {
+    // Avoid walking the executor path until a shore extension can actually apply.
+    boolean needsShoreCheck(long tick) {
         return entered >= 0 && last == tick && !loop && retry == 0
-                && tick - entered >= 140 && tick - entered < 220 && tick - anchored < 20;
+                && tick - entered >= 140 && tick - entered < MAX_SHORE_CROSSING_TICKS
+                && tick - anchored < 20;
     }
 
     /**
@@ -67,25 +66,22 @@ final class WaterTransit {
      * parallel wall-sliding, stalls, loops, or unbounded ocean swims.
      */
     boolean canFinishCrossing(long tick, double shoreX, double shoreZ) {
-        if (entered < 0 || last != tick || loop || retry != 0
-                || tick - entered < 140 || tick - entered >= MAX_SHORE_CROSSING_TICKS
-                || tick - anchored >= 20) {
-            return false;
-        }
+        if (!needsShoreCheck(tick)) return false;
         double dist = Math.hypot(shoreX - lastX, shoreZ - lastZ);
         if (!Double.isFinite(dist) || dist > MAX_REMAINING_SHORE_DIST) return false;
-        if (shoreProgressTick < entered) {
-            // Require that movement since the previous 1-block anchor actually closed on shore
-            // (rejects wall-sliding parallel to shore immediately at t=140 without waiting 25t).
-            if (!hasPrevAnchor) return false;
-            double prevDist = Math.hypot(shoreX - prevAnchorX, shoreZ - prevAnchorZ);
-            if (prevDist - dist < 0.25) return false;
-            bestShoreDist = dist;
-            shoreProgressTick = tick;
-            return true;
+        boolean first = shoreProgressTick < entered;
+        if (first || shoreX != trackedShoreX || shoreZ != trackedShoreZ) {
+            // A replan can move the exit closer even when we are swimming away from it.
+            if (!hasPrevAnchor || Math.hypot(shoreX - prevAnchorX, shoreZ - prevAnchorZ) - dist < 0.25)
+                return false;
+            trackedShoreX = shoreX;
+            trackedShoreZ = shoreZ;
         }
-        if (dist + 0.5 <= bestShoreDist) {
-            bestShoreDist = dist;
+        // Compare both positions against the same exit. Changing targets alone must
+        // neither earn progress nor penalize a longer but productive approach.
+        if (first || Math.hypot(shoreX - progressX, shoreZ - progressZ) - dist >= 0.5) {
+            progressX = lastX;
+            progressZ = lastZ;
             shoreProgressTick = tick;
         }
         return tick - shoreProgressTick < SHORE_PROGRESS_WINDOW;
@@ -99,7 +95,6 @@ final class WaterTransit {
 
     void handled() {
         loop = false;
-        bestShoreDist = Double.POSITIVE_INFINITY;
         shoreProgressTick = -1;
         path.clear();
     }

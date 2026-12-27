@@ -14,11 +14,17 @@ public final class WideCrossingGameTest implements FabricClientGameTest {
     @Override public void runTest(ClientGameTestContext ctx) {
         String scene = System.getProperty("mcaicore.water.scene", "inland20");
         int[] wet = {0};
+        int[] contact = {0}, longestContact = {0};
         int[] minAir = {300};
         double[] maxAbsZ = {0.0};
 
         WalkReturnGameTest.run(ctx, 461549679033722408L, "0,145,0,-90", player -> {
             minAir[0] = Math.min(minAir[0], player.getAirSupply());
+            if (player.isInWater() && player.horizontalCollision) {
+                longestContact[0] = Math.max(longestContact[0], ++contact[0]);
+            } else {
+                contact[0] = 0;
+            }
             if (player.isInWater()) {
                 wet[0]++;
                 maxAbsZ[0] = Math.max(maxAbsZ[0], Math.abs(player.getZ() - 0.5));
@@ -46,6 +52,15 @@ public final class WideCrossingGameTest implements FabricClientGameTest {
                     command.accept("fill 25 147 -8 30 147 8 stone");
                     command.accept("setblock 27 148 0 oak_log");
                 }
+                case "pocket" -> {
+                    // Only one off-axis exit between two protruding walls. After the
+                    // landing there is a second step with room to stand on the first.
+                    command.accept("fill 3 142 -8 22 144 8 water");
+                    command.accept("fill 21 142 -8 23 147 1 stone");
+                    command.accept("fill 21 142 3 23 147 8 stone");
+                    command.accept("fill 25 145 -8 38 145 8 stone");
+                    command.accept("setblock 29 146 2 oak_log");
+                }
                 case "wide26" -> {
                     // 26-block open river x=3..28, dry bank at x=29, oak log at x=32.
                     command.accept("fill 3 142 -8 28 144 8 water");
@@ -56,9 +71,13 @@ public final class WideCrossingGameTest implements FabricClientGameTest {
         });
 
         System.out.println("WIDE_CROSSING_METRICS scene=" + scene
+                + " maxWetContact=" + longestContact[0]
                 + " wet=" + wet[0]
                 + " minAir=" + minAir[0]
                 + " maxAbsZ=" + String.format(java.util.Locale.ROOT, "%.2f", maxAbsZ[0]));
+        if ("pocket".equals(scene) && (wet[0] == 0 || longestContact[0] >= 20)) {
+            throw new AssertionError("Expected pocket crossing without a sustained wall contact");
+        }
         if (maxAbsZ[0] > 4.0) {
             throw new AssertionError("Premature WATER_EXIT detour in scene=" + scene + " maxAbsZ=" + maxAbsZ[0]);
         }
