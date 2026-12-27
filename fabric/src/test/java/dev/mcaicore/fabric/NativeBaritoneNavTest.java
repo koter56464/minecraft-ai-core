@@ -689,6 +689,17 @@ final class NativeBaritoneNavTest {
         long protectionRevision;
         final Set<BlockPos> unloadedBlocks = new HashSet<>();
         final Set<Point> nonStandable = new HashSet<>();
+        final Set<BlockPos> waterSurface = new HashSet<>();
+        final Set<BlockPos> openWaterSurface = new HashSet<>();
+        final Set<BlockPos> lowWaterCeiling = new HashSet<>();
+        final AtomicInteger waterCeilingQueries = new AtomicInteger();
+
+        @Override public boolean isWaterSurface(BlockPos pos) { return waterSurface.contains(pos); }
+        @Override public boolean isOpenWaterSurface(BlockPos pos) { return openWaterSurface.contains(pos); }
+        @Override public boolean hasLowWaterCeiling(BlockPos pos) {
+            waterCeilingQueries.incrementAndGet();
+            return lowWaterCeiling.contains(pos);
+        }
 
         void addProtectedBlock(BlockPos pos) {
             if (protectedBlocks.add(pos)) protectionRevision++;
@@ -1532,5 +1543,77 @@ final class NativeBaritoneNavTest {
                 p -> p.equals(underTree) && liveLosVerified.get(), 10, 120));
         assertEquals(NativeBaritoneNavigator.Result.MOVING, nav.tick(11)); // settle tick 1
         assertEquals(NativeBaritoneNavigator.Result.REACHED, nav.tick(12)); // settle tick 2
+    }
+
+    @Test
+    void sealedOverhangBarrierMemoryShortCircuitsExpiresAndClearsOnEpochChange() {
+        var env = new FakeBaritoneEnv();
+        var port = new FabricBaritonePort(null, env.baritone, new BaritoneSettingsScope(new FakeSettings()), () -> true);
+        var world = new FakeWorldAccess();
+        // Sealed chamber: dry x=0..1, z=-1..1 at y=64; surrounded by protected/non-standable walls at x=-1, z=+-2,
+        // and low-ceiling water at x=2, y=64 (ceiling y=66). Goal sits beyond at (5,64,0).
+        world.travelRadius = 10;
+        BlockPos start = new BlockPos(0, 64, 0);
+        BlockPos bad = new BlockPos(2, 64, 0);
+        BlockPos farGoal = new BlockPos(5, 64, 0);
+        for (int y = 60; y <= 68; y++) {
+            for (int z = -2; z <= 2; z++) {
+                world.addProtectedBlock(new BlockPos(-1, y, z));
+                world.nonStandable.add(new Point(-1, y, z));
+                world.nonStandable.add(new Point(2, y, z));
+            }
+            for (int x = -1; x <= 2; x++) {
+                world.addProtectedBlock(new BlockPos(x, y, -2));
+                world.addProtectedBlock(new BlockPos(x, y, 2));
+                world.nonStandable.add(new Point(x, y, -2));
+                world.nonStandable.add(new Point(x, y, 2));
+            }
+            for (int x = 0; x <= 1; x++) {
+                for (int z = -1; z <= 1; z++) {
+                    if (y != 64) world.nonStandable.add(new Point(x, y, z));
+                }
+            }
+        }
+        for (int z = -2; z <= 2; z++) {
+            world.waterSurface.add(new BlockPos(2, 64, z));
+            world.lowWaterCeiling.add(new BlockPos(2, 66, z));
+        }
+
+        var token = new AtomicReference<>(new CoreEngine.Token(UUID.randomUUID(), 1L));
+        var nav = new NativeBaritoneNavigator(port, world, token::get, () -> { }, NOPLogger.NOP_LOGGER);
+        assertTrue(nav.startLeg("GOAL_ORE_APPROACH", List.of(new Point(5, 64, 0)),
+                new Point(5, 64, 0)::equals, 1, 120));
+        env.pathing = true;
+        env.currentPath = FakeBaritoneEnv.pathFor(env.goal, start, new BlockPos(1, 64, 0), bad, farGoal);
+        assertEquals(NativeBaritoneNavigator.Result.FAILED, nav.tick(2));
+        assertEquals("WATER_OVERHANG_BLOCKED", nav.lastFailure());
+        assertTrue(nav.hasSealedOverhangBarrier(bad, 2));
+        assertEquals(1, nav.sealedOverhangBarrierCount(2));
+
+        // Second leg crossing the same sealed barrier (different goal) short-circuits
+        // before running WaterOverhangBypass.plan Dijkstra.
+        int queriesAfterFirst = world.waterCeilingQueries.get();
+        Point otherGoal = new Point(5, 64, 1);
+        assertTrue(nav.startLeg("GOAL_ORE_APPROACH", List.of(otherGoal), otherGoal::equals, 10, 120));
+        env.pathing = true;
+        env.currentPath = FakeBaritoneEnv.pathFor(env.goal, start, new BlockPos(1, 64, 0), bad, new BlockPos(5, 64, 1));
+        assertEquals(NativeBaritoneNavigator.Result.FAILED, nav.tick(11));
+        assertEquals("WATER_OVERHANG_BLOCKED", nav.lastFailure());
+        int queriesOnCached = world.waterCeilingQueries.get() - queriesAfterFirst;
+        assertTrue(queriesOnCached <= 8, "Expected cached barrier short-circuit, got " + queriesOnCached + " queries");
+
+        // Expires after 300 ticks.
+        assertFalse(nav.hasSealedOverhangBarrier(bad, 303));
+        assertEquals(0, nav.sealedOverhangBarrierCount(303));
+
+        // Epoch change clears recorded barriers immediately (wait past loopTargets TTL at tick 311).
+        assertTrue(nav.startLeg("GOAL_ORE_APPROACH", List.of(otherGoal), otherGoal::equals, 312, 120));
+        env.pathing = true;
+        env.currentPath = FakeBaritoneEnv.pathFor(env.goal, start, new BlockPos(1, 64, 0), bad, new BlockPos(5, 64, 1));
+        assertEquals(NativeBaritoneNavigator.Result.FAILED, nav.tick(313));
+        assertTrue(nav.hasSealedOverhangBarrier(bad, 313));
+        nav.observeWater(2L, 314);
+        assertFalse(nav.hasSealedOverhangBarrier(bad, 314));
+        assertEquals(0, nav.sealedOverhangBarrierCount(314));
     }
 }

@@ -110,6 +110,15 @@ final class NativeBaritoneNavigator {
     private final MovementWindow movement = new MovementWindow();
     private final WaterTransit swim = new WaterTransit();
     private final java.util.Map<Point, Long> loopTargets = new java.util.HashMap<>();
+    private static final int MAX_SEALED_BARRIERS = 64;
+    private static final long SEALED_BARRIER_TTL = 300L;
+    private final java.util.LinkedHashMap<BlockPos, Long> sealedOverhangBarriers =
+            new java.util.LinkedHashMap<>(16, 0.75f, true) {
+                @Override
+                protected boolean removeEldestEntry(java.util.Map.Entry<BlockPos, Long> eldest) {
+                    return size() > MAX_SEALED_BARRIERS;
+                }
+            };
     private long movementEpoch = Long.MIN_VALUE;
     private List<Point> activeGoalPoints = List.of();
     private Predicate<Point> activeTarget;
@@ -157,6 +166,7 @@ final class NativeBaritoneNavigator {
             movementEpoch = epoch;
             recordProgress();
             loopTargets.clear();
+            sealedOverhangBarriers.clear();
         }
         var p = world.player();
         if (p != null) swim.sample(tick, world.isPlayerInWater(), p.x(), p.y(), p.z());
@@ -228,6 +238,29 @@ final class NativeBaritoneNavigator {
                 loopTargets.put(point, tick + 300);
             }
         }
+    }
+
+    private void recordSealedOverhangBarrier(BlockPos pos, long tick) {
+        if (pos == null) return;
+        BlockPos key = new BlockPos(pos.getX(), pos.getY(), pos.getZ());
+        sealedOverhangBarriers.put(key, tick + SEALED_BARRIER_TTL);
+    }
+
+    boolean hasSealedOverhangBarrier(BlockPos pos, long tick) {
+        if (pos == null) return false;
+        BlockPos key = new BlockPos(pos.getX(), pos.getY(), pos.getZ());
+        Long until = sealedOverhangBarriers.get(key);
+        if (until == null) return false;
+        if (tick >= until) {
+            sealedOverhangBarriers.remove(key);
+            return false;
+        }
+        return true;
+    }
+
+    int sealedOverhangBarrierCount(long tick) {
+        sealedOverhangBarriers.values().removeIf(until -> tick >= until);
+        return sealedOverhangBarriers.size();
     }
 
     private BlockPos upcomingDryShore() {
@@ -481,9 +514,11 @@ final class NativeBaritoneNavigator {
         if (movementEpoch != tok.controlEpoch()) {
             recordProgress();
             loopTargets.clear();
+            sealedOverhangBarriers.clear();
             movementEpoch = tok.controlEpoch();
         }
         loopTargets.values().removeIf(until -> tick >= until);
+        sealedOverhangBarriers.values().removeIf(until -> tick >= until);
         List<Goal> validGoals = new ArrayList<>();
         List<Point> validPoints = new ArrayList<>();
         boolean sawProtected = false;
@@ -942,6 +977,12 @@ final class NativeBaritoneNavigator {
                             activeLeg.purpose(), violation.firstBadPos());
                     return failSafe("WATER_OVERHANG_BLOCKED");
                 }
+                if (hasSealedOverhangBarrier(violation.firstBadPos(), tick)) {
+                    blockActiveGoalsForOverhang(tick, playerBlock);
+                    log.info("MCAICORE water_overhang_blocked purpose={} status=CACHED_SEALED pos={}",
+                            activeLeg.purpose(), violation.firstBadPos());
+                    return failSafe("WATER_OVERHANG_BLOCKED");
+                }
                 var plan = WaterOverhangBypass.plan(playerBlock, currentPathObj.positions(), violation,
                         activeGoalPoints, grid);
                 if (plan.status() == WaterOverhangBypass.Status.BYPASS_FOUND && !plan.waypoints().isEmpty()) {
@@ -957,6 +998,9 @@ final class NativeBaritoneNavigator {
                     return Result.MOVING;
                 } else if (plan.status() == WaterOverhangBypass.Status.SEALED
                         || playerBlock.distSqr(violation.firstBadPos()) <= 64) {
+                    if (plan.status() == WaterOverhangBypass.Status.SEALED) {
+                        recordSealedOverhangBarrier(violation.firstBadPos(), tick);
+                    }
                     blockActiveGoalsForOverhang(tick, playerBlock);
                     log.info("MCAICORE water_overhang_blocked purpose={} status={} pos={}",
                             activeLeg.purpose(), plan.status(), violation.firstBadPos());
