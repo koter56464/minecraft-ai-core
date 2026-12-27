@@ -128,6 +128,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
     private final Set<BlockPos> excavationVisited = new HashSet<>();
     private final ArrayDeque<BlockPos> excavationTrail = new ArrayDeque<>();
     private final Set<BlockPos> triedExcavationStarts = new HashSet<>();
+    private long scanStartedTick;
     private Set<net.minecraft.world.level.block.Block> oreFilter;
     private List<BlockPos> oreApproaches = List.of();
     private int approachSettleRetries;
@@ -4192,6 +4193,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
             // Keep evidence across slices of this scan only.
             rejectedBoundary = null;
             if (tick - stepStarted < 20 && !isLoaded(originAnchor)) return false;
+            scanStartedTick = tick;
             oreFilter = Set.copyOf(source.blockIds().stream()
                     .map(FabricBlockValidationPort::findBlock).filter(Objects::nonNull).toList());
             for (int x = SectionPos.blockToSectionCoord(originAnchor.getX() - searchRadius);
@@ -4210,12 +4212,18 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         long deadlineNs = scanSlice.deadline(tick, scanStartNs);
         if (deadlineNs <= scanStartNs) return false;
         int scanned = 0;
-        while (!oreChunks.isEmpty() && scanned < MAX_CHUNKS_PER_TICK) {
+        int checked = 0;
+        Predicate<BlockState> matches = state -> oreFilter.contains(state.getBlock());
+        while (!oreChunks.isEmpty() && scanned < MAX_CHUNKS_PER_TICK && checked++ < 64) {
             ChunkPos cp = oreChunks.removeFirst();
             var chunk = client.level.getChunkSource().getChunkNow(cp.x(), cp.z());
-            if (chunk == null) continue;
+            if (chunk == null || (source.isTreeLog()
+                    && !GatherScanSlice.mayContainLog(chunk.getSections(), matches))) {
+                if (System.nanoTime() >= deadlineNs) break;
+                continue;
+            }
             boolean ore = isOre(source);
-            chunk.findBlocks(state -> oreFilter.contains(state.getBlock()), (pos, state) -> {
+            chunk.findBlocks(matches, (pos, state) -> {
                 if (!withinHorizontalRadius(pos, searchRadius)) return;
                 if (ore) veinHints.add(pos.immutable());
                 if (hasDryExposure(pos)) oreCandidates.add(pos.immutable());
@@ -4225,7 +4233,8 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         }
         lastScanNs += scanSlice.record(scanStartNs, System.nanoTime());
         if (oreChunks.isEmpty()) {
-            log.info("MCAICORE autonomy_scan_exposed item={} candidates={}", source.itemId(), oreCandidates.size());
+            log.info("MCAICORE autonomy_scan_exposed item={} candidates={} ticks={}",
+                    source.itemId(), oreCandidates.size(), tick - scanStartedTick + 1);
         }
         return oreChunks.isEmpty();
     }

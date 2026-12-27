@@ -22,6 +22,15 @@ final class GatherScanSlice {
         return end - start;
     }
 
+    // Test the section palettes first. A positive result can be stale, so
+    // only the normal block scan may establish an actual candidate.
+    static boolean mayContainLog(net.minecraft.world.level.chunk.LevelChunkSection[] sections,
+                                 java.util.function.Predicate<net.minecraft.world.level.block.state.BlockState> matches) {
+        for (var section : sections)
+            if (!section.hasOnlyAir() && section.maybeHas(matches)) return true;
+        return false;
+    }
+
     // Same unit cube as the final miningHit check. Never reject a reachable face by centre distance.
     static boolean inRange(Vec3 eye, BlockPos cell, double range) {
         double x = eye.x - Math.clamp(eye.x, cell.getX(), cell.getX() + 1);
