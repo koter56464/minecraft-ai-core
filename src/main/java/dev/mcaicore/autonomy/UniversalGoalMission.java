@@ -82,6 +82,7 @@ public final class UniversalGoalMission {
         default void beginMission() { }
         default boolean supplyRequested() { return false; }
         default StepTickResult prepareSupply(long tick) { return StepTickResult.failed("SUPPLY_UNAVAILABLE"); }
+        default boolean needsFinalization(String target) { return false; }
         default StepTickResult finalizeEquipment(String target, long tick) { return StepTickResult.COMPLETED; }
         default void prepareDeparture(PlanStep step, int radius, long tick) { }
         default boolean packingForDeparture() { return false; }
@@ -143,10 +144,12 @@ public final class UniversalGoalMission {
         return active() && !stepStarted && !actuator.packingForDeparture() ? departureReserve : 0;
     }
     private boolean homeInitialized;
+    private boolean finalizationInProgress;
     private boolean preparing;
     private UUID missionId;
     private int requiredOutput;
     private int correlatedOutput;
+    private boolean alreadyOwnedFinalization;
     private int stepStartCount;
     private int pendingTransfer;
     private long outputDeadline;
@@ -260,12 +263,45 @@ public final class UniversalGoalMission {
             return false;
         }
         if (plan.ok() && plan.steps().isEmpty()) {
+            boolean needsFin = actuator.needsFinalization(plan.targetItem());
+            if (!needsFin) {
+                targetItem = plan.targetItem();
+                targetCount = plan.targetCount();
+                steps = List.of();
+                stepIndex = 0;
+                alreadyOwnedFinalization = false;
+                phase = Phase.SUCCEEDED;
+                reason = "ALREADY_SATISFIED";
+                return true;
+            }
+            session = requestedSession;
             targetItem = plan.targetItem();
             targetCount = plan.targetCount();
+            searchRadius = clampedRadius;
+            failureChain.clear();
+            upcoming = null;
+            departureReserve = 0;
+            provisioningReturn = provisioningReturnUsed = false;
+            missionId = UUID.randomUUID();
+            alreadyOwnedFinalization = true;
+            requiredOutput = 0;
+            correlatedOutput = pendingTransfer = 0;
+            pendingReplan = null;
+            outputDeadline = -1;
+            if (!acquireLease(snapshot)) return false;
+            Flight.plan("ResourceDependencyPlanner", "target", normalized, "count", targetCount,
+                    "steps", 0, "resolved", true, "finalizingExisting", true);
+            actuator.beginMission();
             steps = List.of();
             stepIndex = 0;
-            phase = Phase.SUCCEEDED;
-            reason = "ALREADY_SATISFIED";
+            replans = 0;
+            stepStarted = false;
+            reason = "FINALIZING_EXISTING_ITEM";
+            homeInitialized = false;
+            finalizationInProgress = false;
+            preparing = false;
+            planningAfterExploration = false;
+            phase = Phase.RETURNING_HOME;
             return true;
         }
 
@@ -277,6 +313,7 @@ public final class UniversalGoalMission {
         upcoming = null;
         departureReserve = 0;
         provisioningReturn = provisioningReturnUsed = false;
+        alreadyOwnedFinalization = false;
         missionId = UUID.randomUUID();
         requiredOutput = Math.max(1, targetCount - ownedTarget());
         correlatedOutput = pendingTransfer = 0;
@@ -292,6 +329,7 @@ public final class UniversalGoalMission {
         stepStarted = false;
         reason = null;
         homeInitialized = false;
+        finalizationInProgress = false;
         preparing = provision;
         planningAfterExploration = false;
         phase = plan.ok() ? Phase.EXECUTING : Phase.PLANNING;
@@ -316,8 +354,11 @@ public final class UniversalGoalMission {
 
     private CoreEngine.CommandResult tryAcquireLease(StatusSnapshot snapshot) {
         String nextTask = "goal-" + UUID.randomUUID();
-        var result = engine.startGoalLease(session, snapshot.controlEpoch(), nextTask,
-                targetItem, requiredOutput, searchRadius, missionId);
+        var result = alreadyOwnedFinalization
+                ? engine.startGoalFinalizationLease(session, snapshot.controlEpoch(), nextTask,
+                        targetItem, searchRadius, missionId)
+                : engine.startGoalLease(session, snapshot.controlEpoch(), nextTask,
+                        targetItem, requiredOutput, searchRadius, missionId);
         if (!result.accepted()) {
             return result;
         }
@@ -508,17 +549,22 @@ public final class UniversalGoalMission {
         }
 
         if (phase == Phase.RETURNING_HOME) {
-            StepTickResult arrival = actuator.returnHome(now);
+            StepTickResult arrival = finalizationInProgress ? StepTickResult.COMPLETED : actuator.returnHome(now);
             if (arrival.outcome() == StepOutcome.STEP_COMPLETED) {
                 if (!hasAcquisitionProof()) {
                     finish(Phase.FAILED, "TARGET_POSSESSION_WITHOUT_ACQUISITION_PROOF", TaskOutcome.PATH_FAILED);
-                } else if (ownedTarget() >= targetCount) {
+                } else if (finalizationInProgress || ownedTarget() >= targetCount) {
+                    finalizationInProgress = true;
                     StepTickResult equipment = actuator.finalizeEquipment(targetItem, now);
-                    if (equipment.outcome() == StepOutcome.STEP_COMPLETED)
+                    if (equipment.outcome() == StepOutcome.STEP_COMPLETED) {
+                        finalizationInProgress = false;
                         finish(Phase.SUCCEEDED, "GOAL_REACHED_AT_HOME", TaskOutcome.COMPLETED_CONFIRMED);
-                    else if (equipment.outcome() != StepOutcome.RUNNING)
+                    } else if (equipment.outcome() != StepOutcome.RUNNING) {
+                        finalizationInProgress = false;
                         finish(Phase.FAILED, equipment.detail(), TaskOutcome.PATH_FAILED);
+                    }
                 } else {
+                    finalizationInProgress = false;
                     finish(Phase.FAILED, "GOAL_ITEM_LOST_BEFORE_HOME", TaskOutcome.PATH_FAILED);
                 }
             } else if (arrival.outcome() != StepOutcome.RUNNING) {
@@ -722,8 +768,9 @@ public final class UniversalGoalMission {
     }
 
     private boolean hasAcquisitionProof() {
-        return strict() ? engine.verifiedGoalOutput(missionId) >= requiredOutput
-                : correlatedOutput >= requiredOutput;
+        return alreadyOwnedFinalization
+                || (strict() ? engine.verifiedGoalOutput(missionId) >= requiredOutput
+                : correlatedOutput >= requiredOutput);
     }
 
     private void correlate(int transferred, int after) {

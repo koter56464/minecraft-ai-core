@@ -199,6 +199,7 @@ public final class CoreEngine {
     private GoalProofs goalProofs;
     private UUID goalId;
     private int correlatedOutput;
+    private boolean goalFinalizationOnly;
     private DiagnosticSource leaseSource;
     private Token foodHandoff;
     private Token unsettled;
@@ -229,9 +230,22 @@ public final class CoreEngine {
         var result = startAutonomousLease(session, expectedEpoch, task, item, deficit, radius, DiagnosticSource.GOAL);
         if (result.accepted()) {
             goalId = mission;
+            goalFinalizationOnly = false;
             if (provenanceMode == ProvenanceMode.STRICT_INTEGRATED && goalProofs != null) {
                 goalProofs.bind(mission, currentToken(), item);
             }
+        }
+        return result;
+    }
+
+    /** Binds a lease strictly for enchanting/equipping an item already owned in inventory (0 credited output). */
+    public CommandResult startGoalFinalizationLease(String session, long expectedEpoch, String task,
+            String item, int radius, UUID mission) {
+        Objects.requireNonNull(mission);
+        var result = startAutonomousLease(session, expectedEpoch, task, item, 1, radius, DiagnosticSource.GOAL);
+        if (result.accepted()) {
+            goalId = mission;
+            goalFinalizationOnly = true;
         }
         return result;
     }
@@ -380,6 +394,7 @@ public final class CoreEngine {
         }
         leaseSource = source;
         goalId = null;
+        goalFinalizationOnly = false;
         correlatedOutput = 0;
         unsettled = null;
         String targetItemId = itemLease || blank(block.targetItemId()) ? targetBlockId : block.targetItemId();
@@ -745,9 +760,20 @@ public final class CoreEngine {
                     boolean completed = outcome == TaskOutcome.COMPLETED_CONFIRMED
                             || outcome == TaskOutcome.COMPLETED_UNCONFIRMED;
                     if (leaseSource == DiagnosticSource.GOAL) {
-                        delta = Math.min(task.count, verifiedGoalOutput(goalId));
+                        delta = goalFinalizationOnly ? 0 : Math.min(task.count, verifiedGoalOutput(goalId));
                         if (completed) {
-                            if (correlatedOutput < task.count || !"GOAL_REACHED_AT_HOME".equals(reason)
+                            if (goalFinalizationOnly) {
+                                if (!"GOAL_REACHED_AT_HOME".equals(reason) || leaseExpired(external)) {
+                                    terminal = TaskOutcome.COMPLETED_UNCONFIRMED;
+                                    terminalReason = "GOAL_FINALIZATION_UNCONFIRMED";
+                                } else if (provenanceMode == ProvenanceMode.HEURISTIC_MULTIPLAYER) {
+                                    terminal = TaskOutcome.COMPLETED_HEURISTIC;
+                                    lastProof = ProofLevel.HEURISTIC_CLIENT_CORRELATED;
+                                } else {
+                                    terminal = TaskOutcome.COMPLETED_CONFIRMED;
+                                    lastProof = ProofLevel.SERVER_VERIFIED;
+                                }
+                            } else if (correlatedOutput < task.count || !"GOAL_REACHED_AT_HOME".equals(reason)
                                     || leaseExpired(external)) {
                                 terminal = TaskOutcome.COMPLETED_UNCONFIRMED;
                                 terminalReason = "GOAL_OUTPUT_UNCONFIRMED";

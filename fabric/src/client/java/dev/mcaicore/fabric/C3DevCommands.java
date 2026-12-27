@@ -26,6 +26,7 @@ final class C3DevCommands {
     private record Request(Action action, String block, int count, int radius, int delay,
                            Long epoch, String taskId, String reason) { }
     record GoalRequest(String itemId, int count, int radius) { }
+    record KitRequest(String kitName, int minEnchantLevel, int radius) { }
     private record Pending(Request request, FabricClientCommandSource source, String sessionId, long due) { }
 
     private final Supplier<StatusSnapshot> snapshots;
@@ -36,6 +37,7 @@ final class C3DevCommands {
     private Pending immediate;
     private Runnable openGuiAction = () -> { };
     private BiFunction<GoalRequest, FabricClientCommandSource, String> goalHandler;
+    private BiFunction<KitRequest, FabricClientCommandSource, String> kitHandler;
     private Function<String, String> homeHandler;
     void setHomeHandler(Function<String, String> fn) { homeHandler = fn; }
     private Function<String, String> planHandler;
@@ -50,6 +52,10 @@ final class C3DevCommands {
 
     void setOpenGuiAction(Runnable openGuiAction) {
         this.openGuiAction = openGuiAction != null ? openGuiAction : () -> { };
+    }
+
+    void setKitHandler(BiFunction<KitRequest, FabricClientCommandSource, String> kitHandler) {
+        this.kitHandler = kitHandler;
     }
 
     void setAutonomyHandlers(BiFunction<GoalRequest, FabricClientCommandSource, String> goalHandler,
@@ -79,6 +85,9 @@ final class C3DevCommands {
             root.then(literal("goal")
                     .then(argument("args", StringArgumentType.greedyString()).executes(ctx ->
                             submitGoal(StringArgumentType.getString(ctx, "args"), ctx.getSource()))));
+            root.then(literal("kit")
+                    .then(argument("args", StringArgumentType.greedyString()).executes(ctx ->
+                            submitKit(StringArgumentType.getString(ctx, "args"), ctx.getSource()))));
             root.then(literal("plan")
                     .then(argument("args", StringArgumentType.greedyString()).executes(ctx ->
                             runInfoCommand(planHandler, StringArgumentType.getString(ctx, "args"), ctx.getSource()))));
@@ -252,6 +261,39 @@ final class C3DevCommands {
 
     private static String positionText(C3Diagnostics.Position position) {
         return position == null ? "position=NOT_VERIFIED" : position.toString();
+    }
+
+    private int submitKit(String rawArgs, FabricClientCommandSource source) {
+        if (kitHandler == null) {
+            source.sendError(Component.literal("MCAICORE kit handler unavailable"));
+            return 0;
+        }
+        try {
+            KitRequest req = parseKitArgs(rawArgs);
+            String result = kitHandler.apply(req, source);
+            if (result != null && !result.isBlank()) {
+                if (result.startsWith("ERROR:")) {
+                    source.sendError(Component.literal("MCAICORE " + result.substring("ERROR:".length()).strip()));
+                    return 0;
+                }
+                report(source, result);
+            }
+            return 1;
+        } catch (IllegalArgumentException ex) {
+            source.sendError(Component.literal("MCAICORE " + ex.getMessage()));
+            return 0;
+        }
+    }
+
+    static KitRequest parseKitArgs(String rawArgs) {
+        String[] parts = rawArgs == null || rawArgs.isBlank() ? new String[0] : rawArgs.strip().split("\\s+");
+        if (parts.length < 1 || parts.length > 3) {
+            throw new IllegalArgumentException("Usage: /mcaicore kit <diamond_armor|diamond_full> [minLevel] [radius]");
+        }
+        String kit = parts[0];
+        int level = parts.length >= 2 ? parsePositiveInt(parts[1], "minLevel", 0, 30) : 30;
+        int radius = parts.length >= 3 ? parsePositiveInt(parts[2], "radius", 8, 48) : 48;
+        return new KitRequest(kit, level, radius);
     }
 
     private int submitGoal(String rawArgs, FabricClientCommandSource source) {
