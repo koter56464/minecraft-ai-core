@@ -16,6 +16,7 @@ import dev.mcaicore.C4SegmentedRoute.Point;
 import dev.mcaicore.CoreEngine;
 import dev.mcaicore.autonomy.ActionCostModel;
 import dev.mcaicore.autonomy.ActionCostModel.FailureCooldownMap;
+import dev.mcaicore.autonomy.ApproachAttemptMemory;
 import dev.mcaicore.autonomy.DecisionDiagnostics;
 import dev.mcaicore.autonomy.DecisionDiagnostics.CandidateEval;
 import dev.mcaicore.autonomy.DecisionDiagnostics.CostBreakdown;
@@ -172,6 +173,8 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
     private BlockPos originCatchPos;
     private record Deferred(BlockPos from, long revision, boolean forbidden) {}
     private final java.util.LinkedHashMap<BlockPos, Deferred> deferred = new java.util.LinkedHashMap<>();
+    private final ApproachAttemptMemory approachMemory = new ApproachAttemptMemory();
+    private boolean awaitingFreshScanEvidence;
     private int failedGatherApproaches;
     private int failedLocalRoutes;
     private int unproductiveFrontiers;
@@ -544,6 +547,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
                 unproductiveFrontiers = 0;
                 failedLocalRoutes = 0;
                 switchingApproach = false;
+                awaitingFreshScanEvidence = false;
                 if (pickup.origin().equals(targetBlock) || targetBlock == null) pickupWaitUntil = 0;
                 pending.remove();
                 log.info("MCAICORE autonomy_pickup_observed item={} amount={} total={}",
@@ -704,6 +708,8 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         surfaceWalk.clear();
         explorationAttempts = 0;
         primaryStepFailure = null;
+        approachMemory.clear();
+        awaitingFreshScanEvidence = false;
     }
 
     @Override
@@ -2014,6 +2020,8 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         ranking = null;
         rankedHints = null;
         deferred.clear();
+        approachMemory.clear();
+        awaitingFreshScanEvidence = false;
         blockedSince = -1;
         progressHint = null;
         excavationProgress.reset();
@@ -2086,6 +2094,8 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
                 failedLocalRoutes = failedGatherApproaches = 0;
                 switchingApproach = singleTargetRoutes = false;
                 deferred.clear();
+                approachMemory.clear();
+                awaitingFreshScanEvidence = false;
                 oreFilter = null;
                 oreChunks.clear();
                 oreCandidates.clear();
@@ -2617,7 +2627,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
                         singleTargetBudget = oreApproaches.size();
                         oreCandidates.addAll(oreApproaches);
                     } else {
-                        defer(oreApproaches.getFirst(), tick, false);
+                        defer(oreApproaches.getFirst(), tick, false, dispatchedApproach);
                     }
                     if ("CALC_FAILED".equals(nativeNav.lastFailure())) {
                         failedApproachOrigin = client.player.blockPosition().immutable();
@@ -2695,6 +2705,24 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
                         }
                         boolean ore = isOre(step.gatherSource());
                         revisitDeferred(tick);
+                        if (awaitingFreshScanEvidence) {
+                            awaitingFreshScanEvidence = false;
+                            BlockPos here = client.player.blockPosition();
+                            ApproachAttemptMemory.Cell playerCell = toCell(here);
+                            boolean foundFreshCluster = false;
+                            for (BlockPos cand : oreCandidates) {
+                                if (deferred.containsKey(cand) || travelledFloors.contains(cand)
+                                        || !isLoaded(cand) || !matchesGatherBlock(cand, step.gatherSource())
+                                        || !hasDryExposure(cand)) continue;
+                                if (!ore && approachMemory.isNearFailedCluster(toCell(cand), playerCell, 4, 4)) continue;
+                                foundFreshCluster = true;
+                                break;
+                            }
+                            if (foundFreshCluster) {
+                                failedLocalRoutes = 0;
+                                switchingApproach = false;
+                            }
+                        }
                         if (ore && excavationLegs > 0 && drops.pendingDrops.isEmpty()
                                 && activeDescentPlan == null && routedDrop == null && tick >= pickupWaitUntil
                                 && totalUsablePickaxeCuts() < reservedTierCuts + 8) {
@@ -3235,12 +3263,43 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         return signature;
     }
 
+    private static ApproachAttemptMemory.Cell toCell(BlockPos pos) {
+        return new ApproachAttemptMemory.Cell(pos.getX(), pos.getY(), pos.getZ());
+    }
+
+    private static Set<ApproachAttemptMemory.Cell> toCells(List<Point> points) {
+        if (points == null || points.isEmpty()) return Set.of();
+        var set = new HashSet<ApproachAttemptMemory.Cell>(points.size() * 2);
+        for (Point p : points) {
+            if (p != null) set.add(new ApproachAttemptMemory.Cell(p.x(), p.y(), p.z()));
+        }
+        return set;
+    }
+
+    static double approxBlockTravel(BlockPos from, BlockPos to) {
+        double horiz = Math.hypot(to.getX() - from.getX(), to.getZ() - from.getZ());
+        int dy = to.getY() - from.getY();
+        double vert = dy > 0 ? dy * 6.5 : (-dy) * 3.5;
+        if (Math.abs(dy) > 3) vert += (Math.abs(dy) - 3) * 8.0;
+        return horiz / ActionCostModel.WALK_BLOCKS_PER_TICK + vert;
+    }
+
     private void defer(BlockPos pos, long tick, boolean forbidden) {
+        defer(pos, tick, forbidden, List.of());
+    }
+
+    private void defer(BlockPos pos, long tick, boolean forbidden, List<Point> triedStances) {
         if (gatherSource != null && gatherSource.isTreeLog()) rejectLog(pos, forbidden ? 400 : 60);
+        var from = client.player.blockPosition().immutable();
+        long rev = accessRevision(from, pos);
+        approachMemory.recordFailure(toCell(pos), toCell(from), rev, availableTools(),
+                forbidden, toCells(triedStances), tick);
         if (deferred.containsKey(pos)) return;
-        if (deferred.size() >= 64) deferred.pollFirstEntry();
-        var from = client.player.blockPosition();
-        deferred.put(pos, new Deferred(from, accessRevision(from,pos), forbidden));
+        if (deferred.size() >= 64) {
+            var evicted = deferred.pollFirstEntry();
+            if (evicted != null) approachMemory.remove(toCell(evicted.getKey()));
+        }
+        deferred.put(pos, new Deferred(from, rev, forbidden));
         if (!forbidden && !blockCooldowns.isOnCooldown(pos, tick)) blockCooldowns.recordFailure(pos, tick);
         Flight.plan("goal.defer","pos",pos,"reason",forbidden ? "PROTECTED" : "LOCAL_ROUTE",
                 "deferred",deferred.size(),"cooldowns",blockCooldowns.size());
@@ -3249,27 +3308,39 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
     private void revisitDeferred(long tick) {
         if (deferred.isEmpty() || tick % 8 != 0) return;
         int tools = availableTools();
-        boolean capabilityChanged = (tools & ~lastTools) != 0;
         lastTools = tools;
+        ApproachAttemptMemory.Cell playerCell = toCell(client.player.blockPosition());
         var it = deferred.entrySet().iterator();
         while (it.hasNext()) {
             var entry = it.next();
             var pos = entry.getKey();
             var old = entry.getValue();
             if (!isLoaded(pos)) continue;
-            if (!matchesGatherBlock(pos,gatherSource)) { it.remove(); continue; }
-            if (!permittedResource(pos)) continue;
-            boolean changed = capabilityChanged || old.forbidden() || old.revision() != accessRevision(old.from(),pos);
-            if (!changed && blockCooldowns.isOnCooldown(pos,tick)) continue;
-            if (changed) {
-                blockCooldowns.clearKey(pos);
+            if (!matchesGatherBlock(pos,gatherSource)) {
+                approachMemory.remove(toCell(pos));
+                it.remove();
+                continue;
+            }
+            boolean permitted = permittedResource(pos);
+            if (!permitted) continue;
+            long rev = old.forbidden() ? old.revision() : accessRevision(old.from(), pos);
+            if (!old.forbidden() && rev == Long.MIN_VALUE) continue;
+            var retry = approachMemory.evaluateRetry(toCell(pos), playerCell, rev, tools,
+                    true, Set.of(), tick);
+            if (retry == ApproachAttemptMemory.RetryReason.NONE) continue;
+            blockCooldowns.clearKey(pos);
+            boolean exposed = hasDryExposure(pos);
+            if (retry == ApproachAttemptMemory.RetryReason.GEOMETRY_CHANGED
+                    || retry == ApproachAttemptMemory.RetryReason.CAPABILITY_CHANGED
+                    || (retry == ApproachAttemptMemory.RetryReason.PERMISSION_CHANGED && exposed)) {
                 failedLocalRoutes = 0;
                 switchingApproach = false;
+                awaitingFreshScanEvidence = false;
                 excavationVisited.clear();
                 progressHint = null;
                 blockedSince = -1;
             }
-            if (hasDryExposure(pos) && !oreCandidates.contains(pos)) oreCandidates.add(pos);
+            if (exposed && !oreCandidates.contains(pos)) oreCandidates.add(pos);
             it.remove();
         }
     }
@@ -4158,8 +4229,12 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         oreFilter = null;
         oreChunks.clear();
         oreCandidates.clear();
-        failedLocalRoutes = 0;
-        switchingApproach = false;
+        if (switchingApproach) {
+            awaitingFreshScanEvidence = true;
+        } else {
+            failedLocalRoutes = 0;
+            switchingApproach = false;
+        }
         singleTargetRoutes = false;
         failedGatherApproaches = 0;
         return StepTickResult.RUNNING;
@@ -4397,16 +4472,21 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         }
         boolean protect = configSupplier.get().protectStructures();
         oreCandidates.removeIf(pos -> travelledFloors.contains(pos) || !isLoaded(pos)
-                || !matchesGatherBlock(pos, source) || !hasDryExposure(pos));
-        // Stage-1 expected-cost ranking: pre-sort by cheap geometric score and run full raycast cost
-        // only on the closest 32 candidates so large forests/caves never spike connectedTick > 1.5 ms.
+                || deferred.containsKey(pos) || !matchesGatherBlock(pos, source) || !hasDryExposure(pos));
+        // Stage-1 expected-cost ranking: always pre-sort by cheap tick-scale geometric score before
+        // running full raycast cost on the best 32 candidates so nearby surface targets are never
+        // starved behind distant underground chunk-order entries when <= 32 candidates exist.
         BlockPos returnAnchor = world.recordedHome();
         BlockPos danger = world.recentPursuer();
-        if (oreCandidates.size() > 32) {
+        boolean oreSource = isOre(source);
+        ApproachAttemptMemory.Cell playerCell = toCell(player);
+        if (oreCandidates.size() > 1) {
             oreCandidates.sort(Comparator.comparingDouble(pos -> {
                 if (blockCooldowns.isOnCooldown(pos, tick)) return 1_000_000.0 + player.distSqr(pos);
                 double waterPenalty = isWaterAdjacent(pos) ? 80.0 : 0.0;
-                return combinedTargetScore(Math.sqrt(player.distSqr(pos)) + waterPenalty, pos, returnAnchor)
+                double clusterPenalty = !oreSource && approachMemory.isNearFailedCluster(toCell(pos), playerCell, 4, 4)
+                        ? 2_500.0 : 0.0;
+                return combinedTargetScore(approxBlockTravel(player, pos) + waterPenalty + clusterPenalty, pos, returnAnchor)
                         + (crossesChase(player, pos, danger) ? 160 : 0);
             }));
         }
@@ -4428,8 +4508,9 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
             oreCandidates.subList(0, rankLimit).sort(Comparator.comparingDouble(pos -> {
                 if (blockCooldowns.isOnCooldown(pos, tick)) return 1_000_000.0 + player.distSqr(pos);
                 var cached = costCache.get(pos);
-                double base = cached != null ? cached.total() : Math.sqrt(player.distSqr(pos));
+                double base = cached != null ? cached.total() : approxBlockTravel(player, pos);
                 if (isWaterAdjacent(pos)) base += 80.0;
+                if (!oreSource && approachMemory.isNearFailedCluster(toCell(pos), playerCell, 4, 4)) base += 2_500.0;
                 return combinedTargetScore(base, pos, returnAnchor)
                         + (crossesChase(player, pos, danger) ? 160 : 0);
             }));
@@ -4455,6 +4536,11 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
                 continue;
             }
             if (deferred.containsKey(pos)) continue;
+            if (!oreSource && pos.distSqr(player) > 16L * 16L
+                    && approachMemory.isNearFailedCluster(toCell(pos), playerCell, 4, 4)) {
+                if (diag != null && diag.size() < 5) diag.add(new CandidateEval(pos.toShortString(), costCache.get(pos), "FAILED_CLUSTER_SIBLING"));
+                continue;
+            }
             if (!withinPickupEnvelope(pos)) continue;
             if (protection.inspectHarvestTarget(pos, protect).protectedCell()) {
                 defer(pos,tick,true);
@@ -4588,7 +4674,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
                 singleTargetBudget = ores.size();
                 oreCandidates.addAll(ores);
             } else {
-                defer(ores.getFirst(), tick, false);
+                defer(ores.getFirst(), tick, false, preferred.isEmpty() ? List.copyOf(goals) : preferred);
             }
         }
         return !oreCandidates.isEmpty();
