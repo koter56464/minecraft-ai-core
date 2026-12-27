@@ -27,6 +27,15 @@ final class DepartureSupplyTest {
         assertEquals(48, FoodSurvivalExecutor.localSupplyRadius(16));
     }
 
+    @Test void aDistantChickenCannotSupplyAnUnequippedMiner() {
+        var starter = java.util.Map.of("minecraft:oak_planks", 3, "minecraft:wooden_pickaxe", 1);
+        assertFalse(FoodSurvivalExecutor.usableChickenSupply(starter, () -> false));
+        assertTrue(FoodSurvivalExecutor.usableChickenSupply(starter, () -> true));
+        assertFalse(FoodSurvivalExecutor.usableChickenSupply(java.util.Map.of("minecraft:furnace", 1), () -> true));
+        assertTrue(FoodSurvivalExecutor.usableChickenSupply(
+                java.util.Map.of("minecraft:furnace", 1, "minecraft:coal", 1), () -> false));
+    }
+
     @Test void localHuntsCannotLeapfrogAwayFromTheInterruptedStep() {
         var camp = new net.minecraft.core.BlockPos(48, 77, 38);
         var first = new net.minecraft.core.BlockPos(7, 77, 54);

@@ -707,7 +707,7 @@ final class FoodSurvivalExecutor {
                     if (!e.isAlive() || e.isRemoved() || dropCooldowns.isOnCooldown(e.getUUID(), currentTick, e.getX(),e.getY(),e.getZ(),3.0)) return false;
                     if (!isLoaded(e.blockPosition()) || !withinFoodBounds(e.blockPosition())) return false;
                     String id = ClientCraftingExecutor.itemIdOf(e.getItem());
-                    return FOOD_DROP_ITEMS.contains(id);
+                    return FOOD_DROP_ITEMS.contains(id) && (!"minecraft:chicken".equals(id) || canUseChicken());
                 })
                 .stream()
                 .min(Comparator.<ItemEntity>comparingInt(e -> e.getUUID().equals(targetDropId) ? 0 : 1)
@@ -973,8 +973,23 @@ final class FoodSurvivalExecutor {
         return drop >= 2 || (drop > 0 && !client.level.canSeeSky(prey.blockPosition().above()));
     }
 
+    // Raw chicken contributes zero clean food. An optional stop should not
+    // send a miner after it until cooking is possible. Standalone and urgent
+    // food tasks retain their existing policy.
+    private boolean canUseChicken() {
+        if (!localSupplyOnly) return true;
+        var inventory = world.inventorySnapshot();
+        return usableChickenSupply(inventory, () -> findNearbyWorkstation(Blocks.FURNACE) != null);
+    }
+
+    static boolean usableChickenSupply(Map<String, Integer> inventory, java.util.function.BooleanSupplier nearbyFurnace) {
+        return findAvailableFuel(inventory) != null
+                && (inventory.getOrDefault(RecipeCatalog.FURNACE, 0) > 0 || nearbyFurnace.getAsBoolean());
+    }
+
     private boolean isValidPrey(LivingEntity prey, boolean protect) {
         return withinFoodBounds(prey.blockPosition()) && prey.isAlive() && !prey.isBaby()
+                && (!(prey instanceof Chicken) || canUseChicken())
                 && !entityCooldowns.isOnCooldown(prey.getUUID(), currentTick,
                         prey.getX(), prey.getY(), prey.getZ(), 3.0)
                 && isLoaded(prey.blockPosition()) && !exposedDescent(prey) && edibleMobCookedNutrition(prey) > 0
@@ -1008,10 +1023,15 @@ final class FoodSurvivalExecutor {
         LivingEntity bestWet = null;
         CostBreakdown bestWetCost = null;
         List<CandidateEval> diag = Flight.enabled() ? new ArrayList<>() : null;
+        Boolean usableChicken = null;
         for (LivingEntity prey : client.level.getEntitiesOfClass(LivingEntity.class, area,
                 entity -> entity.isAlive() && !entity.isBaby() && edibleMobCookedNutrition(entity) > 0)) {
             if (!withinFoodBounds(prey.blockPosition()) || !isLoaded(prey.blockPosition())
                     || exposedDescent(prey)) continue;
+            if (prey instanceof Chicken) {
+                if (usableChicken == null) usableChicken = canUseChicken();
+                if (!usableChicken) continue;
+            }
             if (entityCooldowns.isOnCooldown(prey.getUUID(), currentTick, prey.getX(), prey.getY(), prey.getZ(), 3.0)) {
                 if (diag != null && diag.size() < 5) diag.add(new CandidateEval("mob#" + prey.getId(), null, "COOLDOWN_TTL"));
                 continue;
