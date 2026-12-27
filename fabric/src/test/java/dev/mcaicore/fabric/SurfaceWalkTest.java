@@ -146,4 +146,17 @@ final class SurfaceWalkTest {
         assertFalse(SurfaceWalk.excessiveSurveyDetour(52.6, 42.0, 18.0));
         assertFalse(SurfaceWalk.excessiveSurveyDetour(74.0, 43.0, 8.0));
     }
+
+    @Test void surveyDetourThresholdsKeepTheFinalTenBlocksAndBoundLongLegs() {
+        assertFalse(SurfaceWalk.excessiveSurveyDetour(48, 15, 11));
+        assertTrue(SurfaceWalk.excessiveSurveyDetour(49, 15, 11));
+        assertFalse(SurfaceWalk.excessiveSurveyDetour(143, 27, 10));
+        assertTrue(SurfaceWalk.excessiveSurveyDetour(73, 60, 12));
+    }
+
+    @Test void cliffFilterDoesNotRejectInteriorResourceGoals() {
+        assertTrue(SurfaceWalk.isSurfaceGoal(false, 79, 104));
+        assertFalse(SurfaceWalk.isSurfaceGoal(true, 79, 104));
+        assertTrue(SurfaceWalk.isSurfaceGoal(true, 100, 104));
+    }
 }
