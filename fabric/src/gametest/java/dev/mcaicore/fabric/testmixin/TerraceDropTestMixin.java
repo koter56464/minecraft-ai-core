@@ -14,6 +14,7 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 abstract class TerraceDropTestMixin {
     @Inject(method = "addFreshEntity", at = @At("HEAD"))
     private void offsetRealLoot(Entity entity, CallbackInfoReturnable<Boolean> callback) {
+        dev.mcaicore.fabric.BankPickupGameTest.placeDrop(entity);
         TerracePickupGameTest.displace(entity);
         TableStepGameTest.placeDrop(entity);
         CornerPickupGameTest.placeDrop(entity);

@@ -4786,6 +4786,41 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         return true;
     }
 
+    // Baritone has released the leg. Only walk within the verified lower
+    // cell toward a full wall, with no jump, sprint, or extra mining.
+    private boolean finishShelfContact(ItemEntity item, GatherDrops.Pending pending, long tick) {
+        var p = client.player;
+        var shelf = pending.shelf;
+        var cell = p.blockPosition();
+        if (!cell.equals(blockPos(shelf.feet())) || !shelf.valid(client, item)
+                || !homeTravelAllowed(cell) || !homeTravelAllowed(cell.relative(shelf.towardWall()))
+                || stepOwner == null || !stepOwner.equals(tokenSupplier.get()) || nativeNav.isActive()
+                || !p.isAlive() || !p.onGround() || p.getY() != cell.getY() || p.isPassenger()
+                || p.isSpectator() || p.isUsingItem() || client.gameMode.isDestroying()
+                || !client.isWindowActive() || client.isPaused() || world.isGuiOpen() || world.isManualInputDown()
+                || world.hasHostileThreat() || activeDescentPlan != null || pending.recoveryOutstanding()) return false;
+        if (pending.shelfDeadline < 0) pending.shelfDeadline = tick + 36;
+        if (tick >= pending.shelfDeadline) return false;
+        if (!nativeNav.settledAfterCancel() || p.isSprinting() || p.getDeltaMovement().horizontalDistance() > .01)
+            return true;
+        if (pending.shelfSteps >= 4) return false;
+        var input = baritone.getInputOverrideHandler();
+        for (var key : Input.values()) if (input.isInputForcedDown(key)) return false;
+        var dir = shelf.towardWall();
+        float heading = (float) Math.toDegrees(Math.atan2(-dir.getStepX(), dir.getStepZ()));
+        if (world.alignDeparture(heading) == NativeBaritoneNavigator.Alignment.DENIED) return false;
+        // TravelLook stops easing inside two degrees. Keep a full pulse of
+        // lateral drift over the supported floor even at the edge of this tolerance.
+        if (Math.abs(Math.IEEEremainder(heading - p.getYRot(), 360)) > 3) return true;
+        double lateral = dir.getStepX() == 0 ? p.getX() - cell.getX() : p.getZ() - cell.getZ();
+        if (lateral < .35 || lateral > .65) return false;
+        pending.shelfSteps++;
+        contactForward = true;
+        input.setInputForceState(Input.MOVE_FORWARD, true);
+        log.info("MCAICORE pickup_shelf_step cell={} step={}", cell, pending.shelfSteps);
+        return true;
+    }
+
     private boolean recoverDrop(ItemEntity item, ItemRecipe.GatherSource source,
                                 GatherDrops.Pending pending, long tick) {
         BlockPos drop = item.blockPosition();
@@ -4970,6 +5005,10 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         idleTracker.active(tick);
         pending.touchUntil = 0;
         if (pending.waitingForContact(client.player.blockPosition(), tick)) return StepTickResult.RUNNING;
+        if (pending.shelf != null) {
+            if (finishShelfContact(item, pending, tick)) return StepTickResult.RUNNING;
+            pending.shelf = null;
+        }
         if (pending.attempts < 2 && pending.retargets < 6) {
             var goals = PickupTerrain.goals(client, item);
             if (!goals.isEmpty()) {
@@ -5067,17 +5106,30 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
                 }
             }
             boolean scaffoldOverride = descentPlan.kind() == PickupDescentPolicy.PlanKind.SCAFFOLD_EXIT;
+            var pickupWorld = new GoalNavWorldAccess();
+            var shelf = source.isTreeLog() && pending.retargets == 0 && clusterIds.isEmpty()
+                    && descentPlan.kind() == PickupDescentPolicy.PlanKind.SAME_LEVEL
+                    && !pending.recoveryOutstanding() && activeDescentPlan == null
+                    ? PickupTerrain.shelfContact(client, item, departure, cell -> isLoaded(cell)
+                            && homeTravelAllowed(cell) && pickupWorld.isWithinTravelBounds(cell))
+                    : null;
+            if (shelf != null) {
+                navGoals = new ArrayList<>(navGoals);
+                navGoals.add(shelf.feet());
+            }
             final List<Point> legGoals = navGoals;
             final Set<UUID> legCluster = clusterIds;
             java.util.function.Predicate<Point> arrived = scaffoldOverride
                     ? legGoals::contains
-                    : cell -> legGoals.contains(cell) && (legCluster.isEmpty()
+                    : cell -> (shelf != null && shelf.feet().equals(cell))
+                            || legGoals.contains(cell) && (legCluster.isEmpty()
                             ? !item.isAlive() || PickupTerrain.touching(client, item)
                             : allAliveClusterTouched(legCluster));
             pending.retargets++;
             if (nativeNav.startLeg("GOAL_PICKUP", legGoals, arrived,
                     tick, 40, scaffoldOverride)) {
                 routedDrop = item.getUUID();
+                pending.shelf = shelf;
                 routedCluster = legCluster;
                 pending.destination = item.position();
                 if (scaffoldOverride) {

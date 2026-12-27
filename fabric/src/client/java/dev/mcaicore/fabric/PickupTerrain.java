@@ -193,6 +193,54 @@ final class PickupTerrain {
                 && C4FabricExecution.canTouch(body.move(.19 * dx, 0, .19 * dz), drop);
     }
 
+    // A log resting on a shelf can be in pickup range only at the far edge
+    // of the lower cell. Keep a small margin before the supporting wall.
+    record Shelf(Point feet, Direction towardWall) {
+        boolean reachable(AABB centered, AABB drop) {
+            int dx = towardWall.getStepX(), dz = towardWall.getStepZ();
+            // Prove contact across the whole supported lateral range, including
+            // when the item landed over the neighbouring block.
+            var edge = centered.move(.18 * dx, 0, .18 * dz);
+            return !C4FabricExecution.canTouch(centered, drop)
+                    && C4FabricExecution.canTouch(edge.move(.2 * dz, 0, .2 * dx), drop)
+                    && C4FabricExecution.canTouch(edge.move(-.2 * dz, 0, -.2 * dx), drop);
+        }
+
+        boolean valid(Minecraft client, ItemEntity item) {
+            var cell = blockPos(feet);
+            var wall = cell.relative(towardWall);
+            var level = client.level;
+            if (!item.isAlive() || !item.onGround() || item.isInWater()
+                    || item.getY() != cell.getY() + 1 || !level.hasChunkAt(cell) || !level.hasChunkAt(wall)
+                    || !dryStandable(client, feet)) return false;
+            var base = level.getBlockState(cell.below());
+            var face = level.getBlockState(wall);
+            var roof = level.getBlockState(wall.above(2));
+            if (hazard(base) || hazard(face) || hazard(roof) || !face.getFluidState().isEmpty()
+                    || !base.isCollisionShapeFullBlock(level, cell.below()) || base.getBlock().getFriction() > .65f
+                    || !face.isCollisionShapeFullBlock(level, wall)
+                    || !roof.isCollisionShapeFullBlock(level, wall.above(2))) return false;
+            var body = standingBox(client, cell);
+            return body != null && reachable(body, item.getBoundingBox());
+        }
+    }
+
+    static Shelf shelfContact(Minecraft client, ItemEntity item, BlockPos from, Predicate<BlockPos> allowed) {
+        if (item.getY() != from.getY() + 1 || !item.onGround() || item.isInWater()) return null;
+        for (var dir : Direction.Plane.HORIZONTAL) {
+            var base = BlockPos.containing(item.getX() - .5 * dir.getStepX(), from.getY(),
+                    item.getZ() - .5 * dir.getStepZ());
+            for (var wall : List.of(base, base.relative(dir.getClockWise()), base.relative(dir.getCounterClockWise()))) {
+                var cell = wall.relative(dir.getOpposite());
+                if (cell.equals(from) || cell.distSqr(from) > 64 || cell.distSqr(from) >= wall.distSqr(from)
+                        || !allowed.test(cell) || !allowed.test(wall)) continue;
+                var shelf = new Shelf(toPoint(cell), dir);
+                if (shelf.valid(client, item)) return shelf;
+            }
+        }
+        return null;
+    }
+
     /** Contact even on entering the goal cell, before reaching its centre. */
     static boolean touchesThroughoutCell(Minecraft client, Point cell, ItemEntity item) {
         AABB body = standingBox(client, new BlockPos(cell.x(), cell.y(), cell.z()));

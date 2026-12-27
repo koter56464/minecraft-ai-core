@@ -28,6 +28,9 @@ final class GatherDrops {
         private int stoppedLegs;
         private long alignmentDeadline = -1;
         private boolean contactStepUsed;
+        PickupTerrain.Shelf shelf;
+        long shelfDeadline = -1;
+        int shelfSteps;
 
         boolean canAlignForContact(long tick) {
             if (stoppedLegs != 1 || contactStepUsed || abandonedUnsafe || recoveryOutstanding()) return false;

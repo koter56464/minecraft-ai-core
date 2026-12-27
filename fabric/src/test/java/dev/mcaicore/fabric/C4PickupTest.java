@@ -22,6 +22,19 @@ import static dev.mcaicore.C4OakMission.Phase.MINING;
 import static dev.mcaicore.C4OakMission.Phase.SELECTING_TARGET;
 
 final class C4PickupTest {
+    @Test void shelfContactRequiresVanillaOverlapBeforeTheWall() {
+        var shelf = new PickupTerrain.Shelf(new Point(0, 0, 0), net.minecraft.core.Direction.NORTH);
+        var body = new AABB(.2, 0, .2, .8, 1.8, .8);
+        var drop = new AABB(.375, 1, -1.175, .625, 1.25, -.925);
+        assertTrue(shelf.reachable(body, drop));
+        assertTrue(shelf.reachable(body, drop.move(-.64, 0, 0)));
+        assertFalse(shelf.reachable(body, drop.move(-1.3, 0, 0)));
+        assertFalse(shelf.reachable(body, drop.move(0, 0, -.1)));
+        assertFalse(shelf.reachable(body, drop.move(0, 0, .25)));
+        assertFalse(shelf.reachable(body, drop.move(0, 2, 0)));
+        assertFalse(shelf.reachable(body, drop.move(2, 0, 0)));
+    }
+
     @Test void canopyContactNeedsAnInwardStepAndNeverRenewsItsBudget() {
         var feet = new BlockPos(14, 84, -23);
         var body = new AABB(14.35, 84, -22.95, 14.95, 85.8, -22.35);
