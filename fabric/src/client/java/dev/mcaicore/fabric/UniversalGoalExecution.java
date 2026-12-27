@@ -380,8 +380,50 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
     record BoundOrder(ExpeditionOrder order, List<AuthorizedDepot> depots) {}
     private BoundOrder boundOrder;
     private PowderHunt hunt;
+    private ClientEnchantingExecutor enchanting;
+    private MobResourceHunter mobHunter;
+    private ObsidianHarvester obsidianHarvester;
+    private XpHarvester xpHarvester;
+    private boolean xpHarvestingForEnchant;
+    private int xpTargetLevel;
+    private long equipWaitSince = -1;
     private int depotIndex;
     private long equipClick = -1;
+    private int equipSwapStage;
+    private int equipSwapSourceSlot = -1;
+    private long equipSwapNextTick;
+
+    private ClientEnchantingExecutor enchanting() {
+        if (enchanting == null) {
+            enchanting = new ClientEnchantingExecutor(client, world, protection, nativeNav, crafting,
+                    this::homeTravelAllowed, log);
+        }
+        return enchanting;
+    }
+
+    private MobResourceHunter mobHunter() {
+        if (mobHunter == null) {
+            mobHunter = new MobResourceHunter(client, world, protection, nativeNav, crafting,
+                    this::homeTravelAllowed, log);
+        }
+        return mobHunter;
+    }
+
+    private ObsidianHarvester obsidianHarvester() {
+        if (obsidianHarvester == null) {
+            obsidianHarvester = new ObsidianHarvester(client, world, protection, nativeNav, crafting,
+                    this::homeTravelAllowed, log);
+        }
+        return obsidianHarvester;
+    }
+
+    private XpHarvester xpHarvester() {
+        if (xpHarvester == null) {
+            xpHarvester = new XpHarvester(client, world, protection, nativeNav, crafting,
+                    this::homeTravelAllowed, log);
+        }
+        return xpHarvester;
+    }
 
     BoundOrder bindOrder(ExpeditionOrder order) {
         var grants = order.depots().stream().map(g -> new AuthorizedDepot(client, world, g,
@@ -398,6 +440,14 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         boundOrder = order;
         depotIndex = 0;
         equipClick = -1;
+        equipSwapStage = 0;
+        equipSwapSourceSlot = -1;
+        equipSwapNextTick = 0;
+        xpHarvestingForEnchant = false;
+        xpTargetLevel = 0;
+        equipWaitSince = -1;
+        if (enchanting != null) enchanting.resetMission();
+        if (xpHarvester != null) xpHarvester.reset();
     }
 
     private AuthorizedDepot depot() {
@@ -431,40 +481,167 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         return StepTickResult.COMPLETED;
     }
 
-    @Override public StepTickResult finalizeEquipment(String target, long tick) {
-        if (boundOrder == null || boundOrder.order().equip() == null) return StepTickResult.COMPLETED;
+    @Override public boolean needsFinalization(String target) {
+        if (boundOrder == null || !target.equals(boundOrder.order().item()) || client.player == null) {
+            return false;
+        }
+        boolean needEnchant = boundOrder.order().minEnchantLevel() > 0;
+        if (needEnchant && !hasEnchantedItem(target)) return true;
         var slot = boundOrder.order().equip();
+        if (slot != null && !isTargetEquipped(slot, target, needEnchant)) return true;
+        return false;
+    }
+
+    private boolean hasEnchantedItem(String itemId) {
         var p = client.player;
-        if (p == null || !target.equals(boundOrder.order().item()) || client.gameMode == null
-                || tokenSupplier.get() == null || p.containerMenu != p.inventoryMenu
-                || !p.inventoryMenu.getCarried().isEmpty() || client.gui.screen() != null)
+        if (p == null) return false;
+        for (var slot : new net.minecraft.world.entity.EquipmentSlot[]{
+                net.minecraft.world.entity.EquipmentSlot.HEAD,
+                net.minecraft.world.entity.EquipmentSlot.CHEST,
+                net.minecraft.world.entity.EquipmentSlot.LEGS,
+                net.minecraft.world.entity.EquipmentSlot.FEET}) {
+            var worn = p.getItemBySlot(slot);
+            if (itemId.equals(ClientCraftingExecutor.itemIdOf(worn)) && worn.isEnchanted()) return true;
+        }
+        for (int i = 0; i < p.getInventory().getContainerSize(); i++) {
+            var st = p.getInventory().getItem(i);
+            if (itemId.equals(ClientCraftingExecutor.itemIdOf(st)) && st.isEnchanted()) return true;
+        }
+        return false;
+    }
+
+    private boolean isTargetEquipped(net.minecraft.world.entity.EquipmentSlot slot, String target, boolean requireEnchanted) {
+        var worn = client.player.getItemBySlot(slot);
+        return target.equals(ClientCraftingExecutor.itemIdOf(worn)) && (!requireEnchanted || worn.isEnchanted());
+    }
+
+    private static int armorMenuSlot(net.minecraft.world.entity.EquipmentSlot slot) {
+        return switch (slot) {
+            case HEAD -> 5;
+            case CHEST -> 6;
+            case LEGS -> 7;
+            case FEET -> 8;
+            default -> -1;
+        };
+    }
+
+    @Override public StepTickResult finalizeEquipment(String target, long tick) {
+        if (boundOrder == null) return StepTickResult.COMPLETED;
+        var order = boundOrder.order();
+        var p = client.player;
+        if (p == null || !target.equals(order.item()) || client.gameMode == null
+                || tokenSupplier.get() == null) {
             return StepTickResult.failed("EQUIP_CONTEXT");
+        }
+        int minLevel = order.minEnchantLevel();
+        if ((enchanting != null && enchanting.active()) || (minLevel > 0 && !hasEnchantedItem(target))) {
+            if (xpHarvestingForEnchant || p.experienceLevel < minLevel) {
+                xpHarvestingForEnchant = true;
+                int goalLevel = Math.max(minLevel, xpTargetLevel);
+                StepTickResult xpRes = xpHarvester().tick(goalLevel, order.radius(), tick);
+                if (xpRes.outcome() == UniversalGoalMission.StepOutcome.STEP_COMPLETED) {
+                    xpHarvestingForEnchant = false;
+                    xpTargetLevel = 0;
+                    xpHarvester().reset();
+                    return StepTickResult.RUNNING;
+                }
+                return xpRes;
+            }
+            StepTickResult encRes = enchanting().tick(target, minLevel, tick);
+            if (encRes.outcome() == UniversalGoalMission.StepOutcome.FAILED
+                    && encRes.detail() != null && encRes.detail().startsWith(ClientEnchantingExecutor.NEED_XP_PREFIX)) {
+                try {
+                    xpTargetLevel = Integer.parseInt(
+                            encRes.detail().substring(ClientEnchantingExecutor.NEED_XP_PREFIX.length()).strip());
+                } catch (NumberFormatException ignored) {
+                    xpTargetLevel = minLevel;
+                }
+                xpHarvestingForEnchant = true;
+                return StepTickResult.RUNNING;
+            }
+            if (encRes.outcome() != UniversalGoalMission.StepOutcome.STEP_COMPLETED) {
+                return encRes;
+            }
+            // Yield 1+ tick so the integrated server finishes closing EnchantmentMenu before equipping.
+            equipWaitSince = tick;
+            return StepTickResult.RUNNING;
+        }
+        var slot = order.equip();
+        if (slot == null) return StepTickResult.COMPLETED;
+        if (isTargetEquipped(slot, target, minLevel > 0)) return StepTickResult.COMPLETED;
+        if (p.containerMenu != p.inventoryMenu || client.gui.screen() != null) {
+            if (equipWaitSince < 0) equipWaitSince = tick;
+            if (tick - equipWaitSince <= 20) return StepTickResult.RUNNING;
+            return StepTickResult.failed("EQUIP_CONTEXT");
+        }
+        equipWaitSince = -1;
+        if (equipSwapStage > 0) {
+            if (tick < equipSwapNextTick) return StepTickResult.RUNNING;
+            int targetMenuSlot = armorMenuSlot(slot);
+            var input = net.minecraft.world.inventory.ContainerInput.PICKUP;
+            if (equipSwapStage == 1) {
+                client.gameMode.handleContainerInput(p.inventoryMenu.containerId, targetMenuSlot, 0, input, p);
+                equipSwapStage = 2;
+                equipSwapNextTick = tick + 2;
+                return StepTickResult.RUNNING;
+            }
+            if (equipSwapStage == 2) {
+                if (!p.inventoryMenu.getCarried().isEmpty()) {
+                    client.gameMode.handleContainerInput(p.inventoryMenu.containerId, equipSwapSourceSlot, 0, input, p);
+                }
+                equipSwapStage = 3;
+                equipSwapNextTick = tick + 4;
+                return StepTickResult.RUNNING;
+            }
+            equipSwapStage = 0;
+            equipSwapSourceSlot = -1;
+            return isTargetEquipped(slot, target, minLevel > 0)
+                    ? StepTickResult.COMPLETED : StepTickResult.failed("EQUIP_UNCONFIRMED");
+        }
+        if (!p.inventoryMenu.getCarried().isEmpty()) return StepTickResult.failed("EQUIP_CONTEXT");
         var worn = p.getItemBySlot(slot);
         if (equipClick >= 0) {
             if (tick - equipClick < 6) return StepTickResult.RUNNING;
-            return target.equals(ClientCraftingExecutor.itemIdOf(worn)) ? StepTickResult.COMPLETED
+            return isTargetEquipped(slot, target, minLevel > 0) ? StepTickResult.COMPLETED
                     : StepTickResult.failed("EQUIP_UNCONFIRMED");
         }
-        if (!worn.isEmpty()) return StepTickResult.failed("EQUIP_OCCUPIED");
+        int bestSlot = -1;
         for (int i = 9; i <= 44; i++) {
             var stack = p.inventoryMenu.getSlot(i).getItem();
             if (!target.equals(ClientCraftingExecutor.itemIdOf(stack)) || p.getEquipmentSlotForItem(stack) != slot) continue;
+            if (minLevel > 0 && stack.isEnchanted()) {
+                bestSlot = i;
+                break;
+            }
+            if (bestSlot < 0 && minLevel == 0) bestSlot = i;
+        }
+        if (bestSlot < 0) return StepTickResult.failed("EQUIP_ITEM_MISSING");
+        if (worn.isEmpty()) {
             equipClick = tick;
             var input = net.minecraft.world.inventory.ContainerInput.QUICK_MOVE;
-            long call = Flight.attempt("Equipment.handleContainerInput", "slot", i, "button", 0, "operation", input);
-            client.gameMode.handleContainerInput(p.inventoryMenu.containerId, i, 0, input, p);
+            long call = Flight.attempt("Equipment.handleContainerInput", "slot", bestSlot, "button", 0, "operation", input);
+            client.gameMode.handleContainerInput(p.inventoryMenu.containerId, bestSlot, 0, input, p);
             Flight.returned("Equipment.handleContainerInput", call);
             return StepTickResult.RUNNING;
         }
-        return StepTickResult.failed("EQUIP_ITEM_MISSING");
+        // Occupied armor slot: 3-step PICKUP swap (inv -> armor -> inv).
+        equipSwapSourceSlot = bestSlot;
+        var input = net.minecraft.world.inventory.ContainerInput.PICKUP;
+        client.gameMode.handleContainerInput(p.inventoryMenu.containerId, bestSlot, 0, input, p);
+        equipSwapStage = 1;
+        equipSwapNextTick = tick + 2;
+        return StepTickResult.RUNNING;
     }
 
     boolean ownsWorkstationScreen() {
-        return smelting.ownsScreen() || crafting.ownsScreen() || (depot() != null && depot().ownsScreen());
+        return smelting.ownsScreen() || crafting.ownsScreen()
+                || (enchanting != null && enchanting.ownsScreen())
+                || (depot() != null && depot().ownsScreen());
     }
 
     void releaseWorkstationScreenToPlayer() {
         if (depot() != null) depot().close(true);
+        if (enchanting != null) enchanting.releaseMenuToPlayer();
         smelting.releaseMenuToPlayer();
         crafting.releaseMenuToPlayer();
     }
@@ -713,6 +890,11 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         approachMemory.clear();
         reachableComponent.invalidate();
         awaitingFreshScanEvidence = false;
+        if (enchanting != null) enchanting.resetMission();
+        if (mobHunter != null) mobHunter.reset();
+        if (obsidianHarvester != null) obsidianHarvester.reset();
+        if (xpHarvester != null) xpHarvester.reset();
+        xpHarvestingForEnchant = false;
     }
 
     @Override
@@ -723,6 +905,14 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
     @Override
     public boolean hasNearbyFurnace() {
         return workstations.hasNearbyFurnace();
+    }
+
+    boolean hasNearbyEnchantingTable() {
+        return enchanting().hasNearbyTable();
+    }
+
+    int nearbyEnchantingBookshelves() {
+        return enchanting().nearbyValidBookshelves();
     }
 
     static BlockPos reserveSupport(BlockPos column, java.util.function.Predicate<BlockPos> solid) {
@@ -2129,6 +2319,8 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         rememberTravel();
         return switch (step.kind()) {
             case GATHER_BLOCK -> tickGather(step, tick);
+            case HUNT_MOB -> mobHunter().tick(step, searchRadius, stepInitialItemCount, tick,
+                    t -> exploreGatherFrontier(t));
             case CRAFT_2X2 -> tickCraft2x2(step, tick);
             case ENSURE_CRAFTING_TABLE -> ensureCraftingTable(tick);
             case CRAFT_3X3 -> tickCraft3x3(step, tick);
@@ -2235,6 +2427,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
                 craftBegun = false;
             }
             if (smelting.pause()) craftBegun = false;
+            if (enchanting != null) enchanting.pause();
         }
     }
 
@@ -2245,6 +2438,10 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         } finally {
             crafting.stop();
             smelting.stop();
+            if (enchanting != null) enchanting.stop();
+            if (mobHunter != null) mobHunter.reset();
+            if (obsidianHarvester != null) obsidianHarvester.reset();
+            if (xpHarvester != null) xpHarvester.reset();
             workstations.onStop();
             cuttingAlcove = false;
             lastStepFooting = null;
@@ -2704,7 +2901,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
                 // volume every tick. Refresh before choosing a route, or immediately
                 // for a pending hint. Every actual hit still uses live validation.
                 if (!oreChunks.isEmpty() && preparedNextBlock == null && suspendedResumptionHint == null
-                        && (step.gatherSource().isTreeLog() || isOre(step.gatherSource()))
+                        && usesChunkBlockScan(step.gatherSource())
                         && !scanOreChunks(step.gatherSource(), tick)) {
                     idleTracker.idle(tick, IdleReason.CHUNK_SCAN_SLICE, "ore_scan");
                     return StepTickResult.RUNNING;
@@ -2714,10 +2911,21 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
                     lastBreakProgressTick = tick;
                     lastBreakStage = -1;
                 } else {
-                    if (step.gatherSource().isTreeLog() || isOre(step.gatherSource())) {
+                    if (usesChunkBlockScan(step.gatherSource())) {
                         if (!scanOreChunks(step.gatherSource(), tick)) {
                             idleTracker.idle(tick, IdleReason.CHUNK_SCAN_SLICE, "ore_scan");
                             return StepTickResult.RUNNING;
+                        }
+                        if (RecipeCatalog.OBSIDIAN.equals(step.outputItem())
+                                && oreCandidates.isEmpty()
+                                && (obsidianHarvester().active() || obsidianHarvester().canTry())) {
+                            var cast = obsidianHarvester().tick(searchRadius, tick);
+                            if (cast == ObsidianHarvester.Outcome.RUNNING) return StepTickResult.RUNNING;
+                            if (cast == ObsidianHarvester.Outcome.CAST_COMPLETE) {
+                                oreFilter = null;
+                                oreChunks.clear();
+                                return StepTickResult.RUNNING;
+                            }
                         }
                         boolean ore = isOre(step.gatherSource());
                         revisitDeferred(tick);
@@ -2729,7 +2937,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
                             for (BlockPos cand : oreCandidates) {
                                 if (deferred.containsKey(cand) || travelledFloors.contains(cand)
                                         || !isLoaded(cand) || !matchesGatherBlock(cand, step.gatherSource())
-                                        || !hasDryExposure(cand)) continue;
+                                        || !hasSafeHarvestExposure(cand, step.gatherSource())) continue;
                                 if (!ore && approachMemory.isNearFailedCluster(toCell(cand), playerCell, 4, 4)) continue;
                                 foundFreshCluster = true;
                                 break;
@@ -3345,7 +3553,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
                     true, Set.of(), tick);
             if (retry == ApproachAttemptMemory.RetryReason.NONE) continue;
             blockCooldowns.clearKey(pos);
-            boolean exposed = hasDryExposure(pos);
+            boolean exposed = hasSafeHarvestExposure(pos, gatherSource);
             if (retry == ApproachAttemptMemory.RetryReason.GEOMETRY_CHANGED
                     || retry == ApproachAttemptMemory.RetryReason.CAPABILITY_CHANGED
                     || (retry == ApproachAttemptMemory.RetryReason.PERMISSION_CHANGED && exposed)) {
@@ -4365,7 +4573,28 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
     // ------------------------------------------------------------------ world helpers
 
     private static boolean isOre(ItemRecipe.GatherSource source) {
-        return source.blockIds().stream().allMatch(id -> id.endsWith("_ore"));
+        return source != null && source.blockIds().stream().allMatch(id -> id.endsWith("_ore"));
+    }
+
+    private static boolean usesChunkBlockScan(ItemRecipe.GatherSource source) {
+        return source != null && (source.isTreeLog() || isOre(source)
+                || RecipeCatalog.OBSIDIAN.equals(source.itemId())
+                || RecipeCatalog.SUGAR_CANE.equals(source.itemId()));
+    }
+
+    private boolean hasSafeHarvestExposure(BlockPos pos, ItemRecipe.GatherSource source) {
+        if (source != null && RecipeCatalog.SUGAR_CANE.equals(source.itemId())) {
+            boolean exposed = false;
+            for (Direction side : Direction.values()) {
+                BlockPos neighbor = pos.relative(side);
+                if (!isLoaded(neighbor)) continue;
+                BlockState state = client.level.getBlockState(neighbor);
+                if (state.getFluidState().is(net.minecraft.tags.FluidTags.LAVA)) return false;
+                if (state.getCollisionShape(client.level, neighbor).isEmpty()) exposed = true;
+            }
+            return exposed;
+        }
+        return hasDryExposure(pos);
     }
 
     private boolean scanOreChunks(ItemRecipe.GatherSource source, long tick) {
@@ -4408,7 +4637,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
             chunk.findBlocks(matches, (pos, state) -> {
                 if (!withinHorizontalRadius(pos, searchRadius)) return;
                 if (ore) veinHints.add(pos.immutable());
-                if (hasDryExposure(pos)) oreCandidates.add(pos.immutable());
+                if (hasSafeHarvestExposure(pos, source)) oreCandidates.add(pos.immutable());
             });
             scanned++;
             if (System.nanoTime() >= deadlineNs) break;
@@ -4489,7 +4718,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
         }
         boolean protect = configSupplier.get().protectStructures();
         oreCandidates.removeIf(pos -> travelledFloors.contains(pos) || !isLoaded(pos)
-                || deferred.containsKey(pos) || !matchesGatherBlock(pos, source) || !hasDryExposure(pos));
+                || deferred.containsKey(pos) || !matchesGatherBlock(pos, source) || !hasSafeHarvestExposure(pos, source));
         // Stage-1 expected-cost ranking: always pre-sort by cheap tick-scale geometric score before
         // running full raycast cost on the best 32 candidates so nearby surface targets are never
         // starved behind distant underground chunk-order entries when <= 32 candidates exist.

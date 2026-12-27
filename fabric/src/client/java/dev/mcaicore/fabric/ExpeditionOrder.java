@@ -8,12 +8,18 @@ import dev.mcaicore.autonomy.RecipeCatalog;
 
 /** Explicit local instructions. No automatic discovery or persistence of container authority. */
 public record ExpeditionOrder(String item, int count, int radius, List<Depot> depots,
-                              EquipmentSlot equip, int powderStock) {
+                              EquipmentSlot equip, int powderStock, int minEnchantLevel) {
+    public ExpeditionOrder(String item, int count, int radius, List<Depot> depots,
+                           EquipmentSlot equip, int powderStock) {
+        this(item, count, radius, depots, equip, powderStock, 0);
+    }
+
     public ExpeditionOrder {
         item = RecipeCatalog.normalizeItemId(item);
         depots = List.copyOf(depots);
         if (item == null || count < 1 || count > 64 || radius < 4 || radius > 64
-                || powderStock < 0 || powderStock > 64 || depots.size() > 8)
+                || powderStock < 0 || powderStock > 64 || depots.size() > 8
+                || minEnchantLevel < 0 || minEnchantLevel > 30)
             throw new IllegalArgumentException("Invalid order");
     }
 

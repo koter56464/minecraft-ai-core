@@ -206,6 +206,7 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
                 this::handlePlanCommand,
                 this::handleProtectCommand,
                 this::handleKnowledgeCommand);
+        commands.setKitHandler(this::handleKitCommand);
         c4Commands.configureGuiHooks(() -> config.autonomyEnabled(), () -> pendingOpenGui = true);
         ClientPlayConnectionEvents.JOIN.register((handler, sender, client) -> {
             joining = true;
@@ -1382,6 +1383,14 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
                     } else {
                         sendClientChat(client, "MCAICORE goal already satisfied: " + st.targetItem()
                                 + " (" + st.currentCount() + "/" + st.targetCount() + ")");
+                        universalGoalExec.selectOrder(null);
+                        if (req.orders().size() > 1 && st.phase() == UniversalGoalMission.Phase.SUCCEEDED) {
+                            var remaining = req.orders().subList(1, req.orders().size());
+                            var next = remaining.getFirst().order();
+                            var settled = engine.statusSnapshot();
+                            pendingGoal = new PendingGoal(next.item(), next.count(), next.radius(),
+                                    settled.sessionId(), settled.controlEpoch(), null, remaining);
+                        }
                     }
                 }
             }
@@ -1425,6 +1434,48 @@ public final class MinecraftAiCoreClient implements ClientModInitializer {
         } else if (worldKnowledge != null && clientTicks % 200 == 0) {
             worldKnowledge.saveIfDirty();
         }
+    }
+
+    String handleKitCommand(C3DevCommands.KitRequest req, FabricClientCommandSource source) {
+        if (control == null || engine == null || universalGoal == null || universalGoalExec == null) {
+            return "ERROR:No active world";
+        }
+        if (!config.autonomyEnabled()) return "ERROR:Autonomy is disabled in AI Core settings";
+        var kit = dev.mcaicore.autonomy.EnchantingPolicy.KitType.parse(req.kitName());
+        if (kit == null) return "ERROR:Unknown kit: " + req.kitName() + " (use diamond_armor or diamond_full)";
+        return control.tick(() -> {
+            var snap = engine.statusSnapshot();
+            if (!snap.inWorld()) return "ERROR:No active world";
+            if (snap.hold() == ControlManager.HumanHold.EMERGENCY_STOP) {
+                return "ERROR:Blocked during Emergency Stop (press F9 to release)";
+            }
+            if (snap.owner() == dev.mcaicore.ControlOwner.GUARD) {
+                return "ERROR:SurvivalGuard is active ("
+                        + (snap.lastTaskReason() != null ? snap.lastTaskReason() : "HAZARD") + ")";
+            }
+            if (snap.activeTaskId() != null || universalGoal.active() || pendingGoal != null
+                    || c4Commands.hasPendingStart() || c4Commands.sequenceReserved()
+                    || commands.hasPendingCommands()) {
+                return "ERROR:Another mission or goal is already active";
+            }
+            if (snap.hold() == ControlManager.HumanHold.CANCELLED
+                    || snap.owner() == dev.mcaicore.ControlOwner.HUMAN
+                    || snap.status() == CoreEngine.Status.AWAITING_EXPLICIT_COMMAND
+                    || snap.status() == CoreEngine.Status.BLOCKED) {
+                var release = control.humanRelease("EXPLICIT_KIT_COMMAND");
+                logTransition(release);
+                snap = engine.statusSnapshot();
+            }
+            var orders = KitExpeditions.build(kit, req.minEnchantLevel(), req.radius(),
+                    universalGoalExec.hasNearbyEnchantingTable(),
+                    universalGoalExec.nearbyEnchantingBookshelves());
+            var bound = orders.stream().map(universalGoalExec::bindOrder).toList();
+            var first = bound.getFirst().order();
+            pendingGoal = new PendingGoal(first.item(), first.count(), first.radius(),
+                    snap.sessionId(), snap.controlEpoch(), source, bound);
+            return "kit queued name=" + kit + " level=" + req.minEnchantLevel()
+                    + " orders=" + bound.size() + " radius=" + req.radius();
+        });
     }
 
     String handleGoalCommand(C3DevCommands.GoalRequest req, FabricClientCommandSource source) {
