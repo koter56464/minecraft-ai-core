@@ -55,6 +55,7 @@ Human input **always** has top priority over autonomy and `SurvivalGuard`:
 | --- | --- |
 | `K` or `/mcaicore gui` | Opens the non-pausing native AI Core GUI (Simple & Advanced modes, HUD overlay settings with live food-acquisition activity/target/progress, live Guard/Baritone/Autonomy controls, and diagnostics) |
 | `/mcaicore goal <item> [count] [radius]` | Recursively plans and executes a multi-step item or tool goal (e.g., `/mcaicore goal stone_pickaxe 1`, `diamond_pickaxe 1`), including 2×2/3×3 crafting, furnace smelting, and underground excavation |
+| `/mcaicore kit <diamond_armor\|diamond_full> [minLevel] [radius]` | Runs an ordered enchanted diamond kit expedition (armor or full armor + diamond pickaxe + diamond sword, enchanting table/bookshelves up to level 30, obsidian casting, leather hunting, sugar cane harvesting, and XP ore farming) |
 | `/mcaicore plan <item> [count]` | Previews the dependency plan in chat without starting execution |
 | `/mcaicore protect [add <radius> [label] \| clear]` | Inspects client-side structure protection or manages persistent user-protected zones |
 | `/mcaicore knowledge` | Displays remembered crafting tables, furnaces, storage blocks, and protected zones for the current world |

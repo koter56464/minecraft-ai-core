@@ -11,7 +11,7 @@
 > [!WARNING]
 > **EARLY DEVELOPMENT PROTOTYPE**
 >
-> Minecraft AI Core is an **experimental, actively developed prototype**. `main` and `develop` track the experimental prototype (`7c0b7d9` merged into `main`). Many capabilities are still incomplete, remain on separate development branches, or have not yet been tested on live multiplayer servers or with physical human-in-the-loop acceptance runs. **It is not yet intended for reliable everyday gameplay.** Always test in disposable worlds first and keep `F8` (emergency stop) in mind.
+> Minecraft AI Core is an **experimental, actively developed prototype**. `main` and `develop` track the experimental prototype (`9498ccd` merged into `main`). Many capabilities are still incomplete, remain on separate development branches, or have not yet been tested on live multiplayer servers or with physical human-in-the-loop acceptance runs. **It is not yet intended for reliable everyday gameplay.** Always test in disposable worlds first and keep `F8` (emergency stop) in mind.
 
 **Minecraft AI Core** is a client-side Fabric mod for **Minecraft Java Edition 26.3** that builds a deterministic, safety-first autonomy foundation for controlling a real Minecraft player. Instead of driving every tick with slow or unreliable LLM calls, it separates **hard-enforced player safety and deterministic execution** from **optional, event-driven high-level planning**.
 
@@ -34,6 +34,8 @@
 [Full report and JAR digest](docs/verification/42bb75b/README.md) · [GameTests](docs/verification/42bb75b/GAMETESTS.md) · [Natural and timing data](docs/verification/42bb75b/BENCH.md) · [JSON](docs/verification/42bb75b/results.json) · [Reproduction](REPRODUCTION.md)
 
 **Planner update · 27 December 2026 (`7c0b7d9`, synced on `main` and `develop`):** Added sealed water-overhang barrier caching in `NativeBaritoneNavigator` and time-sliced fail-open `ReachableComponentSolver` (434/434 unit tests, 25/25 Flight checks, `DiamondToolsGameTest` B & K PASS).
+
+**Enchanted diamond kit · 27 December 2026 (`9498ccd`, synced on `main` and `develop`):** Added `/mcaicore kit <diamond_armor|diamond_full> [minLevel] [radius]` with enchanting table/bookshelf placement, XP farming, obsidian casting, sugar cane harvesting, and leather hunting (438/438 unit tests, 3 controlled Survival `EnchantingKitGameTest` scenes PASS, 4 NEON-97 regressions clean; empty-handed natural-seed full kit run still open).
 
 ## Why This Architecture Is Interesting
 

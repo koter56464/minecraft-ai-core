@@ -4,6 +4,10 @@
 
 `main` was merged with `develop` at `7c0b7d9` (NEON-97 planner fixes: `NativeBaritoneNavigator` sealed water-overhang barrier cache and time-sliced fail-open `ReachableComponentSolver`, build `neon97i`, SHA-256 `b21a3d2b0890278db21a15060e67e12dd72fad14904e65d04154194488063df0`). Verification on `7c0b7d9` passed 434/434 unit tests, 25/25 Flight checks, and `DiamondToolsGameTest` B and K. Overall release acceptance remains open.
 
+## Enchanted diamond kit · 27 December 2026
+
+`feat/enchanted-diamond-kit` (`9498ccd`) was merged into `main` and `develop`. Final build `neon97t` (SHA-256 `6807cd0b53f428a0636e578abd84da19ae8cb4ad74e191d36c9854f27b921860`, 421 classes) passed 438/438 unit tests. Three controlled Survival `EnchantingKitGameTest` scenes passed (`kit_full5` and `kit_place_xp5` on `neon97s`, SHA-256 `c82c10dfd99b46a67d393750f05b80ee7a0eac84a3cd1b3ef1032a5cd09b9260`; `kit_obs_cow6` and four NEON-97 regressions `flood_k1`/`sealed_k1`/`pool_k1`/`drop_k1` on `neon97t`, differing only in `ObsidianHarvester.java`, all `verifyOk=true`, `gaps=0`, `hurt=0`). An uninterrupted empty-handed natural-seed full enchanted-kit run and overall release acceptance remain open.
+
 ## Stabilization · 17 December 2026
 
 **`research/codex-stabilization` · tested code `42bb75b`** · [Full verification report](verification/42bb75b/README.md) · [Results JSON](verification/42bb75b/results.json)
