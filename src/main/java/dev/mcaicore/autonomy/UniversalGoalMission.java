@@ -93,6 +93,9 @@ public final class UniversalGoalMission {
         boolean hasNearbyCraftingTable();
         default boolean hasNearbyFurnace() { return false; }
         default Predicate<ItemRecipe.GatherSource> availableSources(int radius) { return source -> true; }
+        default Predicate<ItemRecipe.GatherSource> availableSources(int radius, String target) {
+            return availableSources(radius);
+        }
         default StepTickResult initializeHome(long tick) { return StepTickResult.COMPLETED; }
         default StepTickResult exploreForSources(int radius, long tick) {
             return StepTickResult.failed("NO_OBSERVED_SOURCE");
@@ -251,7 +254,7 @@ public final class UniversalGoalMission {
         if (desiredTotalCount < 1 || desiredTotalCount > ResourceDependencyPlanner.MAX_TARGET_COUNT) return false;
         PlanResult plan = provision ? PlanResult.failure(normalized, desiredTotalCount, "SUPPLY_PENDING")
                 : planner.plan(normalized, desiredTotalCount,
-                actuator.planningInventorySnapshot(), actuator.hasNearbyCraftingTable(), actuator.hasNearbyFurnace(), actuator.availableSources(clampedRadius));
+                actuator.planningInventorySnapshot(), actuator.hasNearbyCraftingTable(), actuator.hasNearbyFurnace(), actuator.availableSources(clampedRadius, normalized));
         if (!provision && !plan.ok() && !missingObservedSource(plan)) {
             feedback.accept(plan.failureReason());
             return false;
@@ -527,7 +530,7 @@ public final class UniversalGoalMission {
         if (phase == Phase.PLANNING) {
             if (!planningAfterExploration) {
                 PlanResult plan = planner.plan(targetItem, targetCount, actuator.planningInventorySnapshot(),
-                        actuator.hasNearbyCraftingTable(), actuator.hasNearbyFurnace(), actuator.availableSources(searchRadius));
+                        actuator.hasNearbyCraftingTable(), actuator.hasNearbyFurnace(), actuator.availableSources(searchRadius, targetItem));
                 if (plan.ok()) {
                     actuator.stop();
                     steps = plan.steps();
@@ -769,7 +772,7 @@ public final class UniversalGoalMission {
         var inventory = actuator.planningInventorySnapshot();
         var replacement = planner.plan(tool, inventory.getOrDefault(tool, 0) + 1,
                 inventory, actuator.hasNearbyCraftingTable(), actuator.hasNearbyFurnace(),
-                actuator.availableSources(searchRadius));
+                actuator.availableSources(searchRadius, tool));
         if (!replacement.ok() || replacement.steps().isEmpty()) return false;
         var suffix = steps.subList(stepIndex, steps.size());
         boolean resume = StepPreparation.canInsertRepair(replacement.steps(), suffix, inventory, targetItem);
@@ -801,7 +804,7 @@ public final class UniversalGoalMission {
         Flight.plan("goal.replan", "attempt", replans, "reason",
                 Flight.code(separator < 0 ? why : why.substring(0, separator)), "step", stepIndex);
         PlanResult next = planner.plan(targetItem, targetCount,
-                inventory, actuator.hasNearbyCraftingTable(), actuator.hasNearbyFurnace(), actuator.availableSources(searchRadius));
+                inventory, actuator.hasNearbyCraftingTable(), actuator.hasNearbyFurnace(), actuator.availableSources(searchRadius, targetItem));
         if (!next.ok()) {
             reason = next.failureReason();
             return false;

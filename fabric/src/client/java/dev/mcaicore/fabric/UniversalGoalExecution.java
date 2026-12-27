@@ -1797,6 +1797,17 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
     }
 
     @Override public Predicate<ItemRecipe.GatherSource> availableSources(int radius) {
+        return availableSources(radius, null);
+    }
+
+    // An explicit log request cannot be satisfied by another species. Crafting
+    // plans still need the full set of wood alternatives.
+    static boolean acceptsLog(ItemRecipe.GatherSource direct, String blockId) {
+        return direct == null || !direct.isTreeLog() || direct.blockIds().contains(blockId);
+    }
+
+    @Override public Predicate<ItemRecipe.GatherSource> availableSources(int radius, String target) {
+        var direct = target == null ? null : RecipeCatalog.standard().gatherSourceFor(target).orElse(null);
         if (client.level == null || client.player == null) return source -> true;
         var pos = client.player.blockPosition();
         if (woodLevel.get() != client.level) {
@@ -1823,6 +1834,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
                     chunk.findBlocks(state -> state.is(BlockTags.LOGS), (block, state) -> {
                         if (horizontalDistanceSq(pos, block) <= radiusSq) {
                             String id = BuiltInRegistries.BLOCK.getKey(state.getBlock()).toString();
+                            if (!acceptsLog(direct, id)) return;
                             visibleLogs.computeIfAbsent(id, k -> new ArrayList<>()).add(block.immutable());
                         }
                     });
@@ -1870,6 +1882,7 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
                             double d = horizontalDistanceSq(pos, block);
                             if (d <= radiusSq || d > haloSq || rejectedLogs.containsKey(block)
                                     || (woodFrontier != null && d >= horizontalDistanceSq(pos, woodFrontier))) return;
+                            if (!acceptsLog(direct, BuiltInRegistries.BLOCK.getKey(state.getBlock()).toString())) return;
                             if (!permittedResource(block)) { rejectLog(block, 400); return; }
                             woodFrontier = block.immutable();
                         });

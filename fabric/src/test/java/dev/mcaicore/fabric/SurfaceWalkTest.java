@@ -10,6 +10,16 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 final class SurfaceWalkTest {
+    @Test void directLogSurveyIgnoresOtherSpeciesButCraftingRetainsAlternatives() {
+        var recipes = dev.mcaicore.autonomy.RecipeCatalog.standard();
+        var oak = recipes.gatherSourceFor("minecraft:oak_log").orElseThrow();
+        var stone = recipes.gatherSourceFor("minecraft:cobblestone").orElseThrow();
+        assertTrue(UniversalGoalExecution.acceptsLog(oak, "minecraft:oak_log"));
+        assertFalse(UniversalGoalExecution.acceptsLog(oak, "minecraft:spruce_log"));
+        assertTrue(UniversalGoalExecution.acceptsLog(null, "minecraft:spruce_log"));
+        assertTrue(UniversalGoalExecution.acceptsLog(stone, "minecraft:spruce_log"));
+    }
+
     @Test void coastOnlyBeforeSharpChangesOfHeadingAndNeverExtendTheWindow() {
         var walk = new SurfaceWalk();
         var reverse = new BlockPos(-16, 64, 0);
