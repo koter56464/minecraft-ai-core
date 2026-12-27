@@ -1,7 +1,11 @@
 package dev.mcaicore.fabric;
 
+import com.mojang.blaze3d.platform.InputConstants;
+import net.minecraft.client.KeyMapping;
 import org.lwjgl.sdl.SDLMouse;
 
+import java.util.HashSet;
+import java.util.Set;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 
@@ -16,18 +20,54 @@ final class C3PhysicalInput {
         return button >= 1 && button <= Integer.SIZE && (state & (1 << (button - 1))) != 0;
     }
 
-    static final class FoodUseOverride {
-        private boolean held;
+    static final class GuiPresses {
+        private final Set<InputConstants.Key> held = new HashSet<>();
 
-        void hold(Consumer<Boolean> key) {
-            key.accept(true);
-            held = true;
+        boolean observe(InputConstants.Key key, int action, boolean guiOpen) {
+            if (action == InputConstants.RELEASE || (action == InputConstants.PRESS && !guiOpen)) {
+                held.remove(key);
+            } else if (action == InputConstants.PRESS) {
+                held.add(key);
+            }
+            return !guiOpen && action == InputConstants.REPEAT && held.contains(key);
         }
 
-        void release(BooleanSupplier physical, Consumer<Boolean> key) {
-            if (!held) return;
+        boolean contains(InputConstants.Key key) {
+            return held.contains(key);
+        }
+
+        void clearRestoredMappings() {
+            held.forEach(key -> KeyMapping.set(key, false));
+        }
+    }
+
+    enum UseOwner { FOOD, SHIELD, BOW }
+
+    static final class UseOverride {
+        private UseOwner owner;
+        private boolean held;
+
+        boolean owns(UseOwner requester) { return owner == requester; }
+
+        boolean claim(UseOwner requester) {
+            if (owner != null && owner != requester) return false;
+            owner = requester;
+            return true;
+        }
+
+        void hold(UseOwner requester, Consumer<Boolean> key) {
+            if (!claim(requester)) return;
+            held = true;
+            key.accept(true);
+        }
+
+        boolean release(UseOwner requester, BooleanSupplier physical, Consumer<Boolean> key) {
+            if (!owns(requester)) return false;
+            owner = null;
+            boolean synthetic = held;
             held = false;
-            key.accept(physical.getAsBoolean());
+            if (synthetic) key.accept(physical.getAsBoolean());
+            return true;
         }
     }
 }

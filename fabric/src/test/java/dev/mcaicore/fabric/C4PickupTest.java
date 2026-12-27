@@ -22,6 +22,50 @@ import static dev.mcaicore.C4OakMission.Phase.MINING;
 import static dev.mcaicore.C4OakMission.Phase.SELECTING_TARGET;
 
 final class C4PickupTest {
+    @Test void shelfContactRequiresVanillaOverlapBeforeTheWall() {
+        var shelf = new PickupTerrain.Shelf(new Point(0, 0, 0), net.minecraft.core.Direction.NORTH);
+        var body = new AABB(.2, 0, .2, .8, 1.8, .8);
+        var drop = new AABB(.375, 1, -1.175, .625, 1.25, -.925);
+        assertTrue(shelf.reachable(body, drop));
+        assertTrue(shelf.reachable(body, drop.move(-.64, 0, 0)));
+        assertFalse(shelf.reachable(body, drop.move(-1.3, 0, 0)));
+        assertFalse(shelf.reachable(body, drop.move(0, 0, -.1)));
+        assertTrue(shelf.reachable(body, drop.move(0, 0, .22)));
+        assertFalse(shelf.reachable(body, drop.move(0, 0, .4)));
+        assertFalse(shelf.reachable(body, drop.move(0, 2, 0)));
+        assertFalse(shelf.reachable(body, drop.move(2, 0, 0)));
+    }
+
+    @Test void soleShelfGoalCanStopJustOutsidePickupRangeDespiteCentreOverlap() {
+        var shelf = new PickupTerrain.Shelf(new Point(46, 78, -40), net.minecraft.core.Direction.SOUTH);
+        var centre = new AABB(46.2, 78, -39.8, 46.8, 79.8, -39.2);
+        var drop = new AABB(45.610, 79, -38.295, 45.860, 79.25, -38.045);
+        var stopped = centre.move(0, 0, -.11);
+        assertTrue(C4FabricExecution.canTouch(centre, drop));
+        assertFalse(C4FabricExecution.canTouch(stopped, drop));
+        assertTrue(shelf.reachable(centre, drop));
+        assertTrue(C4FabricExecution.canTouch(stopped.move(0, 0, .09), drop));
+        assertFalse(shelf.reachable(centre, drop.move(0, 0, .4)));
+    }
+
+    @Test void canopyContactNeedsAnInwardStepAndNeverRenewsItsBudget() {
+        var feet = new BlockPos(14, 84, -23);
+        var body = new AABB(14.35, 84, -22.95, 14.95, 85.8, -22.35);
+        var drop = new AABB(12.9984, 84, -21.4615, 13.2484, 84.25, -21.2115);
+        assertTrue(PickupTerrain.shortContact(body, drop, feet, 49));
+        assertFalse(PickupTerrain.shortContact(body, drop, feet, -49));
+        assertFalse(PickupTerrain.shortContact(body, drop.move(-.2, 0, 0), feet, 49));
+        assertFalse(PickupTerrain.shortContact(body.move(-.2, 0, 0), drop, feet, 49));
+        var pending = new GatherDrops.Pending(feet, 0, 0);
+        assertFalse(pending.canAlignForContact(1));
+        pending.recordLocalFailure("STOPPED_WITHOUT_VERIFIED_ARRIVAL", 2);
+        assertTrue(pending.canAlignForContact(10));
+        assertFalse(pending.canAlignForContact(26));
+        pending.contactStepIssued(27);
+        assertTrue(pending.waitingForContact(feet, 28));
+        assertFalse(pending.canAlignForContact(40));
+    }
+
     private static final Point START = new Point(0, 64, 0);
     private static final Point NEAR_SIDE = new Point(1, 64, 0);
     private static final Point OTHER_SIDE = new Point(1, 64, 1);

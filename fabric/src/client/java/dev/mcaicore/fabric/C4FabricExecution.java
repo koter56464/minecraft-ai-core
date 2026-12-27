@@ -1,5 +1,7 @@
 package dev.mcaicore.fabric;
 
+import dev.mcaicore.Flight;
+
 import baritone.api.IBaritone;
 import baritone.api.utils.input.Input;
 import dev.mcaicore.C4OakDiscovery;
@@ -66,6 +68,8 @@ final class C4FabricExecution implements C4OakMission.Game {
     private final Logger log;
     private final NavFlightRecorder navRecorder;
     private final NativeBaritoneNavigator nativeNav;
+    private ClientWorldProtection worldProtection;
+    private Supplier<AiCoreConfig> configSupplier = AiCoreConfig::defaults;
     private final Map<Point, Long> excluded = new HashMap<>();
     private final Set<Point> remaining = new HashSet<>();
     private final Set<Point> unreachableLogs = new HashSet<>();
@@ -82,7 +86,7 @@ final class C4FabricExecution implements C4OakMission.Game {
     private int radius, discoveryLimit, initialInventory, candidateIndex, replans, ineffectiveApproaches;
     private long selectionStarted, lastBreakProgress;
     private int breakStage;
-    private boolean breaking, sawTree, returnStanding;
+    private boolean breaking, treeStarted, sawTree, returnStanding;
     private C4TreeSearch search;
     private List<Tree> candidates;
     private Tree fixed;
@@ -133,6 +137,11 @@ final class C4FabricExecution implements C4OakMission.Game {
         }
     }
 
+    void configureProtection(ClientWorldProtection worldProtection, Supplier<AiCoreConfig> configSupplier) {
+        this.worldProtection = worldProtection;
+        this.configSupplier = configSupplier != null ? configSupplier : AiCoreConfig::defaults;
+    }
+
     boolean isNativeNavActive() {
         return nativeNav != null && nativeNav.isActive();
     }
@@ -149,6 +158,10 @@ final class C4FabricExecution implements C4OakMission.Game {
             return null;
         }
         BlockPos origin = client.player.blockPosition();
+        if (!ExecutionBounds.contains(world.recordedHome(), origin)) {
+            rejection.accept(ExecutionBounds.reject("PLAYER_OUTSIDE_HOME_RADIUS", world.recordedHome(), origin));
+            return null;
+        }
         String groundFailure = world.validateHomeGround(origin, client.player.onGround());
         if (groundFailure != null) {
             rejection.accept("check=HOME reason=" + groundFailure + " home=(" + origin.toShortString() + ")");
@@ -191,6 +204,8 @@ final class C4FabricExecution implements C4OakMission.Game {
     @Override public void miningAccepted() { accepted.run(); }
 
     @Override public Step tick(Phase phase, long tick, int confirmed) {
+        if (world != null && !ExecutionBounds.contains(world.recordedHome(), client.player.blockPosition()))
+            return failure("PLAYER_OUTSIDE_HOME_RADIUS");
         if (!home.dimension().equals(position().dimension())) return failure("HOME_RETURN_FAILED");
         return switch (phase) {
             case SELECTING_TARGET -> select(tick);
@@ -232,8 +247,28 @@ final class C4FabricExecution implements C4OakMission.Game {
         while (candidateIndex < candidates.size()) {
             Tree tree = candidates.get(candidateIndex++);
             sawTree = true;
-            if (excluded.getOrDefault(tree.anchor(), 0L) > tick || !tree.logs().stream().anyMatch(hasOak)) continue;
+            if (excluded.getOrDefault(tree.anchor(), 0L) > tick) {
+                Flight.event("Rejected", "C4.tree", "candidate", candidateIndex, "reason", "EXCLUDED");
+                continue;
+            }
+            if (!tree.logs().stream().anyMatch(hasOak)) {
+                Flight.event("Rejected", "C4.tree", "candidate", candidateIndex, "reason", "NO_OAK");
+                continue;
+            }
+            if (worldProtection != null) {
+                var verdict = worldProtection.inspectHarvestTarget(pos(tree.anchor()), configSupplier.get().protectStructures());
+                if (verdict.protectedCell()) {
+                    Flight.event("Rejected", "C4.tree", "candidate", candidateIndex, "reason", "PROTECTED",
+                            "score", verdict.score());
+                    log.info("MCAICORE C4 tree_protected_skipped anchor={} reason={} score={}",
+                            tree.anchor(), verdict.reason(), verdict.score());
+                    continue;
+                }
+            }
+            Flight.plan("C4.tree", "candidate", candidateIndex, "logs", tree.logs().size(),
+                    "sourceCategory", "LOADED_CHUNK_UNFILTERED");
             fixed = tree;
+            treeStarted = false;
             remaining.clear();
             remaining.addAll(tree.logs());
             unreachableLogs.clear();
@@ -275,6 +310,10 @@ final class C4FabricExecution implements C4OakMission.Game {
     }
 
     Step excludeTree(long tick, TreeExit exit) {
+        if (exit == TreeExit.UNREACHABLE && treeStarted) {
+            log.warn("MCAICORE C4 tree_incomplete anchor={} remaining={}", fixed.anchor(), remaining);
+            return failure("TREE_INCOMPLETE");
+        }
         stop();
         excluded.put(fixed.anchor(), tick + C4TreeSearch.EXCLUSION_TICKS);
         log.info("MCAICORE C4 target_excluded anchor={} until={} reason={}",
@@ -290,16 +329,18 @@ final class C4FabricExecution implements C4OakMission.Game {
     }
 
     private Step mine(long tick, int confirmed) {
-        if (confirmed >= C4OakMission.REQUIRED && inventoryReady()) {
-            stop();
-            log.info("MCAICORE C4 mining_quota confirmed={} inventory={}", confirmed, world.inventoryCount(C4OakMission.OAK));
-            return phase(Phase.RETURNING_HOME);
-        }
         var token = taskToken.get();
         var activeDrops = IntegratedServerProvenance.activeOakDrops(token);
         var latest = IntegratedServerProvenance.latestOakDrop(token).orElse(null);
         var link = selectActiveDropLink(activeDrops, latest);
-        return miningStep(tick, link, this::visiblePickup, () -> mineTree(tick), exit -> excludeTree(tick, exit));
+        return miningStep(tick, link, this::visiblePickup, () -> mineTree(tick), exit -> {
+            if (exit == TreeExit.EXHAUSTED && confirmed >= C4OakMission.REQUIRED && inventoryReady()) {
+                log.info("MCAICORE C4 tree_exhausted anchor={} confirmed={}", fixed.anchor(), confirmed);
+                stop();
+                return phase(Phase.RETURNING_HOME);
+            }
+            return excludeTree(tick, exit);
+        });
     }
 
     OakDropLink selectActiveDropLink(List<OakDropLink> activeDrops, OakDropLink latest) {
@@ -328,6 +369,11 @@ final class C4FabricExecution implements C4OakMission.Game {
 
     Step miningStep(long tick, OakDropLink link, Function<OakDropLink, PickupView> visible,
                     Supplier<Step> mine, Function<TreeExit, Step> exclude) {
+        if (Flight.enabled() && link != null) {
+            for (var entity : link.entities())
+                Flight.event("DropLinked", "integrated", "block", link.block(), "drop", entity,
+                        "attemptMatch", "POSITION_WITHIN_LEASE");
+        }
         return miningOrder.tick(tick, link, committed -> preparePickup(tick, committed),
                 () -> pickup != null && pursuePickup(tick, link, visible), mine, exclude);
     }
@@ -373,7 +419,6 @@ final class C4FabricExecution implements C4OakMission.Game {
                 failedApproachCells.clear();
             } else {
                 remaining.removeIf(p -> loaded(p) && !oak(p));
-                remaining.removeAll(unreachableLogs);
                 if (remaining.isEmpty()) return deferTreeExit(tick, TreeExit.EXHAUSTED);
                 if (ineffectiveApproaches >= MAX_INEFFECTIVE_APPROACHES) {
                     log.info("MCAICORE C4 tree_approach_stalled anchor={} pos={} remaining={}",
@@ -389,13 +434,21 @@ final class C4FabricExecution implements C4OakMission.Game {
                 return phase(Phase.MINING);
             }
         }
-        var hit = hit(attacked, client.player.getEyePosition());
+        // The tree anchor can be outside a protection zone that includes an upper log.
+        // A zone or structure can appear during a swing, before the cached verdict expires.
+        if (!ExecutionBounds.possibleContact(world.recordedHome(), pos(attacked)))
+            return failure("PICKUP_OUTSIDE_HOME_RADIUS");
+        if (worldProtection != null && worldProtection.inspectHarvestTarget(
+                pos(attacked), configSupplier.get().protectStructures()).protectedCell()) {
+            Flight.event("Rejected", "C4.mine", "block", pos(attacked), "reason", "PROTECTED_CELL");
+            return deferTreeExit(tick, TreeExit.UNREACHABLE);
+        }
+        var hit = world.miningHit(pos(attacked));
         if (hit == null) {
             log.info("MCAICORE C4 fixed_break_reposition anchor={} block={} position={}",
                     fixed.anchor(), attacked, position());
             stopBreaking();
             unreachableLogs.add(attacked);
-            remaining.remove(attacked);
             attacked = null;
             if (remaining.isEmpty()) return deferTreeExit(tick, TreeExit.UNREACHABLE);
             return reserveReplan() ? phase(Phase.MINING) : deferTreeExit(tick, TreeExit.UNREACHABLE);
@@ -404,19 +457,28 @@ final class C4FabricExecution implements C4OakMission.Game {
             log.info("MCAICORE C4 fixed_break_stalled anchor={} block={}", fixed.anchor(), attacked);
             stopBreaking();
             unreachableLogs.add(attacked);
-            remaining.remove(attacked);
             attacked = null;
             return remaining.isEmpty() ? deferTreeExit(tick, TreeExit.UNREACHABLE) : phase(Phase.MINING);
         }
-        selectAxe();
+        if (Flight.enabled()) Flight.plan("C4.mine", "hit", true, "breaking", breaking,
+                "stage", breakStage, "sinceProgress", tick-lastBreakProgress, "remaining", remaining.size());
+        if (taskToken.get() == null || !selectAxe() || !client.player.getMainHandItem().canDestroyBlock(
+                client.level.getBlockState(pos(attacked)), client.level, pos(attacked), client.player)) {
+            return deferTreeExit(tick, TreeExit.UNREACHABLE);
+        }
         // Pickup can finish and the next attack can start within this same client tick.
         IntegratedServerProvenance.arm(taskToken.get(), client.player.getUUID());
         if (!breaking) {
             log.info("MCAICORE C4 fixed_break anchor={} block={}", fixed.anchor(), attacked);
+            treeStarted = true;
             breaking = true;
+            long call1 = Flight.attempt("C4FabricExecution.clickBlock", "block", pos(attacked), "face", hit.getDirection());
             baritone.getPlayerContext().playerController().clickBlock(pos(attacked), hit.getDirection());
+            Flight.returned("C4FabricExecution.clickBlock", call1);
         } else {
+            long call2 = Flight.attempt("C4FabricExecution.onPlayerDamageBlock", "block", pos(attacked), "face", hit.getDirection());
             baritone.getPlayerContext().playerController().onPlayerDamageBlock(pos(attacked), hit.getDirection());
+            Flight.returned("C4FabricExecution.onPlayerDamageBlock", call2);
         }
         int progress = client.gameMode.getDestroyStage();
         if (progress > breakStage) {
@@ -487,7 +549,11 @@ final class C4FabricExecution implements C4OakMission.Game {
         var item = link == null ? null : visible.apply(link);
         if (item == null) {
             if (route != null) retryPickup("ENTITY_NOT_VISIBLE");
-            if (tick < pickup.visibleUntil) return true;
+            if (tick < pickup.visibleUntil) {
+                Flight.event("Wait", "C4.pickup", "reason", link == null ? "LINK" : "VISIBILITY",
+                        "confirmation", true, "remaining", pickup.visibleUntil-tick);
+                return true;
+            }
             return finishPickup(link == null ? "NO_COMMITTED_LINK" : "ENTITY_NOT_VISIBLE");
         }
 
@@ -516,17 +582,24 @@ final class C4FabricExecution implements C4OakMission.Game {
             }
         }
         if (pickup.reachedCell != null) {
-            if (tick < pickup.waitUntil && canTouch(player, drop)) return true;
+            if (tick < pickup.waitUntil && canTouch(player, drop)) {
+                Flight.event("Wait", "C4.pickup", "reason", "TAKE", "confirmation", true,
+                        "remaining", pickup.waitUntil-tick);
+                return true;
+            }
             retryPickup("NO_PICKUP_AT_CELL");
         }
         var feet = BlockPos.containing(from);
         var standing = new Point(feet.getX(), feet.getY(), feet.getZ());
         boolean canTouchHere = !pickup.tried.contains(standing) && canTouch(player, drop);
         if (item.airborne() && tick < pickup.settleUntil) {
+            Flight.event("Wait", "C4.pickup", "reason", "AIRBORNE", "confirmation", true,
+                    "remaining", pickup.settleUntil-tick);
             // Drop is still falling from an upper log; wait for it to land before burning retry attempts.
             return true;
         }
         if (!pickup.beginAttempt(tick)) return finishPickup(pickup.lastFailure);
+        Flight.plan("C4.pickup", "touch", canTouchHere, "attempt", pickup.attempts);
         if (canTouchHere) {
             pickup.reachedCell = standing;
             pickup.waitUntil = tick + PICKUP_WAIT_TICKS;
@@ -572,7 +645,8 @@ final class C4FabricExecution implements C4OakMission.Game {
 
         Step defer(long tick, TreeExit exit) {
             pendingExit = exit;
-            exitAfter = tick + PICKUP_WAIT_TICKS;
+            // Short 4-tick grace instead of 20-tick unconditional freeze after last log pickup is already closed.
+            exitAfter = tick + 4;
             return phase(Phase.MINING);
         }
 
@@ -781,6 +855,8 @@ final class C4FabricExecution implements C4OakMission.Game {
             if (!quiet && ++settleWait >= C4SegmentedRoute.PLANNING_TIMEOUT) {
                 return homeFailure("NOT_QUIET", observed);
             }
+            Flight.plan("C4.home", "within", within, "quiet", quiet, "fallback", usingHomeFallback,
+                    "stable", arrival.stableTicks(), "confirmed", confirmed);
             if (arrival.observe(true, !quiet)) {
                 log.info("MCAICORE C4 home_arrival exactHome={} activeHome={} fallback={} position={} stableTicks={} quiet={} confirmed={}",
                         home, activeHome, usingHomeFallback, observed, arrival.stableTicks(), quiet, confirmed);
@@ -889,9 +965,8 @@ final class C4FabricExecution implements C4OakMission.Game {
 
     private Point findMineableLog() {
         if (fixed == null || client == null || client.player == null) return null;
-        Vec3 eye = client.player.getEyePosition();
         for (Point p : orderedRemainingLogs()) {
-            if (hit(p, eye) != null) return p;
+            if (world.miningHit(pos(p)) != null) return p;
         }
         return null;
     }
@@ -910,10 +985,6 @@ final class C4FabricExecution implements C4OakMission.Game {
         return orderedRemainingLogs().stream().anyMatch(p -> hitWithMargin(p, eye, APPROACH_REACH_MARGIN) != null);
     }
 
-    private BlockHitResult hit(Point p, Vec3 eye) {
-        return hitWithMargin(p, eye, 0.0);
-    }
-
     private BlockHitResult hitWithMargin(Point p, Vec3 eye, double reachMargin) {
         if (!loaded(p)) return null;
         Vec3 center = Vec3.atCenterOf(pos(p));
@@ -923,15 +994,20 @@ final class C4FabricExecution implements C4OakMission.Game {
         return hit.getType() == HitResult.Type.BLOCK && hit.getBlockPos().equals(pos(p)) ? hit : null;
     }
 
-    private void selectAxe() {
+    private boolean selectAxe() {
         var inventory = client.player.getInventory();
-        if (client.player.getMainHandItem().is(ItemTags.AXES)) return;
+        if (client.player.getMainHandItem().is(ItemTags.AXES)
+                && UniversalGoalExecution.canKeepMining(client.player.getMainHandItem())) return true;
         for (int slot = 0; slot < 9; slot++) {
-            if (inventory.getItem(slot).is(ItemTags.AXES)) {
+            if (inventory.getItem(slot).is(ItemTags.AXES)
+                    && UniversalGoalExecution.canKeepMining(inventory.getItem(slot))) {
+                long call3 = Flight.attempt("C4FabricExecution.setSelectedSlot", "slot", slot);
                 inventory.setSelectedSlot(slot);
-                return;
+                Flight.returned("C4FabricExecution.setSelectedSlot", call3);
+                return true;
             }
         }
+        return UniversalGoalExecution.selectSafeFallback(client.player);
     }
 
     boolean keepingBreak() { return breaking; }
@@ -970,7 +1046,11 @@ final class C4FabricExecution implements C4OakMission.Game {
     private void stopBreaking() {
         if (!breaking) return;
         breaking = false;
-        if (client.gameMode != null) baritone.getPlayerContext().playerController().resetBlockRemoving();
+        if (client.gameMode != null && client.gameMode.isDestroying()) {
+            long call4 = Flight.attempt("C4FabricExecution.resetBlockRemoving");
+            baritone.getPlayerContext().playerController().resetBlockRemoving();
+            Flight.returned("C4FabricExecution.resetBlockRemoving", call4);
+        }
     }
 
     private C4TreeSearch.Block scanBlock(Point point) {
@@ -1033,7 +1113,10 @@ final class C4FabricExecution implements C4OakMission.Game {
         Map<Point, Integer> cellLowestLogY = new HashMap<>();
         for (Point logPos : orderedRemainingLogs()) {
             for (int dx = -4; dx <= 4; dx++) {
-                for (int dy = -2; dy <= 2; dy++) {
+                // The observer's eye is above their feet. Canopy logs can be in reach
+                // from ground several blocks below the target, especially below the trunk.
+                int below = (int) Math.ceil(client.player.blockInteractionRange() + client.player.getEyeHeight());
+                for (int dy = -below; dy <= 2; dy++) {
                     for (int dz = -4; dz <= 4; dz++) {
                         Point candidate = logPos.offset(dx, dy, dz);
                         if (!canMineHere && candidate.equals(origin)) continue;
@@ -1084,6 +1167,7 @@ final class C4FabricExecution implements C4OakMission.Game {
     }
 
     private boolean isWithinTravelBounds(BlockPos p) {
+        if (world != null && !ExecutionBounds.contains(world.recordedHome(), p)) return false;
         if (homeBlock == null) return true;
         int limit = travelBoundRadius();
         return pos(homeBlock).distSqr(p) <= (double) limit * limit;
@@ -1112,6 +1196,10 @@ final class C4FabricExecution implements C4OakMission.Game {
             return C4FabricExecution.this.loaded(new Point(p.getX(), p.getY(), p.getZ()));
         }
         @Override public boolean isStandable(Point p) { return C4FabricExecution.this.standable(p); }
+        @Override public boolean isPlayerInWater() { return client != null && client.player != null && client.player.isInWater(); }
+        @Override public boolean isWaterSurface(BlockPos p) { return WaterOverhangBypass.isWaterSurface(client, p); }
+        @Override public boolean hasLowWaterCeiling(BlockPos p) { return WaterOverhangBypass.hasLowWaterCeiling(client, p); }
+        @Override public boolean isOpenWaterSurface(BlockPos p) { return WaterOverhangBypass.isOpenWaterSurface(client, p); }
         @Override public boolean isWithinTravelBounds(BlockPos p) {
             return C4FabricExecution.this.isWithinTravelBounds(p);
         }
@@ -1254,6 +1342,15 @@ final class C4FabricExecution implements C4OakMission.Game {
         private RouteResult advance(long tick) {
             if (nativeNav == null) return fail("BARITONE_UNAVAILABLE");
             if (!nativeNav.isActive()) {
+                if (("TREE_APPROACH".equals(purpose) || "FIXED_TREE_APPROACH".equals(purpose))
+                        && taskToken.get() != null && client.player.onGround()
+                        && loaded(current()) && isWithinTravelBounds(client.player.blockPosition())
+                        && !isProtectedCell(client.player.blockPosition()) && target.test(current())) {
+                    destination = current();
+                    Flight.event("DecisionTrace", "C4.mine", "action", "STAY", "reachable", true,
+                            "reject", "APPROACH_UNNECESSARY");
+                    return RouteResult.REACHED;
+                }
                 int planningLimit = pickup == null ? C4SegmentedRoute.PLANNING_TIMEOUT : PICKUP_PLAN_TICKS;
                 boolean started = nativeNav.startLeg(purpose, nativeGoals.get(), target, tick, planningLimit);
                 if (!started) {

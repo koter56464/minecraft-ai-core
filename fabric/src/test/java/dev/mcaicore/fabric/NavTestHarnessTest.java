@@ -362,8 +362,8 @@ final class NavTestHarnessTest {
     }
 
     @Test
-    void fixtureDefinesAllFiveFixedScenariosWithValidSemantics() {
-        assertEquals(5, NavTestFixture.ScenarioId.values().length);
+    void fixtureDefinesAllFixedScenariosWithValidSemantics() {
+        assertEquals(6, NavTestFixture.ScenarioId.values().length);
         for (var id : NavTestFixture.ScenarioId.values()) {
             var s = NavTestFixture.get(id);
             assertNotNull(s, "Missing scenario " + id);
@@ -376,7 +376,7 @@ final class NavTestHarnessTest {
                 Point a = pts.get(i - 1), b = pts.get(i);
                 int manhattan = Math.abs(b.x() - a.x()) + Math.abs(b.z() - a.z());
                 int dy = b.y() - a.y();
-                assertEquals(1, manhattan, "Non-cardinal step in " + id);
+                assertEquals(id == NavTestFixture.ScenarioId.PARKOUR && i == 3 ? 3 : 1, manhattan, "Non-cardinal step in " + id);
                 assertTrue(Math.abs(dy) <= 1, "Step |dy| > 1 in " + id);
             }
         }

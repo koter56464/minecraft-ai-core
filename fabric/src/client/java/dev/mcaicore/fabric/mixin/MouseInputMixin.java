@@ -15,4 +15,10 @@ abstract class MouseInputMixin {
     private void mcaicore$observeButton(long window, MouseButtonInfo button, int action, CallbackInfo callback) {
         MinecraftAiCoreClient.onLocalInput(window, InputConstants.Type.MOUSE.getOrCreate(button.button()), action);
     }
+
+    @Inject(method = "grabMouse", at = @At(value = "INVOKE",
+            target = "Lnet/minecraft/client/KeyMapping;setAll()V", shift = At.Shift.AFTER))
+    private void mcaicore$clearRestoredGuiKeys(CallbackInfo callback) {
+        MinecraftAiCoreClient.clearRestoredGuiKeys();
+    }
 }

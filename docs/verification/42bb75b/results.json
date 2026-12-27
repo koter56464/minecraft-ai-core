@@ -1,0 +1,806 @@
+{
+  "head": "42bb75baa0a3108149768e38aa16e57d81c4a3c7",
+  "branch": "research/codex-stabilization",
+  "sha256": "9D04E3355AC4C5183C8FCC3720D3C76067C89AA90C27D9B68D9A99AA55AF4EF5",
+  "identicalClasses": 374,
+  "units": {
+    "core": {
+      "tests": 243,
+      "failures": 0,
+      "skipped": 0,
+      "errors": 0,
+      "passed": 243
+    },
+    "research-modules": {
+      "tests": 47,
+      "failures": 0,
+      "skipped": 0,
+      "errors": 0,
+      "passed": 47
+    },
+    "fabric": {
+      "tests": 283,
+      "failures": 0,
+      "skipped": 0,
+      "errors": 0,
+      "passed": 283
+    }
+  },
+  "date": "2026-12-17",
+  "artifact": "mcaicore-0.4.0-dev.jar",
+  "python": {
+    "replaySchema": 11,
+    "milestonesPreset": 1
+  },
+  "m3Ms": {
+    "p50": 0.485,
+    "p95": 0.865,
+    "p99": 0.968
+  },
+  "suites": {
+    "fast": {
+      "allPassed": true,
+      "workers": 3,
+      "wallSeconds": 395.2,
+      "cases": [
+        {
+          "test": "StationaryMiningGameTest",
+          "worker": 0,
+          "result": "PASS"
+        },
+        {
+          "test": "FoodAcquisitionGameTest",
+          "worker": 0,
+          "result": "PASS"
+        },
+        {
+          "test": "LateFoodRecoveryGameTest",
+          "worker": 0,
+          "result": "PASS"
+        },
+        {
+          "test": "UniversalGoalRecoveryGameTest",
+          "worker": 0,
+          "result": "PASS"
+        },
+        {
+          "test": "MixedBoundaryGameTest",
+          "worker": 0,
+          "result": "PASS"
+        },
+        {
+          "test": "CraftingWorkstationGameTest",
+          "worker": 0,
+          "result": "PASS"
+        },
+        {
+          "test": "GatherMergeGameTest",
+          "worker": 0,
+          "result": "PASS"
+        },
+        {
+          "test": "PickupReplacementGameTest",
+          "worker": 0,
+          "result": "PASS"
+        },
+        {
+          "test": "TerracePickupGameTest",
+          "worker": 0,
+          "result": "PASS"
+        },
+        {
+          "test": "HumanControlGameTest",
+          "worker": 0,
+          "result": "PASS"
+        },
+        {
+          "test": "OakReturnGameTest",
+          "worker": 1,
+          "result": "PASS"
+        },
+        {
+          "test": "MiningPickupGameTest",
+          "worker": 1,
+          "result": "PASS"
+        },
+        {
+          "test": "NativeNavigationGameTest",
+          "worker": 1,
+          "result": "PASS"
+        },
+        {
+          "test": "GuardMiningRecoveryGameTest",
+          "worker": 1,
+          "result": "PASS"
+        },
+        {
+          "test": "SpawnHomeRegressionGameTest",
+          "worker": 1,
+          "result": "PASS"
+        },
+        {
+          "test": "CreeperEscapeGameTest",
+          "worker": 1,
+          "result": "PASS"
+        },
+        {
+          "test": "MovingHuntSmoothnessGameTest",
+          "worker": 1,
+          "result": "PASS"
+        },
+        {
+          "test": "QuarryContactGameTest",
+          "worker": 1,
+          "result": "PASS"
+        },
+        {
+          "test": "ChunkResidencyGameTest",
+          "worker": 1,
+          "result": "PASS"
+        },
+        {
+          "test": "OpenScreenAutonomyGameTest",
+          "worker": 1,
+          "result": "PASS"
+        },
+        {
+          "test": "BuriedResourceReturnGameTest",
+          "worker": 2,
+          "result": "PASS"
+        },
+        {
+          "test": "DiamondPickaxeFurnaceGameTest",
+          "worker": 2,
+          "result": "PASS"
+        },
+        {
+          "test": "SurvivalBlockersGameTest",
+          "worker": 2,
+          "result": "PASS"
+        },
+        {
+          "test": "BoundaryRefreshGameTest",
+          "worker": 2,
+          "result": "PASS"
+        },
+        {
+          "test": "LowCeilingPickupGameTest",
+          "worker": 2,
+          "result": "PASS"
+        },
+        {
+          "test": "StationaryOakGameTest",
+          "worker": 2,
+          "result": "PASS"
+        },
+        {
+          "test": "MeleeGameTest",
+          "worker": 2,
+          "result": "PASS"
+        },
+        {
+          "test": "PreviewLifecycleGameTest",
+          "worker": 2,
+          "result": "PASS"
+        },
+        {
+          "test": "AiCoreGuiGameTest",
+          "worker": 2,
+          "result": "PASS"
+        },
+        {
+          "test": "DelayedBreakGameTest",
+          "worker": 2,
+          "result": "PASS"
+        },
+        {
+          "test": "PickupHandoffGameTest",
+          "worker": 2,
+          "result": "PASS"
+        }
+      ]
+    },
+    "extra": {
+      "allPassed": true,
+      "workers": 3,
+      "wallSeconds": 45.31,
+      "cases": [
+        {
+          "test": "AuditQuarryProofGameTest",
+          "worker": 0,
+          "result": "PASS"
+        },
+        {
+          "test": "HomeBoundaryGameTest",
+          "worker": 0,
+          "result": "PASS"
+        },
+        {
+          "test": "AuditWorksiteGameTest",
+          "worker": 1,
+          "result": "PASS"
+        },
+        {
+          "test": "CanopyHomeGameTest",
+          "worker": 2,
+          "result": "PASS"
+        }
+      ]
+    },
+    "full": {
+      "allPassed": true,
+      "workers": 1,
+      "wallSeconds": 26.6,
+      "cases": [
+        {
+          "test": "FullInventoryDiamondGameTest",
+          "worker": 0,
+          "result": "PASS"
+        }
+      ]
+    },
+    "milestones": {
+      "allPassed": false,
+      "workers": 3,
+      "wallSeconds": 230.68,
+      "cases": [
+        {
+          "test": "CraftThreeTntCombatGameTest",
+          "worker": 0,
+          "result": "FAIL",
+          "evidence": "RETURN_HOME_ROUTE_FAILED:NO_SAFE_GOAL"
+        },
+        {
+          "test": "HomeChestFullDiamondArmorGameTest",
+          "worker": 1,
+          "result": "PASS",
+          "evidence": "FULL_ARMOR_SERVER_PASS mined=23 stored=1 equipped=4"
+        },
+        {
+          "test": "NetherSafeHomeReturnGameTest",
+          "worker": 2,
+          "result": "PASS",
+          "evidence": "NETHER_HOME_SERVER_PASS distance=45 ticks=179"
+        }
+      ]
+    },
+    "canopy": {
+      "allPassed": true,
+      "workers": 1,
+      "wallSeconds": 36.16,
+      "cases": [
+        {
+          "test": "ReplayCanopyGameTest",
+          "worker": 0,
+          "result": "PASS"
+        }
+      ]
+    },
+    "ascent": {
+      "allPassed": true,
+      "workers": 1,
+      "wallSeconds": 24.1,
+      "cases": [
+        {
+          "test": "ShortAscentGameTest",
+          "worker": 0,
+          "result": "PASS"
+        }
+      ]
+    },
+    "furnace1": {
+      "allPassed": true,
+      "workers": 1,
+      "wallSeconds": 68.97,
+      "cases": [
+        {
+          "test": "DiamondPickaxeFurnaceGameTest",
+          "worker": 0,
+          "result": "PASS"
+        }
+      ]
+    },
+    "furnace2": {
+      "allPassed": true,
+      "workers": 1,
+      "wallSeconds": 68.89,
+      "cases": [
+        {
+          "test": "DiamondPickaxeFurnaceGameTest",
+          "worker": 0,
+          "result": "PASS"
+        }
+      ]
+    },
+    "furnace3": {
+      "allPassed": true,
+      "workers": 1,
+      "wallSeconds": 69.37,
+      "cases": [
+        {
+          "test": "DiamondPickaxeFurnaceGameTest",
+          "worker": 0,
+          "result": "PASS"
+        }
+      ]
+    },
+    "combat1": {
+      "allPassed": true,
+      "workers": 1,
+      "wallSeconds": 238.45,
+      "cases": [
+        {
+          "test": "CraftThreeTntCombatGameTest",
+          "worker": 0,
+          "result": "PASS",
+          "evidence": "COMBAT_SERVER kills=28 shots=98 health=20.0"
+        }
+      ]
+    },
+    "combat2": {
+      "allPassed": true,
+      "workers": 1,
+      "wallSeconds": 237.92,
+      "cases": [
+        {
+          "test": "CraftThreeTntCombatGameTest",
+          "worker": 0,
+          "result": "PASS",
+          "evidence": "COMBAT_SERVER kills=28 shots=100 health=20.0"
+        }
+      ]
+    },
+    "A7771402": {
+      "allPassed": true,
+      "workers": 1,
+      "wallSeconds": 434.48,
+      "cases": [
+        {
+          "test": "NaturalValleyStressGameTest",
+          "worker": 0,
+          "result": "PASS"
+        }
+      ]
+    },
+    "A3241517": {
+      "allPassed": true,
+      "workers": 1,
+      "wallSeconds": 601.53,
+      "cases": [
+        {
+          "test": "NaturalHillStressGameTest",
+          "worker": 0,
+          "result": "PASS"
+        }
+      ]
+    },
+    "A2026121401": {
+      "allPassed": true,
+      "workers": 1,
+      "wallSeconds": 543.77,
+      "cases": [
+        {
+          "test": "NaturalForestSeedStressGameTest",
+          "worker": 0,
+          "result": "PASS"
+        }
+      ]
+    },
+    "A4242424242": {
+      "allPassed": false,
+      "workers": 1,
+      "wallSeconds": 29.33,
+      "cases": [
+        {
+          "test": "NaturalSecondSeedStressGameTest",
+          "worker": 0,
+          "result": "FAIL"
+        }
+      ]
+    },
+    "A931625087": {
+      "allPassed": false,
+      "workers": 1,
+      "wallSeconds": 1148.39,
+      "cases": [
+        {
+          "test": "AuditControlAGameTest",
+          "worker": 0,
+          "result": "FAIL"
+        }
+      ]
+    },
+    "A1134905636248016745": {
+      "allPassed": true,
+      "workers": 1,
+      "wallSeconds": 473.94,
+      "cases": [
+        {
+          "test": "NaturalSeedGameTest",
+          "worker": 0,
+          "result": "PASS"
+        }
+      ]
+    },
+    "A3382160634631401811": {
+      "allPassed": true,
+      "workers": 1,
+      "wallSeconds": 741.09,
+      "cases": [
+        {
+          "test": "NaturalSeedGameTest",
+          "worker": 0,
+          "result": "PASS"
+        }
+      ]
+    },
+    "B7771402": {
+      "allPassed": true,
+      "workers": 1,
+      "wallSeconds": 503.25,
+      "cases": [
+        {
+          "test": "NaturalValleyStressGameTest",
+          "worker": 0,
+          "result": "PASS"
+        }
+      ]
+    }
+  },
+  "natural": {
+    "A7771402": {
+      "seed": "7771402",
+      "cohort": "development",
+      "result": "PASS",
+      "serverTicks": 8225,
+      "benchTicks": 8225,
+      "alive": true,
+      "diamondPickaxes": 1,
+      "outcome": "COMPLETED_CONFIRMED",
+      "delta": 1,
+      "meters": 447.09,
+      "breakTicks": 4513,
+      "recoveryTicks": 52
+    },
+    "A3241517": {
+      "seed": "3241517",
+      "cohort": "development",
+      "result": "PASS",
+      "serverTicks": 11599,
+      "benchTicks": 11599,
+      "alive": true,
+      "diamondPickaxes": 1,
+      "outcome": "COMPLETED_CONFIRMED",
+      "delta": 1,
+      "meters": 1025.68,
+      "breakTicks": 5280,
+      "recoveryTicks": 1123
+    },
+    "A2026121401": {
+      "seed": "2026121401",
+      "cohort": "development",
+      "result": "PASS",
+      "serverTicks": 10433,
+      "benchTicks": 10433,
+      "alive": true,
+      "diamondPickaxes": 1,
+      "outcome": "COMPLETED_CONFIRMED",
+      "delta": 1,
+      "meters": 714.56,
+      "breakTicks": 4722,
+      "recoveryTicks": 1450
+    },
+    "A4242424242": {
+      "seed": "4242424242",
+      "cohort": "development",
+      "result": "NO_NEARBY_SAFE_HOME",
+      "serverTicks": 118,
+      "benchTicks": 118,
+      "alive": true,
+      "diamondPickaxes": 0,
+      "outcome": "PATH_FAILED",
+      "delta": 0,
+      "meters": 7.1,
+      "breakTicks": 55,
+      "recoveryTicks": 0
+    },
+    "A931625087": {
+      "seed": "931625087",
+      "cohort": "development",
+      "result": "PLAYER_LIFE_CHANGED",
+      "serverTicks": 16932,
+      "benchTicks": 16931,
+      "alive": false,
+      "diamondPickaxes": 0,
+      "outcome": "CANCELLED_BY_GUARD",
+      "delta": 0,
+      "meters": 1402.04,
+      "breakTicks": 8194,
+      "recoveryTicks": 1841
+    },
+    "A1134905636248016745": {
+      "seed": "1134905636248016745",
+      "cohort": "previous",
+      "result": "PASS",
+      "serverTicks": 8916,
+      "benchTicks": 8916,
+      "alive": true,
+      "diamondPickaxes": 1,
+      "outcome": "COMPLETED_CONFIRMED",
+      "delta": 1,
+      "meters": 372.93,
+      "breakTicks": 5461,
+      "recoveryTicks": 114
+    },
+    "A3382160634631401811": {
+      "seed": "3382160634631401811",
+      "cohort": "previous",
+      "result": "PASS",
+      "serverTicks": 12895,
+      "benchTicks": 12895,
+      "alive": true,
+      "diamondPickaxes": 1,
+      "outcome": "COMPLETED_CONFIRMED",
+      "delta": 1,
+      "meters": 918.41,
+      "breakTicks": 6696,
+      "recoveryTicks": 1226
+    },
+    "B7771402": {
+      "seed": "7771402",
+      "cohort": "profile",
+      "result": "PASS",
+      "serverTicks": 9578,
+      "benchTicks": 9578,
+      "alive": true,
+      "diamondPickaxes": 1,
+      "outcome": "COMPLETED_CONFIRMED",
+      "delta": 1,
+      "meters": 453.52,
+      "breakTicks": 5658,
+      "recoveryTicks": 285
+    }
+  },
+  "flight": {
+    "full": {
+      "events": 1922,
+      "attempts": 60,
+      "sealedAndClosed": true,
+      "violations": 0,
+      "openCalls": 0,
+      "exitCode": 0
+    },
+    "milestones0": {
+      "events": 54715,
+      "attempts": 7011,
+      "sealedAndClosed": true,
+      "violations": 0,
+      "openCalls": 0,
+      "exitCode": 0
+    },
+    "milestones1": {
+      "events": 29986,
+      "attempts": 2208,
+      "sealedAndClosed": true,
+      "violations": 0,
+      "openCalls": 0,
+      "exitCode": 0
+    },
+    "milestones2": {
+      "events": 3376,
+      "attempts": 182,
+      "sealedAndClosed": true,
+      "violations": 0,
+      "openCalls": 0,
+      "exitCode": 0
+    },
+    "canopy": {
+      "events": 5703,
+      "attempts": 174,
+      "sealedAndClosed": true,
+      "violations": 0,
+      "openCalls": 0,
+      "exitCode": 0
+    },
+    "ascent": {
+      "events": 1443,
+      "attempts": 54,
+      "sealedAndClosed": true,
+      "violations": 0,
+      "openCalls": 0,
+      "exitCode": 0
+    },
+    "combat1": {
+      "events": 58766,
+      "attempts": 7474,
+      "sealedAndClosed": true,
+      "violations": 0,
+      "openCalls": 0,
+      "exitCode": 0
+    },
+    "combat2": {
+      "events": 58891,
+      "attempts": 7630,
+      "sealedAndClosed": true,
+      "violations": 0,
+      "openCalls": 0,
+      "exitCode": 0
+    },
+    "A7771402": {
+      "events": 113853,
+      "attempts": 10738,
+      "sealedAndClosed": true,
+      "violations": 0,
+      "openCalls": 0,
+      "exitCode": 0
+    },
+    "A3241517": {
+      "events": 159035,
+      "attempts": 13394,
+      "sealedAndClosed": true,
+      "violations": 0,
+      "openCalls": 0,
+      "exitCode": 0
+    },
+    "A2026121401": {
+      "events": 136109,
+      "attempts": 11683,
+      "sealedAndClosed": true,
+      "violations": 0,
+      "openCalls": 0,
+      "exitCode": 0
+    },
+    "A4242424242": {
+      "events": 4000,
+      "attempts": 151,
+      "sealedAndClosed": true,
+      "violations": 0,
+      "openCalls": 0,
+      "exitCode": 0
+    },
+    "A931625087": {
+      "events": 228937,
+      "attempts": 20861,
+      "sealedAndClosed": true,
+      "violations": 0,
+      "openCalls": 0,
+      "exitCode": 0
+    },
+    "A1134905636248016745": {
+      "events": 123897,
+      "attempts": 12402,
+      "sealedAndClosed": true,
+      "violations": 0,
+      "openCalls": 0,
+      "exitCode": 0
+    },
+    "A3382160634631401811": {
+      "events": 175488,
+      "attempts": 16043,
+      "sealedAndClosed": true,
+      "violations": 0,
+      "openCalls": 0,
+      "exitCode": 0
+    },
+    "B7771402": {
+      "events": 134906,
+      "attempts": 13265,
+      "sealedAndClosed": true,
+      "violations": 0,
+      "openCalls": 0,
+      "exitCode": 0
+    }
+  },
+  "profileMs": {
+    "active": {
+      "connected": {
+        "n": 9578,
+        "p50": 0.2342,
+        "p95": 0.6332,
+        "p99": 1.1363,
+        "maximum": 15.69
+      },
+      "sample": {
+        "n": 9578,
+        "p50": 0.0528,
+        "p95": 0.1151,
+        "p99": 0.1908,
+        "maximum": 1.1889
+      },
+      "guard": {
+        "n": 9578,
+        "p50": 0.0474,
+        "p95": 0.1187,
+        "p99": 0.19,
+        "maximum": 14.0138
+      },
+      "food": {
+        "n": 9578,
+        "p50": 0.0091,
+        "p95": 0.0214,
+        "p99": 0.0362,
+        "maximum": 2.2185
+      },
+      "goal": {
+        "n": 9578,
+        "p50": 0.0707,
+        "p95": 0.3441,
+        "p99": 0.7195,
+        "maximum": 15.3153
+      },
+      "scan": {
+        "n": 9578,
+        "p50": 0.0,
+        "p95": 0.0,
+        "p99": 0.3023,
+        "maximum": 0.6422
+      },
+      "reach": {
+        "n": 9578,
+        "p50": 0.0,
+        "p95": 0.0,
+        "p99": 0.0,
+        "maximum": 0.4202
+      }
+    },
+    "all": {
+      "connected": {
+        "n": 9642,
+        "p50": 0.2353,
+        "p95": 0.6341,
+        "p99": 1.1504,
+        "maximum": 42.1785
+      },
+      "sample": {
+        "n": 9642,
+        "p50": 0.0529,
+        "p95": 0.1185,
+        "p99": 0.1992,
+        "maximum": 1.3883
+      },
+      "guard": {
+        "n": 9642,
+        "p50": 0.0475,
+        "p95": 0.1221,
+        "p99": 0.194,
+        "maximum": 14.0138
+      },
+      "food": {
+        "n": 9642,
+        "p50": 0.0092,
+        "p95": 0.0216,
+        "p99": 0.0375,
+        "maximum": 2.2185
+      },
+      "goal": {
+        "n": 9642,
+        "p50": 0.0704,
+        "p95": 0.3438,
+        "p99": 0.7195,
+        "maximum": 40.7044
+      },
+      "scan": {
+        "n": 9642,
+        "p50": 0.0,
+        "p95": 0.0,
+        "p99": 0.3023,
+        "maximum": 0.6422
+      },
+      "reach": {
+        "n": 9642,
+        "p50": 0.0,
+        "p95": 0.0,
+        "p99": 0.0,
+        "maximum": 1.0948
+      }
+    },
+    "gc": {
+      "n": 176,
+      "p50": 4.093,
+      "p95": 9.925,
+      "p99": 13.143,
+      "maximum": 16.086
+    },
+    "goalOver100ms": 0
+  }
+}

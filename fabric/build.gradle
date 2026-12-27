@@ -10,6 +10,8 @@ group = project.maven_group
 base { archivesName = 'mcaicore' }
 
 def includeDevHarness = providers.gradleProperty('mcaicore.devHarness').map { it.toBoolean() }.getOrElse(false)
+def manualTests = providers.gradleProperty('mcaicore.manualTestRunner').map { it.toBoolean() }.getOrElse(false)
+if (manualTests) includeDevHarness = true
 
 loom {
     splitEnvironmentSourceSets()
@@ -18,6 +20,7 @@ loom {
 sourceSets {
     dev {
         java.srcDir('src/dev/java')
+        java.srcDir('../research-modules/src/main/java')
         compileClasspath += sourceSets.main.output + sourceSets.client.output + sourceSets.client.compileClasspath
         runtimeClasspath += sourceSets.main.output + sourceSets.client.output + sourceSets.client.runtimeClasspath
     }
@@ -84,17 +87,100 @@ java {
     withSourcesJar()
 }
 
+def generatedBuildMetadataDir = layout.buildDirectory.dir('generated/resources/buildMetadata')
+def gitRoot = rootProject.projectDir.parentFile
+def moduleVersion = project.version.toString()
+def generateBuildMetadata = tasks.register('generateBuildMetadata') {
+    outputs.dir(generatedBuildMetadataDir)
+    outputs.upToDateWhen { false }
+    doLast {
+        def runGit = { List<String> args ->
+            try {
+                def builder = new ProcessBuilder(['git'] + args)
+                        .directory(gitRoot)
+                        .redirectErrorStream(true)
+                // Windows batch launchers drop explicitly empty environment values.
+                // Preserve paired entries for these two read-only metadata commands.
+                def env = builder.environment()
+                int entries = Integer.parseInt(env.getOrDefault('GIT_CONFIG_COUNT', '0'))
+                for (int i = 0; i < entries; i++) {
+                    if (env.containsKey("GIT_CONFIG_KEY_" + i))
+                        env.putIfAbsent("GIT_CONFIG_VALUE_" + i, "")
+                }
+                def proc = builder.start()
+                def out = proc.inputStream.getText('UTF-8').trim()
+                if (proc.waitFor() == 0) return out
+                logger.warn("Cannot query Git: " + out)
+                return 'unknown'
+            } catch (Exception problem) {
+                logger.warn("Cannot read Git metadata: " + problem.message)
+                return 'unknown'
+            }
+        }
+        def commit = runGit(['rev-parse', 'HEAD'])
+        def rev = commit != 'unknown' && commit.length() >= 12 ? commit.substring(0, 12) : commit
+        def dirty = runGit(['status', '--porcelain'])
+        if (dirty != 'unknown' && !dirty.isEmpty()) rev = rev + '-dirty'
+        def digest = MessageDigest.getInstance('SHA-256')
+        digest.update((commit + ':' + dirty + ':' + moduleVersion).getBytes('UTF-8'))
+        def buildHash = digest.digest().encodeHex().toString().substring(0, 16)
+        def outDir = generatedBuildMetadataDir.get().asFile
+        outDir.mkdirs()
+        new File(outDir, 'mcaicore-build.properties').setText(
+                "git.revision=${rev}\ngit.commit=${commit}\nbuild.hash=${buildHash}\n", 'UTF-8')
+    }
+}
+
+tasks.named('processResources', ProcessResources) {
+    dependsOn(generateBuildMetadata)
+    from(generatedBuildMetadataDir)
+}
+
+tasks.named('processDevResources', ProcessResources) {
+    from('../docs') {
+        include 'STAGE_B_IN_GAME_CHECKLIST.md', 'ROUND5_ARBITER_IN_GAME_ADDENDUM.md',
+                'archive/C3_J6_RUNTIME_RUNBOOK.md', 'archive/C3_J7_RUNTIME_RUNBOOK.md'
+        into 'manual-test-sources'
+    }
+}
+
 if (includeDevHarness) {
     tasks.named('jar', Jar) {
+        archiveClassifier = 'dev-harness'
         from sourceSets.dev.output
+    }
+}
+
+if (manualTests) {
+    dependencies { runtimeOnly baritoneApi }
+    loom.runs.named('client') {
+        vmArg '-Dmcaicore.manualTestRunner=true'
+        runDir 'run/manual-tests'
+    }
+    sourceSets.gametest {
+        java.setSrcDirs(['src/manualGametest/java'])
+        resources.setSrcDirs(['src/manualGametest/resources'])
+        compileClasspath += sourceSets.dev.output
+        runtimeClasspath += sourceSets.dev.output
+    }
+    loom.runs.named('clientGameTest') {
+        vmArg '-Dmcaicore.manualTestRunner=true'
+        if (providers.gradleProperty('navBaseline').isPresent()) vmArg '-Dmcaicore.navBaseline=true'
+        if (providers.gradleProperty('exercise').isPresent()) vmArg '-Dmcaicore.exercisePlaytests=true'
+        runDir providers.gradleProperty('manualRunDir').getOrElse('run/manual-gametest')
     }
 }
 
 processResources {
     inputs.property 'version', project.version
     inputs.property 'baritone_version', project.baritone_version
+    inputs.property 'devHarness', includeDevHarness
     filesMatching('fabric.mod.json') {
         expand version: project.version, baritone_version: project.baritone_version
+        if (includeDevHarness) {
+            filter { line -> line.replace('"mcaicore.c4.mixins.json"',
+                    '"mcaicore.c4.mixins.json", "mcaicore.observer.mixins.json"') }
+        }
     }
 }
 
@@ -118,6 +204,10 @@ test {
 
 tasks.named('jar', Jar) {
     from(rootProject.file('../LICENSE')) { into 'META-INF' }
+}
+
+tasks.withType(Jar).matching { it.name in ['jar', 'sourcesJar'] }.configureEach {
+    from(rootProject.file('../licenses/AltoClef-LICENSE.txt')) { into 'META-INF' }
 }
 
 // Standalone probe for the ordinary client GUI. Keep it outside the mod and its publication directory.

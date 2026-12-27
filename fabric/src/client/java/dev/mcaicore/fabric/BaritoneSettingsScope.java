@@ -1,7 +1,10 @@
 package dev.mcaicore.fabric;
 
 import baritone.api.Settings;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Objects;
+import net.minecraft.world.level.block.Block;
 
 /**
  * Client-thread-only scoped Baritone settings manager.
@@ -19,10 +22,15 @@ final class BaritoneSettingsScope {
 
     enum Owner { NONE, C4_NATIVE, GUARD }
 
+    record SprintSettings(boolean allowSprint, boolean sprintAscends,
+                          boolean sprintInWater, boolean sprintJumping) { }
+
     /** Minimal abstraction over Baritone global settings for deterministic unit testing. */
     interface SettingsAccess {
         boolean allowBreak();
         void allowBreak(boolean v);
+        default List<Block> allowBreakAnyway() { return List.of(); }
+        default void allowBreakAnyway(List<Block> v) { }
         boolean allowPlace();
         void allowPlace(boolean v);
         boolean allowPlaceInFluidsSource();
@@ -45,6 +53,10 @@ final class BaritoneSettingsScope {
         void chatControl(boolean v);
         boolean chatControlAnyway();
         void chatControlAnyway(boolean v);
+        boolean allowDiagonalDescend();
+        void allowDiagonalDescend(boolean v);
+        boolean allowDiagonalAscend();
+        void allowDiagonalAscend(boolean v);
         boolean allowParkour();
         void allowParkour(boolean v);
         boolean allowParkourAscend();
@@ -59,6 +71,14 @@ final class BaritoneSettingsScope {
         void allowVines(boolean v);
         boolean allowSprint();
         void allowSprint(boolean v);
+        boolean sprintAscends();
+        void sprintAscends(boolean v);
+        boolean sprintInWater();
+        void sprintInWater(boolean v);
+        boolean sprintJumping();
+        void sprintJumping(boolean v);
+        boolean allowSwimming();
+        void allowSwimming(boolean v);
         boolean assumeWalkOnWater();
         void assumeWalkOnWater(boolean v);
         boolean assumeWalkOnLava();
@@ -91,6 +111,8 @@ final class BaritoneSettingsScope {
 
         @Override public boolean allowBreak() { return s.allowBreak.value; }
         @Override public void allowBreak(boolean v) { s.allowBreak.value = v; }
+        @Override public List<Block> allowBreakAnyway() { return s.allowBreakAnyway.value; }
+        @Override public void allowBreakAnyway(List<Block> v) { s.allowBreakAnyway.value = new ArrayList<>(v); }
         @Override public boolean allowPlace() { return s.allowPlace.value; }
         @Override public void allowPlace(boolean v) { s.allowPlace.value = v; }
         @Override public boolean allowPlaceInFluidsSource() { return s.allowPlaceInFluidsSource.value; }
@@ -113,6 +135,10 @@ final class BaritoneSettingsScope {
         @Override public void chatControl(boolean v) { s.chatControl.value = v; }
         @Override public boolean chatControlAnyway() { return s.chatControlAnyway.value; }
         @Override public void chatControlAnyway(boolean v) { s.chatControlAnyway.value = v; }
+        @Override public boolean allowDiagonalDescend() { return s.allowDiagonalDescend.value; }
+        @Override public void allowDiagonalDescend(boolean v) { s.allowDiagonalDescend.value = v; }
+        @Override public boolean allowDiagonalAscend() { return s.allowDiagonalAscend.value; }
+        @Override public void allowDiagonalAscend(boolean v) { s.allowDiagonalAscend.value = v; }
         @Override public boolean allowParkour() { return s.allowParkour.value; }
         @Override public void allowParkour(boolean v) { s.allowParkour.value = v; }
         @Override public boolean allowParkourAscend() { return s.allowParkourAscend.value; }
@@ -127,6 +153,14 @@ final class BaritoneSettingsScope {
         @Override public void allowVines(boolean v) { s.allowVines.value = v; }
         @Override public boolean allowSprint() { return s.allowSprint.value; }
         @Override public void allowSprint(boolean v) { s.allowSprint.value = v; }
+        @Override public boolean sprintAscends() { return s.sprintAscends.value; }
+        @Override public void sprintAscends(boolean v) { s.sprintAscends.value = v; }
+        @Override public boolean sprintInWater() { return s.sprintInWater.value; }
+        @Override public void sprintInWater(boolean v) { s.sprintInWater.value = v; }
+        @Override public boolean sprintJumping() { return s.sprintJumping.value; }
+        @Override public void sprintJumping(boolean v) { s.sprintJumping.value = v; }
+        @Override public boolean allowSwimming() { return s.allowSwimming.value; }
+        @Override public void allowSwimming(boolean v) { s.allowSwimming.value = v; }
         @Override public boolean assumeWalkOnWater() { return s.assumeWalkOnWater.value; }
         @Override public void assumeWalkOnWater(boolean v) { s.assumeWalkOnWater.value = v; }
         @Override public boolean assumeWalkOnLava() { return s.assumeWalkOnLava.value; }
@@ -150,26 +184,28 @@ final class BaritoneSettingsScope {
     }
 
     private record Snapshot(
-            boolean allowBreak, boolean allowPlace, boolean allowPlaceInFluidsSource,
+            boolean allowBreak, List<Block> allowBreakAnyway, boolean allowPlace, boolean allowPlaceInFluidsSource,
             boolean allowPlaceInFluidsFlow, boolean backfill, boolean autoTool,
             boolean allowInventory, boolean rightClickContainerOnArrival, boolean enterPortal,
             boolean disconnectOnArrival, boolean chatControl, boolean chatControlAnyway,
-            boolean allowParkour, boolean allowParkourAscend, boolean allowParkourPlace,
+            boolean allowDiagonalDescend, boolean allowDiagonalAscend, boolean allowParkour, boolean allowParkourAscend, boolean allowParkourPlace,
             boolean allowWaterBucketFall, boolean allowDownward, boolean allowVines,
-            boolean allowSprint, boolean assumeWalkOnWater, boolean assumeWalkOnLava,
+            boolean allowSprint, boolean sprintAscends, boolean sprintInWater,
+            boolean sprintJumping, boolean allowSwimming, boolean assumeWalkOnWater, boolean assumeWalkOnLava,
             boolean assumeStep, boolean assumeSafeWalk, boolean strictLiquidCheck,
             boolean replantCrops, boolean replantNetherWart, boolean mineScanDroppedItems,
             int maxFallHeightNoWater, int maxFallHeightBucket) {
 
         static Snapshot capture(SettingsAccess s) {
             return new Snapshot(
-                    s.allowBreak(), s.allowPlace(), s.allowPlaceInFluidsSource(),
+                    s.allowBreak(), List.copyOf(s.allowBreakAnyway()), s.allowPlace(), s.allowPlaceInFluidsSource(),
                     s.allowPlaceInFluidsFlow(), s.backfill(), s.autoTool(),
                     s.allowInventory(), s.rightClickContainerOnArrival(), s.enterPortal(),
                     s.disconnectOnArrival(), s.chatControl(), s.chatControlAnyway(),
-                    s.allowParkour(), s.allowParkourAscend(), s.allowParkourPlace(),
+                    s.allowDiagonalDescend(), s.allowDiagonalAscend(), s.allowParkour(), s.allowParkourAscend(), s.allowParkourPlace(),
                     s.allowWaterBucketFall(), s.allowDownward(), s.allowVines(),
-                    s.allowSprint(), s.assumeWalkOnWater(), s.assumeWalkOnLava(),
+                    s.allowSprint(), s.sprintAscends(), s.sprintInWater(), s.sprintJumping(), s.allowSwimming(),
+                    s.assumeWalkOnWater(), s.assumeWalkOnLava(),
                     s.assumeStep(), s.assumeSafeWalk(), s.strictLiquidCheck(),
                     s.replantCrops(), s.replantNetherWart(), s.mineScanDroppedItems(),
                     s.maxFallHeightNoWater(), s.maxFallHeightBucket());
@@ -177,6 +213,7 @@ final class BaritoneSettingsScope {
 
         void applyTo(SettingsAccess s) {
             s.allowBreak(allowBreak);
+            s.allowBreakAnyway(allowBreakAnyway);
             s.allowPlace(allowPlace);
             s.allowPlaceInFluidsSource(allowPlaceInFluidsSource);
             s.allowPlaceInFluidsFlow(allowPlaceInFluidsFlow);
@@ -188,6 +225,8 @@ final class BaritoneSettingsScope {
             s.disconnectOnArrival(disconnectOnArrival);
             s.chatControl(chatControl);
             s.chatControlAnyway(chatControlAnyway);
+            s.allowDiagonalDescend(allowDiagonalDescend);
+            s.allowDiagonalAscend(allowDiagonalAscend);
             s.allowParkour(allowParkour);
             s.allowParkourAscend(allowParkourAscend);
             s.allowParkourPlace(allowParkourPlace);
@@ -195,6 +234,10 @@ final class BaritoneSettingsScope {
             s.allowDownward(allowDownward);
             s.allowVines(allowVines);
             s.allowSprint(allowSprint);
+            s.sprintAscends(sprintAscends);
+            s.sprintInWater(sprintInWater);
+            s.sprintJumping(sprintJumping);
+            s.allowSwimming(allowSwimming);
             s.assumeWalkOnWater(assumeWalkOnWater);
             s.assumeWalkOnLava(assumeWalkOnLava);
             s.assumeStep(assumeStep);
@@ -211,6 +254,10 @@ final class BaritoneSettingsScope {
     private final SettingsAccess settings;
     private Snapshot snapshot;
     private Owner owner = Owner.NONE;
+    private SprintSettings pendingGuardSprint;
+    private boolean openTravel;
+    private boolean allowSwim;
+    private int fallLimit = MAX_FALL_HEIGHT_NO_WATER_LIMIT;
 
     BaritoneSettingsScope(SettingsAccess settings) {
         this.settings = Objects.requireNonNull(settings, "settings");
@@ -218,17 +265,75 @@ final class BaritoneSettingsScope {
 
     Owner owner() { return owner; }
     boolean isScoped() { return snapshot != null; }
+    boolean liveAllowSprint() { return settings.allowSprint(); }
+
+    /**
+     * Safely applies user Baritone sprint settings according to current scope ownership:
+     * <ul>
+     *   <li>{@link Owner#NONE}: updates all four Baritone sprint settings immediately.</li>
+     *   <li>{@link Owner#C4_NATIVE}: updates the restore snapshot for all four settings and
+     *       applies {@code allowSprint} live immediately, preserving the C4 safe-navigation
+     *       clamp on sprint tricks until the leg finishes.</li>
+     *   <li>{@link Owner#GUARD}: defers live Baritone mutations until Guard releases control.</li>
+     * </ul>
+     */
+    void applyUserSprintSettings(SprintSettings user) {
+        Objects.requireNonNull(user, "user");
+        if (owner == Owner.GUARD) {
+            pendingGuardSprint = user;
+            return;
+        }
+        if (owner == Owner.C4_NATIVE && snapshot != null) {
+            snapshot = new Snapshot(
+                    snapshot.allowBreak(), snapshot.allowBreakAnyway(), snapshot.allowPlace(), snapshot.allowPlaceInFluidsSource(),
+                    snapshot.allowPlaceInFluidsFlow(), snapshot.backfill(), snapshot.autoTool(),
+                    snapshot.allowInventory(), snapshot.rightClickContainerOnArrival(), snapshot.enterPortal(),
+                    snapshot.disconnectOnArrival(), snapshot.chatControl(), snapshot.chatControlAnyway(),
+                    snapshot.allowDiagonalDescend(), snapshot.allowDiagonalAscend(), snapshot.allowParkour(), snapshot.allowParkourAscend(), snapshot.allowParkourPlace(),
+                    snapshot.allowWaterBucketFall(), snapshot.allowDownward(), snapshot.allowVines(),
+                    user.allowSprint(), user.sprintAscends(), user.sprintInWater(), user.sprintJumping(),
+                    snapshot.allowSwimming(), snapshot.assumeWalkOnWater(), snapshot.assumeWalkOnLava(),
+                    snapshot.assumeStep(), snapshot.assumeSafeWalk(), snapshot.strictLiquidCheck(),
+                    snapshot.replantCrops(), snapshot.replantNetherWart(), snapshot.mineScanDroppedItems(),
+                    snapshot.maxFallHeightNoWater(), snapshot.maxFallHeightBucket());
+            settings.allowSprint(user.allowSprint());
+            return;
+        }
+        applySprintToSettings(user);
+    }
+
+    private void applySprintToSettings(SprintSettings user) {
+        settings.allowSprint(user.allowSprint());
+        settings.sprintAscends(user.sprintAscends());
+        settings.sprintInWater(user.sprintInWater());
+        settings.sprintJumping(user.sprintJumping());
+    }
 
     /**
      * Snapshots settings once (if not already snapshotted) and applies safe C4 native navigation overrides.
      * Fails closed if Guard currently owns the settings scope.
      */
     boolean acquireForC4Native() {
+        return acquireForC4Native(false);
+    }
+
+    boolean acquireForC4Native(boolean reversible) {
+        return acquireForC4Native(reversible, false);
+    }
+
+    boolean acquireForC4Native(boolean reversible, boolean travel) {
+        return acquireForC4Native(reversible, travel, travel);
+    }
+
+    boolean acquireForC4Native(boolean reversible, boolean travel, boolean allowSwimming) {
         if (owner == Owner.GUARD) return false;
         if (snapshot == null) {
             snapshot = Snapshot.capture(settings);
         }
         owner = Owner.C4_NATIVE;
+        openTravel = travel;
+        allowSwim = allowSwimming;
+        fallLimit = reversible ? 1 : MAX_FALL_HEIGHT_NO_WATER_LIMIT;
         try {
             applySafeNavigationProfile(snapshot);
             if (!verifySafeNavigationProfile(snapshot)) {
@@ -256,11 +361,40 @@ final class BaritoneSettingsScope {
             restoreAll();
         }
         owner = Owner.GUARD;
+        openTravel = false;
+        allowSwim = false;
     }
 
     void releaseGuard() {
         if (owner == Owner.GUARD) {
-            owner = Owner.NONE;
+            SprintSettings deferred = pendingGuardSprint;
+            pendingGuardSprint = null;
+            restoreAll();
+            if (deferred != null) {
+                applySprintToSettings(deferred);
+            }
+        }
+    }
+
+    boolean acquireForGuardTraversal() {
+        return acquireForGuardTraversal(false);
+    }
+
+    boolean acquireForGuardTraversal(boolean allowSwimming) {
+        if (owner == Owner.C4_NATIVE) return false;
+        if (snapshot == null) snapshot = Snapshot.capture(settings);
+        owner = Owner.GUARD;
+        openTravel = false;
+        allowSwim = allowSwimming;
+        fallLimit = MAX_FALL_HEIGHT_NO_WATER_LIMIT;
+        try {
+            applySafeNavigationProfile(snapshot);
+            if (verifySafeNavigationProfile(snapshot)) return true;
+            releaseGuard();
+            return false;
+        } catch (RuntimeException ex) {
+            releaseGuard();
+            throw ex;
         }
     }
 
@@ -276,6 +410,8 @@ final class BaritoneSettingsScope {
         Snapshot saved = snapshot;
         snapshot = null;
         owner = Owner.NONE;
+        openTravel = false;
+        allowSwim = false;
         if (saved != null) {
             saved.applyTo(settings);
         }
@@ -286,6 +422,7 @@ final class BaritoneSettingsScope {
         // container interaction, portal traversal, auto-disconnect, conflicting chat control,
         // and unapproved risky movements while preserving existing hazard limits.
         settings.allowBreak(false);
+        settings.allowBreakAnyway(List.of());
         settings.allowPlace(false);
         settings.allowPlaceInFluidsSource(false);
         settings.allowPlaceInFluidsFlow(false);
@@ -297,13 +434,21 @@ final class BaritoneSettingsScope {
         settings.disconnectOnArrival(false);
         settings.chatControl(false);
         settings.chatControlAnyway(false);
-        settings.allowParkour(false);
-        settings.allowParkourAscend(false);
+        settings.allowDiagonalDescend(openTravel && !allowSwim);
+        settings.allowDiagonalAscend(openTravel && !allowSwim);
+        settings.allowParkour(openTravel);
+        settings.allowParkourAscend(openTravel && fallLimit > 1);
         settings.allowParkourPlace(false);
         settings.allowWaterBucketFall(false);
         settings.allowDownward(false);
         settings.allowVines(false);
-        settings.allowSprint(false);
+        // Preserve the player's native sprint preference. Let Baritone choose
+        // sprinting from the path and hunger, without enabling sprint tricks.
+        settings.allowSprint(base.allowSprint());
+        settings.sprintAscends(false);
+        settings.sprintInWater(false);
+        settings.sprintJumping(false);
+        settings.allowSwimming(allowSwim);
         settings.assumeWalkOnWater(false);
         settings.assumeWalkOnLava(false);
         settings.assumeStep(false);
@@ -312,12 +457,12 @@ final class BaritoneSettingsScope {
         settings.replantCrops(false);
         settings.replantNetherWart(false);
         settings.mineScanDroppedItems(false);
-        settings.maxFallHeightNoWater(Math.min(base.maxFallHeightNoWater(), MAX_FALL_HEIGHT_NO_WATER_LIMIT));
+        settings.maxFallHeightNoWater(Math.min(base.maxFallHeightNoWater(), fallLimit));
         settings.maxFallHeightBucket(Math.min(base.maxFallHeightBucket(), MAX_FALL_HEIGHT_BUCKET_LIMIT));
     }
 
     private boolean verifySafeNavigationProfile(Snapshot base) {
-        return !settings.allowBreak()
+        return !settings.allowBreak() && settings.allowBreakAnyway().isEmpty()
                 && !settings.allowPlace()
                 && !settings.allowPlaceInFluidsSource()
                 && !settings.allowPlaceInFluidsFlow()
@@ -329,13 +474,19 @@ final class BaritoneSettingsScope {
                 && !settings.disconnectOnArrival()
                 && !settings.chatControl()
                 && !settings.chatControlAnyway()
-                && !settings.allowParkour()
-                && !settings.allowParkourAscend()
+                && settings.allowDiagonalDescend() == (openTravel && !allowSwim)
+                && settings.allowDiagonalAscend() == (openTravel && !allowSwim)
+                && settings.allowParkour() == openTravel
+                && settings.allowParkourAscend() == (openTravel && fallLimit > 1)
                 && !settings.allowParkourPlace()
                 && !settings.allowWaterBucketFall()
                 && !settings.allowDownward()
                 && !settings.allowVines()
-                && !settings.allowSprint()
+                && settings.allowSprint() == base.allowSprint()
+                && !settings.sprintAscends()
+                && !settings.sprintInWater()
+                && !settings.sprintJumping()
+                && settings.allowSwimming() == allowSwim
                 && !settings.assumeWalkOnWater()
                 && !settings.assumeWalkOnLava()
                 && !settings.assumeStep()
@@ -344,7 +495,7 @@ final class BaritoneSettingsScope {
                 && !settings.replantCrops()
                 && !settings.replantNetherWart()
                 && !settings.mineScanDroppedItems()
-                && settings.maxFallHeightNoWater() == Math.min(base.maxFallHeightNoWater(), MAX_FALL_HEIGHT_NO_WATER_LIMIT)
+                && settings.maxFallHeightNoWater() == Math.min(base.maxFallHeightNoWater(), fallLimit)
                 && settings.maxFallHeightBucket() == Math.min(base.maxFallHeightBucket(), MAX_FALL_HEIGHT_BUCKET_LIMIT);
     }
 }

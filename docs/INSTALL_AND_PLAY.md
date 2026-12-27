@@ -3,6 +3,8 @@
 > [!WARNING]
 > Minecraft AI Core is an **early development prototype**. Always test in an isolated Fabric profile and disposable worlds first.
 
+On `research/codex-stabilization`, supervise autonomous missions. Keep `F8` available and try a short HOME return on dry ground first. The [current test report](verification/42bb75b/README.md) records canopy, creeper and return failures. The new expedition scenarios use a trusted local API. The GUI cannot register chests or launch these scenarios.
+
 ## 1. Requirements
 
 | Component | Version | Required? |
@@ -47,7 +49,7 @@ Human input **always** has top priority over autonomy and `SurvivalGuard`:
 | `/mcaicore-c4 oak llm [radius]` | Requests one bounded planning decision through the optional local MCP Fabric bridge |
 | `/mcaicore status` | Shows core engine state, control owner, control epoch, and Baritone status |
 
-### Experimental [`develop`](https://github.com/koter56464/minecraft-ai-core/tree/develop) Branch (`16d5cc4`, Not Yet Merged into `main`)
+### Experimental Autonomy & GUI Commands (`main` / `develop`)
 
 | Input / Command | Behavior |
 | --- | --- |
@@ -64,7 +66,7 @@ AI Core stores settings in `config/mcaicore.properties`:
 
 - `openScreenAutonomy` (default `true`): Allows supported autonomous missions to continue while Inventory, Chat, or non-pausing AI Core screens are open. Pausing screens (such as the Escape menu) always pause execution.
 - `backgroundAutonomy` (default `false`): Independent opt-in toggle allowing autonomy while the Minecraft window is unfocused. Requires an active, authenticated loopback MCP Fabric bridge so emergency stop remains reachable while unfocused.
-- On [`develop`](https://github.com/koter56464/minecraft-ai-core/tree/develop), all settings (including Baritone sprinting, `SurvivalGuard` thresholds, Auto-Eat, and HUD layout) can be adjusted live from the in-game GUI (`K`) with automatic validation, migration, and corrupt-file recovery.
+- On `main` and `develop`, all settings (including Baritone sprinting, `SurvivalGuard` thresholds, Auto-Eat, and HUD layout) can be adjusted live from the in-game GUI (`K`) with automatic validation, migration, and corrupt-file recovery.
 
 ## 6. Troubleshooting
 

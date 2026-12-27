@@ -63,6 +63,13 @@ final class McpFabricBridgeProbeTest {
     }
 
     @Test
+    void refusesNonLoopbackEmergencyChannel() {
+        var config = validConfig();
+        config.host = "0.0.0.0";
+        assertFalse(McpFabricBridgeProbe.evaluate(true, config, validRouter(), true));
+    }
+
+    @Test
     void failsClosedWhenCommandRunNotRegistered() {
         assertFalse(McpFabricBridgeProbe.evaluate(true, validConfig(), new RpcRouter(), true));
     }

@@ -1,0 +1,25 @@
+// Select existing entry points only in the disposable build output. Leave source and assertions intact.
+allprojects {
+ afterEvaluate {
+  if(System.getenv('AUDIT_CASES') in ['FlightLifecycle','PaperSmoke','TraceOak','PaperRollback','PaperOther']) sourceSets.gametest.java.srcDir(file('../tools/stage-a/observer'))
+  tasks.named('processGametestResources').configure {
+   outputs.upToDateWhen { false }
+   doLast {
+    File dest=new File(destinationDir,'fabric.mod.json')
+    def data=new groovy.json.JsonSlurper().parse(dest)
+    def tests=data.entrypoints['fabric-client-gametest']
+    if(System.getenv('AUDIT_CASES') in ['FlightLifecycle','PaperSmoke','TraceOak','PaperRollback','PaperOther']) tests.add('dev.mcaicore.fabric.'+System.getenv('AUDIT_CASES'))
+    tests.removeAll{ !(it.tokenize('.').last() ==~ System.getenv("AUDIT_CASES")) }
+    assert tests.size()>0
+    println("AUDIT_SELECTED "+tests)
+    dest.text=groovy.json.JsonOutput.toJson(data)
+   }
+  }
+  tasks.named('runClientGameTest').configure {
+   jvmArgs("-Dmcaicore.flight="+System.getenv("STAGE_RECORD"))
+   if(System.getenv("AUDIT_AGENT")) {
+    jvmArgs("-javaagent:"+System.getenv("AUDIT_AGENT"),"-Daudit.out="+System.getenv("AUDIT_OUTPUT"),"-Dmcaicore.navTelemetry="+System.getenv("AUDIT_NAV"))
+   }
+  }
+ }
+}

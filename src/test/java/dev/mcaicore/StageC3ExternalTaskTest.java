@@ -247,7 +247,7 @@ final class StageC3ExternalTaskTest {
 
     @Test
     void allTerminalOutcomesCancelExactlyOnceAndAreFencedByEpoch() {
-        assertEquals(14, TaskOutcome.values().length);
+        assertEquals(15, TaskOutcome.values().length);
         for (TaskOutcome outcome : TaskOutcome.values()) {
             var f = new Fixture();
             f.ready();
@@ -260,6 +260,12 @@ final class StageC3ExternalTaskTest {
             long epoch = f.epoch();
             assertFalse(f.engine.finishExternalTask("other", epoch, outcome, "wrong id"));
             assertFalse(f.engine.finishExternalTask("task", epoch - 1, outcome, "wrong epoch"));
+            if (outcome == TaskOutcome.COMPLETED_HEURISTIC) {
+                // A C3 caller cannot declare client-correlated GOAL success.
+                assertFalse(f.engine.finishExternalTask("task", epoch, outcome, "event"));
+                assertNotNull(f.engine.currentToken());
+                continue;
+            }
             assertTrue(f.engine.finishExternalTask("task", epoch, outcome, "event"));
             assertFalse(f.engine.finishExternalTask("task", epoch, outcome, "duplicate"));
             assertFalse(f.engine.finishExternalTask("task", f.epoch(), outcome, "duplicate current"));

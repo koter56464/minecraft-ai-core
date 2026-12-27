@@ -41,6 +41,10 @@ public final class FabricAdapterPolicy {
                     plan.mode(), plan.action(), plan.reason(), controlEpoch, baritoneRouteState);
         }
 
+        public void guardEvent(long tick, String event, String detail) {
+            record("tick=" + tick + " guard=" + event + " " + detail);
+        }
+
         public void record(String entry) {
             if (entries.size() >= capacity) entries.removeFirst();
             entries.addLast(entry);

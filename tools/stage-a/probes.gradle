@@ -1,0 +1,6 @@
+// Separate red regression suite, never added to standard source sets by default.
+allprojects {
+    afterEvaluate {
+        sourceSets.test.java.srcDir(file('../tools/stage-a/probes'))
+    }
+}

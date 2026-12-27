@@ -53,6 +53,8 @@ final class C4Commands {
     private final LongSupplier clock;
     private final BooleanSupplier authenticatedBridgeAvailable;
     private final java.util.function.Consumer<String> chatFeedback;
+    private BooleanSupplier autonomyEnabled = () -> true;
+    private Runnable openGuiAction = () -> { };
     private volatile C4OakMission.State published;
     private volatile Reply reply;
     private Start start;
@@ -83,9 +85,31 @@ final class C4Commands {
         this.chatFeedback = Objects.requireNonNull(chatFeedback);
     }
 
+    void configureGuiHooks(BooleanSupplier autonomyEnabled, Runnable openGuiAction) {
+        this.autonomyEnabled = autonomyEnabled != null ? autonomyEnabled : () -> true;
+        this.openGuiAction = openGuiAction != null ? openGuiAction : () -> { };
+    }
+
+    C4OakMission.State latestMissionState() { return published; }
+
+    C4Sequence.State latestSequenceState() { return sequenceState; }
+
+    boolean hasPendingStart() { return start != null; }
+
+    boolean cancelSequenceForGui(String reason) {
+        if (sequence == null || !sequence.reserved()) return false;
+        sequence.failClosed(reason);
+        syncSequence();
+        return true;
+    }
+
     void register() {
         ClientCommandRegistrationCallback.EVENT.register((dispatcher, registry) -> {
             var root = literal("mcaicore-c4")
+                    .then(literal("gui").executes(ctx -> {
+                        openGuiAction.run();
+                        return 1;
+                    }))
                     .then(literal("oak").executes(ctx -> queue(ctx.getSource()::sendFeedback, false, C4TreeSearch.DEFAULT_RADIUS))
                             .then(argument("radius", IntegerArgumentType.integer(1, C4OakDiscovery.MAX_RADIUS))
                                     .executes(ctx -> queue(ctx.getSource()::sendFeedback, false, IntegerArgumentType.getInteger(ctx, "radius"))))
@@ -304,6 +328,7 @@ final class C4Commands {
     }
 
     void noteStartRejection(String reason) {
+        dev.mcaicore.Flight.event("ActionDenied", "C4.start", "reason", dev.mcaicore.Flight.code(reason));
         lastStartRejection = reason == null || reason.isBlank() ? "NONE" : reason;
     }
 
@@ -365,6 +390,7 @@ final class C4Commands {
     }
 
     String queue(StatusSnapshot snapshot, boolean llm, int radius) {
+        if (!autonomyEnabled.getAsBoolean()) return "AUTONOMY_DISABLED";
         if (snapshot == null || !snapshot.inWorld()) return "NOT_IN_WORLD";
         if (start != null) return "START_PENDING";
         if (sequence != null && sequence.reserved()) return "SEQUENCE_ACTIVE";

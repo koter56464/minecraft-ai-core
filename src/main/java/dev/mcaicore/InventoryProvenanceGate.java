@@ -113,6 +113,18 @@ public final class InventoryProvenanceGate {
         return Attribution.CREDITED;
     }
 
+    /**
+     * Classifies an exact, locally observed menu movement as non-mining. This performs the
+     * same baseline reset as ordinary drift detection and never grants any pickup credit.
+     * Pending server receipts must be reconciled first by the adapter.
+     */
+    public boolean observeContainerChange(String item, int before, int after) {
+        if (!engine.isActiveGoal() || item == null || item.isBlank() || before == after || after < 0
+                || baseline.getOrDefault(item, 0) != before || port.inventoryCount(item) != after) return false;
+        onNonMiningChange(item);
+        return true;
+    }
+
     /** Polling mismatch detection: unknown changes can ONLY reset baseline, never count as mining. */
     public int reconcileUnattributedChanges() { return reconcileUnattributedChanges(java.util.Set.of()); }
 

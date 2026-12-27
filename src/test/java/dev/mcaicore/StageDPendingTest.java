@@ -1,17 +1,15 @@
 package dev.mcaicore;
 
-import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
 import java.lang.reflect.Method;
 import java.util.HashMap;
 import java.util.Map;
 import static org.junit.jupiter.api.Assertions.*;
 
-/** Executable Stage D contract; intentionally disabled until commandId support ships. */
+/** Local command replay contract, independent of the C3 transport. */
 class StageDPendingTest {
     private static final String DIAMOND = "minecraft:diamond";
 
-    @Disabled("Stage D: replay protection is NOT implemented; enable this red test in Stage D")
     @Test
     void replayedCommandIdMustReturnCurrentStateWithoutResettingCounters() throws Exception {
         class World implements WorldPort {
@@ -28,8 +26,6 @@ class StageDPendingTest {
         }
         World w = new World();
         CoreEngine c = new CoreEngine(w);
-        // Reflection ensures this contract compiles while the API is intentionally absent.
-        // Planned signature: commandId, itemId, goalCount, tickBudget -> StartResult.
         Method idempotent = CoreEngine.class.getMethod("startMiningIdempotent",
                 String.class, String.class, int.class, int.class);
         String cmd = "remote-command-0001";
@@ -54,5 +50,15 @@ class StageDPendingTest {
                 idempotent.invoke(c, "remote-command-0002", DIAMOND, 10, 50);
         assertEquals(CoreEngine.StartOutcome.BUSY, other.outcome(),
                 "A distinct commandId must not steal the running task");
+        assertNull(c.startMiningIdempotent(cmd, DIAMOND, 10, 500).token());
+        c.setHumanHold(ControlManager.HumanHold.EMERGENCY_STOP);
+        assertNull(c.startMiningIdempotent(cmd, DIAMOND, 10, 50).token());
+        c.setHumanHold(ControlManager.HumanHold.NONE);
+        assertEquals(CoreEngine.StopResult.ACCEPTED, c.stopTask(first.token()));
+        assertNull(c.startMiningIdempotent(cmd, DIAMOND, 10, 50).token());
+        assertNull(c.currentToken());
+        assertEquals(CoreEngine.StartOutcome.ACCEPTED,
+                c.startMiningIdempotent("remote-command-0002", DIAMOND, 10, 50).outcome());
+        assertNull(c.startMiningIdempotent(cmd, DIAMOND, 10, 50).token());
     }
 }

@@ -30,6 +30,36 @@ import net.minecraft.util.Util;
  * per Minecraft session, serialized asynchronously off game tick threads.
  */
 public final class NavFlightRecorder {
+    private static volatile BehaviorFlight behavior;
+
+    static BehaviorFlight startBehavior(Path gameDirectory, AiCoreConfig config, boolean manualTests) {
+        boolean persistent = Boolean.getBoolean("mcaicore.flight");
+        if (!persistent && !manualTests) return null;
+        try {
+            behavior = new BehaviorFlight(gameDirectory.resolve("mcaicore-flight"), persistent);
+            behavior.open(config);
+            return behavior;
+        } catch (RuntimeException unavailable) {
+            dev.mcaicore.Flight.attach(null);
+            return null;
+        }
+    }
+
+    static boolean observeBehavior(java.util.function.Consumer<FlightJournal.Event> observer) {
+        if (behavior == null) return false;
+        behavior.observe(observer);
+        return true;
+    }
+
+    static String warning() { return behavior == null ? null : behavior.warning(); }
+
+    static synchronized void stopAll() {
+        BehaviorFlight current = behavior;
+        behavior = null;
+        if (current != null) current.close();
+        if (globalInstance != null) globalInstance.closeAndDrain(500);
+    }
+
     public static final int SCHEMA_VERSION = 1;
     public static final int PRE_TRIGGER_CAPACITY = 64;
     public static final int POST_TRIGGER_CAPACITY = 32;
@@ -278,7 +308,7 @@ public final class NavFlightRecorder {
         }
     }
 
-    private record PendingWrite(int incidentId, String fileName, byte[] utf8Payload) { }
+    private record PendingWrite(int incidentId, String fileName, ActiveIncident sealed) { }
 
     private final boolean enabled;
     private final Path outputDirectory;
@@ -289,7 +319,7 @@ public final class NavFlightRecorder {
     // Preallocated only when enabled == true.
     private final Snapshot[] preBuffer;
     private final Snapshot scratch;
-    private final ActiveIncident activeIncident;
+    private ActiveIncident activeIncident;
     private final BlockingQueue<PendingWrite> writeQueue;
     private final Executor asyncExecutor;
     private final AtomicBoolean drainScheduled;
@@ -487,13 +517,10 @@ public final class NavFlightRecorder {
 
     public void closeAndDrain(long timeoutMillis) {
         if (!enabled) return;
+        if (activeIncident.open) sealActive("SHUTDOWN");
+        if (asyncWriterEnabled && !writeQueue.isEmpty()) scheduleDrain();
         closed = true;
         if (!asyncWriterEnabled) return;
-        while (!drainScheduled.get() && !writeQueue.isEmpty()) {
-            PendingWrite item = writeQueue.poll();
-            if (item == null) break;
-            flushOne(item);
-        }
         if (timeoutMillis <= 0) return;
         long deadlineNanos = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMillis);
         synchronized (drainLock) {
@@ -599,14 +626,15 @@ public final class NavFlightRecorder {
         activeIncident.sealedEarly = !"POST_WINDOW_COMPLETE".equals(reason);
         activeIncident.sealReason = reason;
 
-        byte[] payload = serializeIncident(activeIncident);
+        ActiveIncident payload = activeIncident;
+        dev.mcaicore.Flight.event("Incident", "nav.v1", "trigger", payload.primaryTrigger);
         String fileName = String.format(Locale.ROOT, "incident-%s-%03d-%s-t%d.json",
                 sessionTag,
                 activeIncident.incidentId,
                 activeIncident.primaryTrigger.name().toLowerCase(Locale.ROOT),
                 activeIncident.triggerRouteTick);
         int id = activeIncident.incidentId;
-        activeIncident.reset();
+        activeIncident = new ActiveIncident();
 
         if (asyncWriterEnabled) {
             if (!writeQueue.offer(new PendingWrite(id, fileName, payload))) {
@@ -655,14 +683,15 @@ public final class NavFlightRecorder {
     }
 
     private void flushOne(PendingWrite item) {
+        byte[] utf8Payload = serializeIncident(item.sealed);
         long currentBytes = writtenBytes.get();
-        if (currentBytes + item.utf8Payload.length > MAX_SESSION_BYTES) {
+        if (currentBytes + utf8Payload.length > MAX_SESSION_BYTES) {
             droppedByteCap.incrementAndGet();
             return;
         }
         try {
-            sink.write(item.incidentId, item.fileName, item.utf8Payload);
-            writtenBytes.addAndGet(item.utf8Payload.length);
+            sink.write(item.incidentId, item.fileName, utf8Payload);
+            writtenBytes.addAndGet(utf8Payload.length);
             writtenIncidents.incrementAndGet();
         } catch (Exception ignored) {
             droppedIoError.incrementAndGet();

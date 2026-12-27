@@ -34,7 +34,9 @@ public abstract class ServerPlayerBreakMixin {
     private void mcaicore$action(BlockPos pos, Action action, Direction face, int height, int sequence, Operation<Void> original) {
         var origin = BreakOrigin.at(pos);
         if (action == Action.STOP_DESTROY_BLOCK && !java.util.Objects.equals(origin, mcaicore$started)) origin = null;
-        if (action != Action.STOP_DESTROY_BLOCK) mcaicore$started = null;
+        // Vanilla's CHANGE_DESTROY_DIRECTION updates the active break in place.
+        // Keep the original START ownership until an actual restart, abort or STOP.
+        if (action == Action.START_DESTROY_BLOCK || action == Action.ABORT_DESTROY_BLOCK) mcaicore$started = null;
         ScopedValue.where(BreakOrigin.CURRENT, origin).run(() -> original.call(pos, action, face, height, sequence));
         if (action == Action.STOP_DESTROY_BLOCK) mcaicore$started = null;
     }
