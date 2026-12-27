@@ -27,6 +27,14 @@ public final class WalkReturnGameTest implements FabricClientGameTest {
     static void run(ClientGameTestContext ctx, long seed, String pose,
                     java.util.function.Consumer<net.minecraft.client.player.LocalPlayer> observe,
                     java.util.function.Consumer<java.util.function.Consumer<String>> setup) {
+        run(ctx, seed, pose, observe, setup, Items.OAK_LOG);
+    }
+
+    static void run(ClientGameTestContext ctx, long seed, String pose,
+                    java.util.function.Consumer<net.minecraft.client.player.LocalPlayer> observe,
+                    java.util.function.Consumer<java.util.function.Consumer<String>> setup,
+                    net.minecraft.world.item.Item target) {
+        String logName = net.minecraft.core.registries.BuiltInRegistries.ITEM.getKey(target).getPath();
         var core = GameplayTestSupport.core();
         try (var world = ctx.worldBuilder().setUseConsistentSettings(false).adjustSettings(s -> {
             s.setWorldType(s.getNormalPresetList().stream()
@@ -61,7 +69,8 @@ public final class WalkReturnGameTest implements FabricClientGameTest {
             })) throw new AssertionError("Unexpected walk start");
             System.out.println("WALK_START seed=" + seed + " pose=" + pose + " spawn=" + spawn + " start=" + start);
             try (var video = new TrialVideo("walk")) {
-                GameplayTestSupport.command(ctx, "mcaicore goal oak_log 1 48");
+                System.out.println("WALK_TARGET " + logName);
+                GameplayTestSupport.command(ctx, "mcaicore goal " + logName + " 1 48");
                 ctx.waitFor(c -> core.universalGoal().active()
                         || core.universalGoal().state().phase() == UniversalGoalMission.Phase.FAILED, 100);
                 long begin = ctx.computeOnClient(c -> core.taskSnapshot().activeWorldTick());
@@ -73,7 +82,7 @@ public final class WalkReturnGameTest implements FabricClientGameTest {
                     minHealth[0] = Math.min(minHealth[0], c.player.getHealth());
                     video.sample(c, t);
                     observe.accept(c.player);
-                    if (first[0] < 0 && c.player.getInventory().countItem(Items.OAK_LOG) > 0) {
+                    if (first[0] < 0 && c.player.getInventory().countItem(target) > 0) {
                         first[0] = t;
                         spawnTicks[0] = c.player.tickCount;
                     }
@@ -85,11 +94,11 @@ public final class WalkReturnGameTest implements FabricClientGameTest {
                 boolean delivered = server.computeOnServer(s -> {
                     var p = s.getPlayerList().getPlayers().getFirst();
                     return p.isAlive() && p.onGround() && p.blockPosition().equals(home)
-                            && p.getInventory().countItem(Items.OAK_LOG) >= 1;
+                            && p.getInventory().countItem(target) >= 1;
                 });
                 System.out.println("WALK_RESULT seed=" + seed + " start=" + start + " home=" + home
                         + " first=" + first[0] + " elapsed=" + elapsed + " delivered=" + delivered + " minHp=" + minHealth[0]
-                        + " spawnTicks=" + spawnTicks[0]);
+                        + " spawnTicks=" + spawnTicks[0] + " target=" + logName);
                 if (minHealth[0] < 20) throw new AssertionError("Injured during walk: " + minHealth[0]);
                 if (!delivered || first[0] < 0 || state.phase() != UniversalGoalMission.Phase.SUCCEEDED)
                     throw new AssertionError("Walk failed " + state);

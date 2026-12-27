@@ -55,7 +55,7 @@ abstract class DiamondTrial implements FabricClientGameTest {
                         && s.getWorldData().getDifficulty()==Difficulty.NORMAL && !s.getWorldGenSettings().options().generateBonusChest();
             })) throw new AssertionError("Invalid initial conditions");
             start(ctx);
-            int[] n = {0}, acquired = {-1}, settled = {0};
+            int[] n = {0}, acquired = {-1}, settled = {0}, toolSeen = {0};
             int begin = ctx.computeOnClient(c -> c.player.tickCount);
             System.out.println("DUEL_START "+side()+" ms="+System.currentTimeMillis());
             ctx.waitFor(c -> {
@@ -66,7 +66,12 @@ abstract class DiamondTrial implements FabricClientGameTest {
                 if (t % 200 == 0) System.out.println("DUEL_PROGRESS t="+t+" pos="+p.blockPosition()+" hp="+p.getHealth()
                         +" food="+p.getFoodData().getFoodLevel()+" inv="+p.getInventory().getNonEquipmentItems().stream()
                         .filter(stack -> !stack.isEmpty()).toList());
-                if (toolsOnly() && p.getInventory().countItem(Items.STONE_PICKAXE) > 0) return true;
+                if (toolsOnly()) {
+                    // Client crafting predicts the slot change before the server
+                    // receives the click. Never use the predicted stack as proof.
+                    toolSeen[0] = p.getInventory().countItem(Items.STONE_PICKAXE) > 0 ? toolSeen[0] + 1 : 0;
+                    if (toolSeen[0] >= 5) return true;
+                }
                 boolean carrying = p.getInventory().countItem(Items.DIAMOND)>0;
                 if (carrying && acquired[0] < 0) {
                     acquired[0] = t;
