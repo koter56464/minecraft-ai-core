@@ -112,4 +112,36 @@ final class SurfaceWalkTest {
         assertFalse(SurfaceWalk.recordTraversedChunk(false, true, true, new BlockPos(82, 62, 20), explored));
         assertEquals(1, explored.size());
     }
+
+    @Test void penalizesElevationRidgesCrossedExploredChunksAndEnclosedPockets() {
+        var walk = new SurfaceWalk();
+        var start = new BlockPos(164, 80, 356);
+        walk.observe(start, -90);
+        var flat = new BlockPos(184, 80, 356);
+        // Positive: intervening ridge (midSurfaceY=94) or steep climb (targetSurfaceY=100) costs more than level ground.
+        assertTrue(walk.cost(start, flat, 80, 80, 0, 1) < walk.cost(start, flat, 100, 90, 0, 1));
+        assertTrue(walk.cost(start, flat, 80, 80, 0, 1) < walk.cost(start, flat, 76, 94, 0, 1));
+        // Positive: crossing an already-explored chunk or entering a 3-sided interior pocket is penalized.
+        assertTrue(walk.cost(start, flat, 80, 80, 0, 2) < walk.cost(start, flat, 80, 80, 1, 2));
+        assertTrue(walk.cost(start, flat, 80, 80, 0, 2) < walk.cost(start, flat, 80, 80, 0, 3));
+        // Negative control: normal gentle slope (<=4 blocks) and <=2 explored neighbors add zero terrain/pocket penalty.
+        assertEquals(walk.cost(start, flat, 80, 80, 0, 0), walk.cost(start, flat, 84, 82, 0, 2), 1e-6);
+    }
+
+    @Test void countsCrossedExploredChunksAndCardinalsAndFiltersCliffUndercuts() {
+        var explored = new java.util.HashSet<>(List.of(
+                new ChunkPos(10, 22), new ChunkPos(10, 21), new ChunkPos(8, 21), new ChunkPos(9, 22)));
+        assertEquals(0, SurfaceWalk.crossedExploredChunks(new ChunkPos(10, 22), new ChunkPos(11, 22), explored));
+        assertEquals(1, SurfaceWalk.crossedExploredChunks(new ChunkPos(11, 22), new ChunkPos(9, 21), explored));
+        assertEquals(3, SurfaceWalk.exploredCardinalNeighbors(new ChunkPos(9, 21), explored));
+        assertEquals(1, SurfaceWalk.exploredCardinalNeighbors(new ChunkPos(11, 21), explored));
+        // Cliff undercut (y=76 under y=100 surface) rejected on dry surface, allowed underground.
+        assertFalse(SurfaceWalk.isSurfaceGoal(true, 76, 100));
+        assertTrue(SurfaceWalk.isSurfaceGoal(true, 96, 100));
+        assertTrue(SurfaceWalk.isSurfaceGoal(false, 76, 100));
+        // Excessive detour threshold triggers only when both travel > max(56, 2.4*init) and remaining > 10.
+        assertTrue(SurfaceWalk.excessiveSurveyDetour(66.0, 27.0, 18.0));
+        assertFalse(SurfaceWalk.excessiveSurveyDetour(48.0, 27.0, 18.0));
+        assertFalse(SurfaceWalk.excessiveSurveyDetour(70.0, 27.0, 8.0));
+    }
 }

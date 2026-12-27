@@ -1726,8 +1726,22 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
             chunks.sort(Comparator.comparingDouble(chunk -> {
                 BlockPos mid = chunk.getMiddleBlockPosition(player.getY());
                 double penalty = home != null && horizontalDistanceSq(home, mid) > 68L * 68L ? 4096.0 : 0.0;
-                double cost = surfaceSurvey && woodFrontier == null ? surfaceWalk.cost(player, mid)
-                        : frontierCost(player, mid, underground ? null : woodFrontier);
+                double cost;
+                if (surfaceSurvey && woodFrontier == null) {
+                    int targetSurfaceY = client.level.getHeight(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES,
+                            mid.getX(), mid.getZ());
+                    int midX = (player.getX() + mid.getX()) >> 1;
+                    int midZ = (player.getZ() + mid.getZ()) >> 1;
+                    int midSurfaceY = client.level.getChunkSource().hasChunk(
+                            SectionPos.blockToSectionCoord(midX), SectionPos.blockToSectionCoord(midZ))
+                            ? client.level.getHeight(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, midX, midZ)
+                            : targetSurfaceY;
+                    int crossed = SurfaceWalk.crossedExploredChunks(current, chunk, exploredChunks);
+                    int neighbors = SurfaceWalk.exploredCardinalNeighbors(chunk, exploredChunks);
+                    cost = surfaceWalk.cost(player, mid, targetSurfaceY, midSurfaceY, crossed, neighbors);
+                } else {
+                    cost = frontierCost(player, mid, underground ? null : woodFrontier);
+                }
                 return cost + penalty;
             }));
             for (ChunkPos chunk : chunks) {
@@ -1744,7 +1758,10 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
                         int surface = client.level.getHeight(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES,
                                 column.getX(), column.getZ());
                         if (Math.abs(surface - player.getY()) <= 18) addStandable(goals, column.atY(surface));
-                        for (int dy = underground ? -24 : -8; dy <= 8; dy++) addStandable(goals, column.offset(0, dy, 0));
+                        for (int dy = underground ? -24 : -8; dy <= 8; dy++) {
+                            BlockPos cand = column.offset(0, dy, 0);
+                            if (SurfaceWalk.isSurfaceGoal(surfaceSurvey, cand.getY(), surface)) addStandable(goals, cand);
+                        }
                     }
                 }
                 if (goals.isEmpty()) {

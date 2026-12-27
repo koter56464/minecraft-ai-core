@@ -287,6 +287,37 @@ final class NativeBaritoneNavTest {
         }
     }
 
+    @Test void surveyDetourAbortAppliesOnlyToGroundedDryExploreLegs() {
+        for (String scenario : List.of("explore", "home", "air", "water")) {
+            var env = new FakeBaritoneEnv();
+            var port = new FabricBaritonePort(null, env.baritone, new BaritoneSettingsScope(new FakeSettings()), () -> true);
+            var world = new FakeWorldAccess();
+            world.travelRadius = 80;
+            world.inWater = scenario.equals("water");
+            var token = new CoreEngine.Token(UUID.randomUUID(), 1L);
+            var nav = new NativeBaritoneNavigator(port, world, () -> token, () -> { }, NOPLogger.NOP_LOGGER);
+            Point target = new Point(20, 64, 0);
+            String purpose = scenario.equals("home") ? "GOAL_RETURN_HOME" : "GOAL_EXPLORE_CHUNK";
+            assertTrue(nav.startLeg(purpose, List.of(target), target::equals, 1, 120));
+            double x = 0.5, z = 0.5;
+            NativeBaritoneNavigator.Result last = NativeBaritoneNavigator.Result.MOVING;
+            for (int t = 2; t <= 62; t++) {
+                z += 1.0; // Walk perpendicular (60 blocks) while staying >20 blocks from target.
+                boolean grounded = !scenario.equals("air");
+                world.player = new NativeBaritoneNavigator.PlayerState(
+                        new Point((int) Math.floor(x), 64, (int) Math.floor(z)), x, 64, z, 0, 0, .15, grounded);
+                last = nav.tick(t);
+                if (last != NativeBaritoneNavigator.Result.MOVING) break;
+            }
+            if (scenario.equals("explore")) {
+                assertEquals(NativeBaritoneNavigator.Result.FAILED, last, scenario);
+                assertEquals("SURVEY_DETOUR_LIMIT", nav.lastFailure());
+            } else {
+                assertEquals(NativeBaritoneNavigator.Result.MOVING, last, scenario);
+            }
+        }
+    }
+
     @Test void explorationHandsOffOnGroundedContactWithoutWaitingForBraking() {
         var env = new FakeBaritoneEnv();
         var port = new FabricBaritonePort(null, env.baritone, new BaritoneSettingsScope(new FakeSettings()), () -> true);
@@ -649,6 +680,8 @@ final class NativeBaritoneNavTest {
         @Override public boolean shouldBrakeDescent(Point landing) { return brakeDescent; }
         boolean pickupExit;
         @Override public boolean hasPickupExit(BlockPos landing, BlockPos departure) { return pickupExit; }
+        boolean inWater;
+        @Override public boolean isPlayerInWater() { return inWater; }
         NativeBaritoneNavigator.PlayerState player = new NativeBaritoneNavigator.PlayerState(
                 new Point(0, 64, 0), 0.5, 64.0, 0.5, 0.0, 0.0, 0.0, true);
         int travelRadius = 20;
