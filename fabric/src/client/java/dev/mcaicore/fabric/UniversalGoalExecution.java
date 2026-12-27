@@ -5118,10 +5118,10 @@ final class UniversalGoalExecution implements UniversalGoalMission.Actuator {
             var shelf = source.isTreeLog() && pending.retargets == 0 && clusterIds.isEmpty()
                     && descentPlan.kind() == PickupDescentPolicy.PlanKind.SAME_LEVEL
                     && !pending.recoveryOutstanding() && activeDescentPlan == null
-                    ? PickupTerrain.shelfContact(client, item, departure, cell -> isLoaded(cell)
+                    ? PickupTerrain.shelfContact(client, item, departure, navGoals, cell -> isLoaded(cell)
                             && homeTravelAllowed(cell) && pickupWorld.isWithinTravelBounds(cell))
                     : null;
-            if (shelf != null) {
+            if (shelf != null && !navGoals.contains(shelf.feet())) {
                 navGoals = new ArrayList<>(navGoals);
                 navGoals.add(shelf.feet());
             }

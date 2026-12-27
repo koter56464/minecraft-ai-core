@@ -201,7 +201,10 @@ final class PickupTerrain {
             // Prove contact across the whole supported lateral range, including
             // when the item landed over the neighbouring block.
             var edge = centered.move(.18 * dx, 0, .18 * dz);
-            return !C4FabricExecution.canTouch(centered, drop)
+            // An existing centre goal can also miss by a few pixels when
+            // the executor stops short. Only correct toward the wall when
+            // the back edge of the supported stance would miss the drop.
+            return !C4FabricExecution.canTouch(centered.move(-.2 * dx, 0, -.2 * dz), drop)
                     && C4FabricExecution.canTouch(edge.move(.2 * dz, 0, .2 * dx), drop)
                     && C4FabricExecution.canTouch(edge.move(-.2 * dz, 0, -.2 * dx), drop);
         }
@@ -225,17 +228,23 @@ final class PickupTerrain {
         }
     }
 
-    static Shelf shelfContact(Minecraft client, ItemEntity item, BlockPos from, Predicate<BlockPos> allowed) {
+    static Shelf shelfContact(Minecraft client, ItemEntity item, BlockPos from, List<Point> goals,
+                              Predicate<BlockPos> allowed) {
         if (item.getY() != from.getY() + 1 || !item.onGround() || item.isInWater()) return null;
         for (var dir : Direction.Plane.HORIZONTAL) {
             var base = BlockPos.containing(item.getX() - .5 * dir.getStepX(), from.getY(),
                     item.getZ() - .5 * dir.getStepZ());
             for (var wall : List.of(base, base.relative(dir.getClockWise()), base.relative(dir.getCounterClockWise()))) {
                 var cell = wall.relative(dir.getOpposite());
-                if (cell.equals(from) || cell.distSqr(from) > 64 || cell.distSqr(from) >= wall.distSqr(from)
+                if (cell.equals(from) || cell.distSqr(from) > 64
                         || !allowed.test(cell) || !allowed.test(wall)) continue;
                 var shelf = new Shelf(toPoint(cell), dir);
-                if (shelf.valid(client, item)) return shelf;
+                if (goals.size() == 1 && goals.contains(shelf.feet())) {
+                    if (shelf.valid(client, item)) return shelf;
+                } else if (cell.distSqr(from) < wall.distSqr(from) && shelf.valid(client, item)
+                        && !C4FabricExecution.canTouch(standingBox(client, cell), item.getBoundingBox())) {
+                    return shelf;
+                }
             }
         }
         return null;

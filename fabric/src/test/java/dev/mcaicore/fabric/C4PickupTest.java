@@ -30,9 +30,22 @@ final class C4PickupTest {
         assertTrue(shelf.reachable(body, drop.move(-.64, 0, 0)));
         assertFalse(shelf.reachable(body, drop.move(-1.3, 0, 0)));
         assertFalse(shelf.reachable(body, drop.move(0, 0, -.1)));
-        assertFalse(shelf.reachable(body, drop.move(0, 0, .25)));
+        assertTrue(shelf.reachable(body, drop.move(0, 0, .22)));
+        assertFalse(shelf.reachable(body, drop.move(0, 0, .4)));
         assertFalse(shelf.reachable(body, drop.move(0, 2, 0)));
         assertFalse(shelf.reachable(body, drop.move(2, 0, 0)));
+    }
+
+    @Test void soleShelfGoalCanStopJustOutsidePickupRangeDespiteCentreOverlap() {
+        var shelf = new PickupTerrain.Shelf(new Point(46, 78, -40), net.minecraft.core.Direction.SOUTH);
+        var centre = new AABB(46.2, 78, -39.8, 46.8, 79.8, -39.2);
+        var drop = new AABB(45.610, 79, -38.295, 45.860, 79.25, -38.045);
+        var stopped = centre.move(0, 0, -.11);
+        assertTrue(C4FabricExecution.canTouch(centre, drop));
+        assertFalse(C4FabricExecution.canTouch(stopped, drop));
+        assertTrue(shelf.reachable(centre, drop));
+        assertTrue(C4FabricExecution.canTouch(stopped.move(0, 0, .09), drop));
+        assertFalse(shelf.reachable(centre, drop.move(0, 0, .4)));
     }
 
     @Test void canopyContactNeedsAnInwardStepAndNeverRenewsItsBudget() {
